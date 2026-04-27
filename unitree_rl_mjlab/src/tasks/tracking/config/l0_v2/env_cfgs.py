@@ -160,7 +160,7 @@ def l0_v2_flat_tracking_standing_env_cfg(
   return cfg
 
 
-def l0_v2_flat_tracking_standing_env_cfg_1307_stage_I(
+def l0_v2_flat_tracking_standing_env_cfg_stage_I(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
@@ -179,7 +179,7 @@ def l0_v2_flat_tracking_standing_env_cfg_1307_stage_I(
   return cfg
 
 
-def l0_v2_flat_tracking_standing_env_cfg_1307_stage_II(
+def l0_v2_flat_tracking_standing_env_cfg_stage_II(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
@@ -198,7 +198,7 @@ def l0_v2_flat_tracking_standing_env_cfg_1307_stage_II(
   return cfg
 
 
-def l0_v2_flat_tracking_standing_env_cfg_1307_stage_III(
+def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:

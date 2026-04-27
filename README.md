@@ -292,6 +292,31 @@ Our training is divided into **three stages**:
   python scripts/train.py Unitree-G1-1307-Stage-III --motion_file=src/assets/motions/g1/1307.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
   ```
 
+#### L0_V2 Training
+
+For L0_V2, first convert the L0_V2 qpos motion into the tracking-ready NPZ format:
+
+```bash
+python scripts/qpos_to_npz_l0_v2.py \
+  --input-file motion/l0_v2/dance1_subject2_cleaned.npz \
+  --output-name dance1_subject2_cleaned.npz
+```
+
+Then launch the three-stage L0_V2 training pipeline:
+
+- Stage 1: Enable the policy to roughly track motions and acquire basic fall recovery capabilities.
+  ```bash
+  python scripts/train.py L0_V2-Stage-I --motion_file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive
+  ```
+- Stage 2: Improve the precision of motion tracking for the policy.
+  ```bash
+  python scripts/train.py L0_V2-Stage-II --motion_file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
+  ```
+- Stage 3: Enhance the robustness of the policy to reduce the likelihood of falling.
+  ```bash
+  python scripts/train.py L0_V2-Stage-III --motion_file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
+  ```
+
 ### Released Models
 
 Model Path: `unitree_rl_mjlab\models\`
