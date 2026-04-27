@@ -33,3 +33,10 @@ from .unitree_h1_2.h1_2_constants import (
 from .unitree_h1_2.h1_2_constants import (
   get_h1_2_robot_cfg as get_h1_2_robot_cfg,
 )
+
+from .l0_v2.l0_v2_constants import (
+  L0_V2_ACTION_SCALE as L0_V2_ACTION_SCALE,
+)
+from .l0_v2.l0_v2_constants import (
+  get_l0_v2_robot_cfg as get_l0_v2_robot_cfg,
+)

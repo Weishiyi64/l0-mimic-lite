@@ -1,0 +1,217 @@
+"""L0_V2 flat tracking and fall-recovery environment configurations."""
+
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers.observation_manager import ObservationGroupCfg
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.sensor import ContactMatch, ContactSensorCfg
+from mjlab.tasks.tracking.mdp import MotionCommandCfg
+from src.assets.robots import L0_V2_ACTION_SCALE, get_l0_v2_robot_cfg
+from src.tasks.tracking.mdp import MotionStandingCommandCfg
+from src.tasks.tracking.tracking_env_cfg import make_tracking_env_cfg
+from src.tasks.tracking.tracking_standing_env_cfg import (
+  make_tracking_standing_env_cfg,
+  make_tracking_standing_env_cfg_1307_stage_I,
+  make_tracking_standing_env_cfg_1307_stage_II,
+  make_tracking_standing_env_cfg_1307_stage_III,
+)
+
+
+ANCHOR_BODY_NAME = "base_link"
+ROOT_BODY_NAMES = ("base_link",)
+SHOULDER_BODY_NAMES = ("left_shoulder_roll_link", "right_shoulder_roll_link")
+FEET_BODY_NAMES = ("left_ankle_roll_link", "right_ankle_roll_link")
+EE_BODY_NAMES = (
+  "left_ankle_roll_link",
+  "right_ankle_roll_link",
+  "left_elbow_roll_link",
+  "right_elbow_roll_link",
+)
+TRACKED_BODY_NAMES = (
+  "base_link",
+  "left_hip_roll_link",
+  "left_knee_link",
+  "left_ankle_roll_link",
+  "right_hip_roll_link",
+  "right_knee_link",
+  "right_ankle_roll_link",
+  "left_shoulder_roll_link",
+  "left_elbow_roll_link",
+  "right_shoulder_roll_link",
+  "right_elbow_roll_link",
+  "neck_roll_link",
+)
+FOOT_GEOM_REGEX = r"^(left|right)_ankle_roll_link_collision$"
+INIT_STATE_FILE = "src/assets/motions/l0_v2/robot_init_states_8192.pth"
+
+
+def _apply_common_l0_v2_overrides(
+  cfg: ManagerBasedRlEnvCfg,
+  has_state_estimation: bool,
+  play: bool,
+) -> ManagerBasedRlEnvCfg:
+  cfg.scene.entities = {"robot": get_l0_v2_robot_cfg()}
+
+  self_collision_cfg = ContactSensorCfg(
+    name="self_collision",
+    primary=ContactMatch(mode="subtree", pattern=ANCHOR_BODY_NAME, entity="robot"),
+    secondary=ContactMatch(mode="subtree", pattern=ANCHOR_BODY_NAME, entity="robot"),
+    fields=("found", "force"),
+    reduce="none",
+    num_slots=1,
+    history_length=4,
+  )
+  cfg.scene.sensors = (self_collision_cfg,)
+
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  joint_pos_action.scale = L0_V2_ACTION_SCALE
+
+  cfg.events["foot_friction"].params["asset_cfg"].geom_names = FOOT_GEOM_REGEX
+  cfg.events["base_com"].params["asset_cfg"].body_names = (ANCHOR_BODY_NAME,)
+  cfg.viewer.body_name = ANCHOR_BODY_NAME
+
+  if not has_state_estimation:
+    new_actor_terms = {
+      k: v
+      for k, v in cfg.observations["actor"].terms.items()
+      if k not in ["motion_anchor_pos_b", "base_lin_vel"]
+    }
+    cfg.observations["actor"] = ObservationGroupCfg(
+      terms=new_actor_terms,
+      concatenate_terms=True,
+      enable_corruption=True,
+    )
+
+  if play:
+    cfg.episode_length_s = int(1e9)
+    cfg.observations["actor"].enable_corruption = False
+    cfg.events.pop("push_robot", None)
+
+  return cfg
+
+
+def _set_tracking_command(cfg: ManagerBasedRlEnvCfg) -> MotionCommandCfg:
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionCommandCfg)
+  motion_cmd.anchor_body_name = ANCHOR_BODY_NAME
+  motion_cmd.body_names = TRACKED_BODY_NAMES
+  return motion_cmd
+
+
+def _set_standing_command(cfg: ManagerBasedRlEnvCfg) -> MotionStandingCommandCfg:
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  motion_cmd.init_pos_file = INIT_STATE_FILE
+  motion_cmd.anchor_body_name = ANCHOR_BODY_NAME
+  motion_cmd.root_body_name = ROOT_BODY_NAMES
+  motion_cmd.shoulders_body_names = SHOULDER_BODY_NAMES
+  motion_cmd.feet_body_names = FEET_BODY_NAMES
+  motion_cmd.body_names = TRACKED_BODY_NAMES
+  return motion_cmd
+
+
+def _set_ee_body_termination(cfg: ManagerBasedRlEnvCfg) -> None:
+  if "ee_body_pos" in cfg.terminations:
+    cfg.terminations["ee_body_pos"].params["body_names"] = EE_BODY_NAMES
+    return
+  if "tracking_failure" not in cfg.terminations:
+    return
+  for name, _func, params in cfg.terminations["tracking_failure"].func.terms:
+    if name == "ee_body_pos_z":
+      params["body_names"] = EE_BODY_NAMES
+      return
+
+
+def l0_v2_flat_tracking_env_cfg(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Create L0_V2 flat-terrain motion tracking configuration."""
+  cfg = make_tracking_env_cfg()
+  motion_cmd = _set_tracking_command(cfg)
+  _set_ee_body_termination(cfg)
+  cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+
+  if play:
+    motion_cmd.pose_range = {}
+    motion_cmd.velocity_range = {}
+    motion_cmd.sampling_mode = "start"
+
+  return cfg
+
+
+def l0_v2_flat_tracking_standing_env_cfg(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  cfg = make_tracking_standing_env_cfg()
+  motion_cmd = _set_standing_command(cfg)
+  _set_ee_body_termination(cfg)
+  cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+
+  if play:
+    cfg.terminations.pop("tracking_failure", None)
+    motion_cmd.tracking_standing_weight = (1.0, 0.0)
+    motion_cmd.pose_range = {}
+    motion_cmd.velocity_range = {}
+    motion_cmd.sampling_mode = "start"
+
+  return cfg
+
+
+def l0_v2_flat_tracking_standing_env_cfg_1307_stage_I(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  cfg = make_tracking_standing_env_cfg_1307_stage_I()
+  motion_cmd = _set_standing_command(cfg)
+  _set_ee_body_termination(cfg)
+  cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+
+  if play:
+    cfg.terminations.pop("tracking_failure", None)
+    motion_cmd.tracking_standing_weight = (1.0, 0.0)
+    motion_cmd.pose_range = {}
+    motion_cmd.velocity_range = {}
+    motion_cmd.sampling_mode = "start"
+
+  return cfg
+
+
+def l0_v2_flat_tracking_standing_env_cfg_1307_stage_II(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  cfg = make_tracking_standing_env_cfg_1307_stage_II()
+  motion_cmd = _set_standing_command(cfg)
+  _set_ee_body_termination(cfg)
+  cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+
+  if play:
+    cfg.terminations.pop("tracking_failure", None)
+    motion_cmd.tracking_standing_weight = (1.0, 0.0)
+    motion_cmd.pose_range = {}
+    motion_cmd.velocity_range = {}
+    motion_cmd.sampling_mode = "start"
+
+  return cfg
+
+
+def l0_v2_flat_tracking_standing_env_cfg_1307_stage_III(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  cfg = make_tracking_standing_env_cfg_1307_stage_III()
+  motion_cmd = _set_standing_command(cfg)
+  _set_ee_body_termination(cfg)
+  cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+
+  if play:
+    cfg.terminations.pop("tracking_failure", None)
+    motion_cmd.tracking_standing_weight = (1.0, 0.0)
+    motion_cmd.pose_range = {}
+    motion_cmd.velocity_range = {}
+    motion_cmd.sampling_mode = "start"
+
+  return cfg
