@@ -171,7 +171,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_I(
 
   if play:
     cfg.terminations.pop("tracking_failure", None)
-    motion_cmd.tracking_standing_weight = (1.0, 0.0)
+    motion_cmd.tracking_standing_weight = (0.0, 1.0)
     motion_cmd.pose_range = {}
     motion_cmd.velocity_range = {}
     motion_cmd.sampling_mode = "start"
