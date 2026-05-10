@@ -172,6 +172,106 @@ def penalty_relative_shoulder_high(
 ) -> torch.Tensor:
   command = cast(MotionCommand, env.command_manager.get_term(command_name))
   return torch.sum(torch.square(command.body_pos_relative_w[:, command.shoulders_indexes, 2] - command.robot_body_pos_w[:, command.shoulders_indexes, 2]), dim=-1)
+
+def _recovery_mask(command: MotionCommand) -> torch.Tensor:
+  is_standing_task = getattr(command, "is_standing_task", None)
+  if is_standing_task is None:
+    return torch.ones(command.robot_joint_pos.shape[0], device=command.robot_joint_pos.device)
+  return is_standing_task.to(dtype=torch.float32)
+
+def _upper_body_height_error(
+  command: MotionCommand,
+  body_names: tuple[str, ...],
+) -> torch.Tensor:
+  body_indexes = _get_body_indexes(command, body_names)
+  return torch.abs(
+    command.body_pos_relative_w[:, body_indexes, 2]
+    - command.robot_body_pos_w[:, body_indexes, 2]
+  ).mean(dim=-1)
+
+def _upper_body_height_ratio(
+  command: MotionCommand,
+  body_names: tuple[str, ...],
+) -> torch.Tensor:
+  body_indexes = _get_body_indexes(command, body_names)
+  target_height = command.body_pos_relative_w[:, body_indexes, 2].mean(dim=-1)
+  current_height = command.robot_body_pos_w[:, body_indexes, 2].mean(dim=-1)
+  return current_height / target_height.clamp_min(1.0e-6)
+
+def reward_recovery_upper_body_height(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  std: float,
+  body_names: tuple[str, ...],
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  error = _upper_body_height_error(command, body_names)
+  return torch.exp(-torch.square(error) / std**2) * _recovery_mask(command)
+
+def penalty_recovery_upper_body_height_error(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  std: float,
+  body_names: tuple[str, ...],
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  error = _upper_body_height_error(command, body_names)
+  return (1.0 - torch.exp(-torch.square(error) / std**2)) * _recovery_mask(command)
+
+def reward_recovery_upper_body_height_progress(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  body_names: tuple[str, ...],
+  margin: float = 0.005,
+  scale: float = 0.08,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  if hasattr(command, "upper_body_height") and hasattr(command, "prev_upper_body_height"):
+    current_height = command.upper_body_height
+    prev_height = command.prev_upper_body_height
+  else:
+    body_indexes = _get_body_indexes(command, body_names)
+    current_height = command.robot_body_pos_w[:, body_indexes, 2].mean(dim=-1)
+    prev_height = current_height
+  progress = torch.relu(current_height - prev_height - margin)
+  return torch.clamp(progress / scale, max=1.0) * _recovery_mask(command)
+
+def reward_recovery_standing_success(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  body_names: tuple[str, ...],
+  height_ratio_threshold: float = 0.8,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  height_ratio = _upper_body_height_ratio(command, body_names)
+  return (height_ratio >= height_ratio_threshold).to(dtype=torch.float32) * _recovery_mask(command)
+
+def penalty_recovery_low_upper_body_height(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  body_names: tuple[str, ...],
+  height_ratio_threshold: float = 0.8,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  height_ratio = _upper_body_height_ratio(command, body_names)
+  penalty = torch.relu(height_ratio_threshold - height_ratio)
+  return penalty * _recovery_mask(command)
+
+def action_rate_l2_with_recovery_scale(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  recovery_scale: float = 0.25,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  error = torch.sum(
+    torch.square(env.action_manager.action - env.action_manager.prev_action), dim=1
+  )
+  scale = torch.where(
+    _recovery_mask(command).bool(),
+    torch.full_like(error, recovery_scale),
+    torch.ones_like(error),
+  )
+  return error * scale
   
 def penalty_relative_root_orientation(
   env: ManagerBasedRlEnv,
@@ -253,6 +353,21 @@ def penalty_electrical_power_cost(
   cost = torch.sum((mech_pos / 500)**2, dim=1)
 
   return cost
+
+def penalty_electrical_power_cost_with_recovery_scale(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  asset_cfg: SceneEntityCfg,
+  recovery_scale: float = 0.25,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  cost = penalty_electrical_power_cost(env, asset_cfg)
+  scale = torch.where(
+    _recovery_mask(command).bool(),
+    torch.full_like(cost, recovery_scale),
+    torch.ones_like(cost),
+  )
+  return cost * scale
 
 def reward_center_of_mass(
   env: ManagerBasedRlEnv,

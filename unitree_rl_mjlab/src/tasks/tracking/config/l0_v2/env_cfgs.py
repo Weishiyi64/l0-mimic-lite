@@ -11,9 +11,9 @@ from src.tasks.tracking.mdp import MotionStandingCommandCfg
 from src.tasks.tracking.tracking_env_cfg import make_tracking_env_cfg
 from src.tasks.tracking.tracking_standing_env_cfg import (
   make_tracking_standing_env_cfg,
-  make_tracking_standing_env_cfg_1307_stage_I,
   make_tracking_standing_env_cfg_1307_stage_II,
   make_tracking_standing_env_cfg_1307_stage_III,
+  make_tracking_standing_env_cfg_l0_v2_stage_I,
 )
 
 
@@ -164,7 +164,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_I(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  cfg = make_tracking_standing_env_cfg_1307_stage_I()
+  cfg = make_tracking_standing_env_cfg_l0_v2_stage_I()
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)

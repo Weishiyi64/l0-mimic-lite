@@ -550,6 +550,16 @@ def _get_body_indexes(
     if (body_names is None) or (name in body_names)
   ]
 
+def _advance_curriculum_weight(
+  current: torch.Tensor, target: torch.Tensor, max_step: float
+) -> torch.Tensor:
+  if max_step <= 0.0:
+    return current.clone()
+  delta = target - current
+  step = delta.clamp(min=-max_step, max=max_step)
+  next_weight = current + step
+  return torch.where(delta.abs() <= max_step, target, next_weight)
+
 class MotionStandingCommand(MotionCommand):
   cfg: MotionStandingCommandCfg
   _env: ManagerBasedRlEnv
@@ -561,16 +571,156 @@ class MotionStandingCommand(MotionCommand):
         raise FileNotFoundError(f"Can't find file: {cfg.init_pos_file}")
     self.init_robot_data = torch.load(cfg.init_pos_file)
     self.most_diverse_idxs = select_most_diverse_quaternions(self.init_robot_data["robot_root_states_xyzw"], 2048)
-    self.is_standing_task = torch.multinomial(
-        torch.tensor(cfg.tracking_standing_weight, device=self.device),
-        num_samples=self.num_envs,
-        replacement=True
-    ).bool()
+    self._target_tracking_standing_weight = torch.tensor(
+      cfg.tracking_standing_weight, device=self.device, dtype=torch.float32
+    )
+    initial_weight = cfg.tracking_standing_weight_initial or cfg.tracking_standing_weight
+    self._current_tracking_standing_weight = torch.tensor(
+      initial_weight, device=self.device, dtype=torch.float32
+    )
+    self._tracking_curriculum_ready = cfg.tracking_standing_weight_initial is None
+    self._tracking_body_pos_error_ema = torch.full((), float("inf"), device=self.device)
+    self._tracking_anchor_pos_error_ema = torch.full((), float("inf"), device=self.device)
+    self.is_standing_task = self._sample_recovery_mask(self.num_envs)
     self.prev_anchor_pos = torch.zeros_like(self.robot_anchor_pos_w)
     self.current_anchor_pos = torch.zeros_like(self.robot_anchor_pos_w)
     self.root_index = _get_body_indexes(self, cfg.root_body_name)
     self.shoulders_indexes = _get_body_indexes(self, cfg.shoulders_body_names)
     self.feet_indexes = _get_body_indexes(self, cfg.feet_body_names)
+    self.upper_body_height_indexes = _get_body_indexes(
+      self, cfg.upper_body_height_body_names
+    )
+    self.prev_upper_body_height = torch.zeros(self.num_envs, device=self.device)
+    self.upper_body_height = torch.zeros(self.num_envs, device=self.device)
+
+  def _update_metrics(self):
+    super()._update_metrics()
+
+    recovery_mask = self.is_standing_task
+    tracking_mask = ~recovery_mask
+    self.metrics["recovery/fraction"] = recovery_mask.float()
+    self.metrics["tracking/fraction"] = tracking_mask.float()
+    self._update_tracking_curriculum(tracking_mask)
+
+    for metric_name in [
+      "error_anchor_pos",
+      "error_anchor_rot",
+      "error_body_pos",
+      "error_body_rot",
+      "error_joint_pos",
+      "error_joint_vel",
+    ]:
+      metric = self.metrics[metric_name]
+      self.metrics[f"recovery/{metric_name}"] = self._masked_metric(metric, recovery_mask)
+      self.metrics[f"tracking/{metric_name}"] = self._masked_metric(metric, tracking_mask)
+
+    if self.upper_body_height_indexes:
+      upper_body_height_error = torch.abs(
+        self.body_pos_relative_w[:, self.upper_body_height_indexes, 2]
+        - self.robot_body_pos_w[:, self.upper_body_height_indexes, 2]
+      ).mean(dim=-1)
+      self.metrics["error_upper_body_height"] = upper_body_height_error
+      self.metrics["recovery/error_upper_body_height"] = self._masked_metric(
+        upper_body_height_error, recovery_mask
+      )
+      self.metrics["tracking/error_upper_body_height"] = self._masked_metric(
+        upper_body_height_error, tracking_mask
+      )
+
+    weight_sum = self._current_tracking_standing_weight.sum().clamp_min(1.0e-6)
+    normalized_weight = self._current_tracking_standing_weight / weight_sum
+    self.metrics["curriculum/tracking_weight"] = (
+      torch.zeros_like(self.metrics["error_body_pos"]) + normalized_weight[0]
+    )
+    self.metrics["curriculum/recovery_weight"] = (
+      torch.zeros_like(self.metrics["error_body_pos"]) + normalized_weight[1]
+    )
+    self.metrics["curriculum/tracking_ready"] = (
+      torch.zeros_like(self.metrics["error_body_pos"])
+      + float(self._tracking_curriculum_ready)
+    )
+    self.metrics["curriculum/tracking_error_body_pos_ema"] = (
+      torch.zeros_like(self.metrics["error_body_pos"]) + self._tracking_body_pos_error_ema
+    )
+    self.metrics["curriculum/tracking_error_anchor_pos_ema"] = (
+      torch.zeros_like(self.metrics["error_body_pos"]) + self._tracking_anchor_pos_error_ema
+    )
+
+  def _masked_metric(self, metric: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    if torch.any(mask):
+      value = metric[mask].mean()
+    else:
+      value = torch.zeros((), device=metric.device, dtype=metric.dtype)
+    return torch.zeros_like(metric) + value
+
+  def _sample_recovery_mask(self, num_samples: int) -> torch.Tensor:
+    return torch.multinomial(
+      self._current_tracking_standing_weight,
+      num_samples=num_samples,
+      replacement=True,
+    ).bool()
+
+  def _update_tracking_curriculum(self, tracking_mask: torch.Tensor) -> None:
+    if self.cfg.tracking_standing_weight_initial is None:
+      return
+    if not torch.any(tracking_mask):
+      return
+
+    alpha = self.cfg.tracking_curriculum_ema_alpha
+    body_pos_error = self.metrics["error_body_pos"][tracking_mask].mean()
+    anchor_pos_error = self.metrics["error_anchor_pos"][tracking_mask].mean()
+    if torch.isinf(self._tracking_body_pos_error_ema):
+      self._tracking_body_pos_error_ema = body_pos_error.detach()
+      self._tracking_anchor_pos_error_ema = anchor_pos_error.detach()
+    else:
+      self._tracking_body_pos_error_ema = (
+        alpha * body_pos_error.detach()
+        + (1.0 - alpha) * self._tracking_body_pos_error_ema
+      )
+      self._tracking_anchor_pos_error_ema = (
+        alpha * anchor_pos_error.detach()
+        + (1.0 - alpha) * self._tracking_anchor_pos_error_ema
+      )
+
+    body_pos_threshold = self.cfg.tracking_curriculum_body_pos_threshold
+    anchor_pos_threshold = self.cfg.tracking_curriculum_anchor_pos_threshold
+    rollback_factor = self.cfg.tracking_curriculum_rollback_factor
+
+    body_pos_ready = (
+      body_pos_threshold is None
+      or self._tracking_body_pos_error_ema <= body_pos_threshold
+    )
+    anchor_pos_ready = (
+      anchor_pos_threshold is None
+      or self._tracking_anchor_pos_error_ema <= anchor_pos_threshold
+    )
+    body_pos_regressed = (
+      body_pos_threshold is not None
+      and self._tracking_body_pos_error_ema > body_pos_threshold * rollback_factor
+    )
+    anchor_pos_regressed = (
+      anchor_pos_threshold is not None
+      and self._tracking_anchor_pos_error_ema > anchor_pos_threshold * rollback_factor
+    )
+
+    if bool(body_pos_regressed or anchor_pos_regressed):
+      self._tracking_curriculum_ready = False
+    elif bool(body_pos_ready and anchor_pos_ready):
+      self._tracking_curriculum_ready = True
+
+    if self._tracking_curriculum_ready:
+      desired_weight = self._target_tracking_standing_weight
+    else:
+      desired_weight = torch.tensor(
+        self.cfg.tracking_standing_weight_initial,
+        device=self.device,
+        dtype=torch.float32,
+      )
+    self._current_tracking_standing_weight = _advance_curriculum_weight(
+      self._current_tracking_standing_weight,
+      desired_weight,
+      self.cfg.tracking_curriculum_weight_step,
+    )
 
   def _resample_command(self, env_ids: torch.Tensor):
     if self.cfg.sampling_mode == "start":
@@ -583,11 +733,7 @@ class MotionStandingCommand(MotionCommand):
       assert self.cfg.sampling_mode == "adaptive"
       self._adaptive_sampling(env_ids)
 
-    reset_standing_indices = torch.multinomial(
-        torch.tensor(self.cfg.tracking_standing_weight, device=self.device),
-        num_samples=env_ids.numel(),
-        replacement=True
-    ).bool()
+    reset_standing_indices = self._sample_recovery_mask(env_ids.numel())
     self.is_standing_task[env_ids] = reset_standing_indices
 
     root_pos = self.body_pos_w[:, 0].clone()
@@ -697,6 +843,11 @@ class MotionStandingCommand(MotionCommand):
 
     self.prev_anchor_pos[:] = self.current_anchor_pos
     self.current_anchor_pos[:] = self.robot_anchor_pos_w
+    if self.upper_body_height_indexes:
+      self.prev_upper_body_height[:] = self.upper_body_height
+      self.upper_body_height[:] = self.robot_body_pos_w[
+        :, self.upper_body_height_indexes, 2
+      ].mean(dim=-1)
 
     anchor_pos_w_repeat = self.anchor_pos_w[:, None, :].repeat(
       1, len(self.cfg.body_names), 1
@@ -735,7 +886,14 @@ class MotionStandingCommandCfg(MotionCommandCfg):
   root_body_name: tuple[str, ...]
   shoulders_body_names: tuple[str, ...]
   feet_body_names: tuple[str, ...]
+  upper_body_height_body_names: tuple[str, ...] = ()
   tracking_standing_weight: tuple[float, float] = (1.0, 1.0)
+  tracking_standing_weight_initial: tuple[float, float] | None = None
+  tracking_curriculum_body_pos_threshold: float | None = None
+  tracking_curriculum_anchor_pos_threshold: float | None = None
+  tracking_curriculum_ema_alpha: float = 0.02
+  tracking_curriculum_rollback_factor: float = 1.5
+  tracking_curriculum_weight_step: float = 5.0e-6
 
   def build(self, env: ManagerBasedRlEnv) -> MotionStandingCommand:
     return MotionStandingCommand(self, env)

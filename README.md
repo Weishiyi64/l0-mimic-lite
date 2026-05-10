@@ -278,6 +278,10 @@ python scripts/qpos_to_npz.py \
 
 After confirming the NPZ file are prepared, you can launch training. For detailed training parameters, please refer to [Unitree RL Mjlab](https://github.com/unitreerobotics/unitree_rl_mjlab/blob/main/README.md#22-training).
 
+The overall training framework is designed for **high dynamic motion** rather than a single predefined action. Motion data are first converted into robot-specific tracking-ready representations, then trained through a three-stage reinforcement learning curriculum for coarse tracking and fall recovery, tracking precision, and robustness.
+
+![General training pipeline for high dynamic humanoid motion](./docs/training_pipeline.png)
+
 Our training is divided into **three stages**:
 - Stage 1: Enable the policy to roughly track motions and acquire basic fall recovery capabilities.
   ```bash
@@ -295,7 +299,6 @@ Our training is divided into **three stages**:
 #### L0_V2 Training
 
 For L0_V2, first convert the L0_V2 qpos motion into the tracking-ready NPZ format:
-
 ```bash
 python scripts/qpos_to_npz_l0_v2.py \
   --input-file motion/l0_v2/dance1_subject2_cleaned.npz \

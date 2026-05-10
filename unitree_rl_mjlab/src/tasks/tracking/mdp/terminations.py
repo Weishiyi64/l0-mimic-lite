@@ -154,6 +154,30 @@ def bad_motion_body_pos_z_only(
   )
   return torch.any(error > threshold, dim=-1)
 
+def _bad_upper_body_height_from_error(
+  error: torch.Tensor, threshold: float
+) -> torch.Tensor:
+  return error.mean(dim=-1) > threshold
+
+def bad_upper_body_height(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  threshold: float,
+  body_names: tuple[str, ...],
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+
+  body_indexes = _get_body_indexes(command, body_names)
+  error = torch.abs(
+    command.body_pos_relative_w[:, body_indexes, 2]
+    - command.robot_body_pos_w[:, body_indexes, 2]
+  )
+  bad = _bad_upper_body_height_from_error(error, threshold)
+  recovery_mask = getattr(command, "is_standing_task", None)
+  if recovery_mask is None:
+    return bad
+  return bad & recovery_mask
+
 def bad_hip_dof(
   env: ManagerBasedRlEnv,
   command_name: str,

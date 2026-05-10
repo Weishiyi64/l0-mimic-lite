@@ -354,14 +354,119 @@ def make_tracking_standing_env_cfg() -> ManagerBasedRlEnvCfg:
 
 def make_tracking_standing_env_cfg_1307_stage_I() -> ManagerBasedRlEnvCfg:
   cfg = make_tracking_standing_env_cfg()
-  
+
   terminations = cfg.terminations["tracking_failure"].func
   for name, func, params in terminations.terms:
       if name == "anchor_pos_z":
           params["threshold"] = 0.5
       if name == "ee_body_pos_z":
           params["threshold"] = 0.4
-  
+
+  return cfg
+
+
+def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
+  """Stage-I config for L0_V2: rough motion tracking + solid fall recovery.
+
+  Builds on the base tracking-standing config and layers in:
+  - Curriculum-controlled tracking/recovery sampling weights (start 50/50,
+    move gradually toward 20/80 once tracking error EMAs are below threshold).
+  - Upper-body height shaping reward + mild bounded penalty (recovery only).
+  - Relaxed mean upper-body height termination (recovery only) with a 2 s grace window.
+  """
+  cfg = make_tracking_standing_env_cfg()
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+
+  motion_cmd.tracking_standing_weight = (0.2, 0.8)
+  motion_cmd.tracking_standing_weight_initial = (0.5, 0.5)
+  motion_cmd.tracking_curriculum_body_pos_threshold = 0.25
+  motion_cmd.tracking_curriculum_anchor_pos_threshold = 0.4
+  motion_cmd.tracking_curriculum_weight_step = 5.0e-6
+  motion_cmd.upper_body_height_body_names = (
+    "neck_roll_link",
+    "left_shoulder_roll_link",
+    "right_shoulder_roll_link",
+  )
+
+  cfg.rewards.update({
+    "action_rate_l2": RewardTermCfg(
+      func=mdp.action_rate_l2_with_recovery_scale,
+      weight=-5.0e-2,
+      params={"command_name": "motion", "recovery_scale": 0.2},
+    ),
+    "electrical_power_cost": RewardTermCfg(
+      func=mdp.penalty_electrical_power_cost_with_recovery_scale,
+      weight=-3.0,
+      params={
+        "command_name": "motion",
+        "asset_cfg": SceneEntityCfg("robot", joint_names=(".*_knee_joint",)),
+        "recovery_scale": 0.1,
+      },
+    ),
+    "reward_recovery_upper_body_height": RewardTermCfg(
+      func=mdp.reward_recovery_upper_body_height,
+      weight=4.0,
+      params={
+        "command_name": "motion",
+        "std": 0.2,
+        "body_names": motion_cmd.upper_body_height_body_names,
+      },
+    ),
+    "reward_recovery_upper_body_height_progress": RewardTermCfg(
+      func=mdp.reward_recovery_upper_body_height_progress,
+      weight=8.0,
+      params={
+        "command_name": "motion",
+        "body_names": motion_cmd.upper_body_height_body_names,
+        "margin": 0.002,
+        "scale": 0.06,
+      },
+    ),
+    "reward_recovery_standing_success": RewardTermCfg(
+      func=mdp.reward_recovery_standing_success,
+      weight=6.0,
+      params={
+        "command_name": "motion",
+        "body_names": motion_cmd.upper_body_height_body_names,
+        "height_ratio_threshold": 0.8,
+      },
+    ),
+    "penalty_recovery_upper_body_height_error": RewardTermCfg(
+      func=mdp.penalty_recovery_upper_body_height_error,
+      weight=-1.0,
+      params={
+        "command_name": "motion",
+        "std": 0.2,
+        "body_names": motion_cmd.upper_body_height_body_names,
+      },
+    ),
+    "penalty_recovery_low_upper_body_height": RewardTermCfg(
+      func=mdp.penalty_recovery_low_upper_body_height,
+      weight=-2.0,
+      params={
+        "command_name": "motion",
+        "body_names": motion_cmd.upper_body_height_body_names,
+        "height_ratio_threshold": 0.75,
+      },
+    ),
+  })
+
+  terminations = cfg.terminations["tracking_failure"].func
+  terminations.bad_tracking_time_threshold_s = 2.0
+  for name, func, params in terminations.terms:
+      if name == "anchor_pos_z":
+          params["threshold"] = 0.5
+      if name == "ee_body_pos_z":
+          params["threshold"] = 0.4
+  terminations.terms.extend([
+    ("upper_body_height", mdp.bad_upper_body_height, {
+      "command_name": "motion",
+      "threshold": 0.35,
+      "body_names": motion_cmd.upper_body_height_body_names,
+    }),
+  ])
+
   return cfg
 
 def make_tracking_standing_env_cfg_1307_stage_II() -> ManagerBasedRlEnvCfg:
