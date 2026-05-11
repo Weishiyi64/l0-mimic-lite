@@ -32,9 +32,7 @@ if [ -z "$CHECKPOINT_FILE" ]; then
   fi
   CHECKPOINT_FILE="$(
     find "$SEARCH_ROOT" -maxdepth 2 -name 'model_*.pt' -printf '%T@ %p\n' \
-      | sort -nr \
-      | head -1 \
-      | cut -d' ' -f2-
+      | awk 'BEGIN { best = -1; path = "" } { time = $1; sub(/^[^ ]+ /, ""); if (time > best) { best = time; path = $0 } } END { print path }'
   )"
 fi
 
@@ -106,6 +104,24 @@ def load_policy(task_id: str, env, agent_cfg, checkpoint_file: str, device: str)
   return runner.get_inference_policy(device=device)
 
 
+def root_front_z_from_quat_wxyz(quat: torch.Tensor) -> torch.Tensor:
+  quat = quat / quat.norm(dim=-1, keepdim=True).clamp_min(1.0e-8)
+  w, x, y, z = quat.unbind(dim=-1)
+  return 2.0 * (x * z - w * y)
+
+
+def masked_pct(condition: torch.Tensor, mask: torch.Tensor) -> float:
+  if not torch.any(mask):
+    return 0.0
+  return 100.0 * float(condition[mask].float().mean())
+
+
+def masked_mean(value: torch.Tensor, mask: torch.Tensor) -> float:
+  if not torch.any(mask):
+    return 0.0
+  return float(value[mask].mean())
+
+
 def run_recovery_summary(
   task_id: str,
   motion_file: str,
@@ -146,6 +162,7 @@ def run_recovery_summary(
   leg_act_ids = torch.tensor([actuator_name_to_idx[name] for name in leg_names], device=device)
 
   root_h = []
+  root_front_z = []
   desired_root_h = []
   upper_h = []
   desired_upper_h = []
@@ -162,6 +179,12 @@ def run_recovery_summary(
   hip_spread = []
 
   obs = wrapped.get_observations()
+  initial_front_z = root_front_z_from_quat_wxyz(
+    robot.data.root_link_quat_w.detach().cpu()
+  )
+  front_up_mask = initial_front_z > 0.5
+  front_down_mask = initial_front_z < -0.5
+  front_ambiguous_mask = ~(front_up_mask | front_down_mask)
   prev_action = None
   with torch.inference_mode():
     for _ in range(steps):
@@ -177,6 +200,9 @@ def run_recovery_summary(
 
       obs, _rew, done, _extras = wrapped.step(action)
       root_h.append(robot.data.root_link_pos_w[:, 2].detach().cpu())
+      root_front_z.append(
+        root_front_z_from_quat_wxyz(robot.data.root_link_quat_w.detach().cpu())
+      )
       desired_root_h.append(command.body_pos_w[:, 0, 2].detach().cpu())
       upper_h.append(
         robot.data.body_link_pos_w[:, command.upper_body_height_indexes, 2]
@@ -240,6 +266,7 @@ def run_recovery_summary(
       )
 
   root_h = torch.stack(root_h)
+  root_front_z = torch.stack(root_front_z)
   desired_root_h = torch.stack(desired_root_h)
   upper_h = torch.stack(upper_h)
   desired_upper_h = torch.stack(desired_upper_h)
@@ -261,6 +288,10 @@ def run_recovery_summary(
   upper_last = upper_h[last].mean(dim=0)
   desired_upper_last = desired_upper_h[last].mean(dim=0)
   upper_ratio = upper_last / desired_upper_last.clamp_min(1.0e-6)
+  max_front_z = root_front_z.max(dim=0).values
+  final_front_z = root_front_z_from_quat_wxyz(
+    robot.data.root_link_quat_w.detach().cpu()
+  )
 
   force_range = wrapped.unwrapped.sim.model.actuator_forcerange[0, leg_act_ids].detach().cpu()
   force_limit = force_range.abs().max(dim=-1).values
@@ -278,20 +309,73 @@ def run_recovery_summary(
     "checkpoint": checkpoint_file,
     "num_envs": wrapped.num_envs,
     "steps": steps,
+    "front_up_init_count": int(front_up_mask.sum().item()),
+    "front_down_init_count": int(front_down_mask.sum().item()),
+    "front_ambiguous_init_count": int(front_ambiguous_mask.sum().item()),
     "done_pct_over_steps_envs": round(100 * float(dones.float().mean()), 3),
     "episodes_done_count": int(dones.sum().item()),
     "root_height_mean_first_50": round(float(root_h[:50].mean()), 3),
     "root_height_mean_last_50": round(float(root_h[last].mean()), 3),
+    "front_up_root_height_mean_last_50": round(
+      masked_mean(root_last, front_up_mask), 3
+    ),
+    "front_down_root_height_mean_last_50": round(
+      masked_mean(root_last, front_down_mask), 3
+    ),
     "root_height_p10_last_50": round(float(root_h[last].quantile(0.10)), 3),
     "root_height_p90_last_50": round(float(root_h[last].quantile(0.90)), 3),
     "desired_root_height_mean_last_50": round(float(desired_root_h[last].mean()), 3),
     "upper_height_mean_last_50": round(float(upper_h[last].mean()), 3),
+    "front_up_upper_height_mean_last_50": round(
+      masked_mean(upper_last, front_up_mask), 3
+    ),
+    "front_down_upper_height_mean_last_50": round(
+      masked_mean(upper_last, front_down_mask), 3
+    ),
     "desired_upper_height_mean_last_50": round(float(desired_upper_h[last].mean()), 3),
     "upper_ratio_mean_last_50": round(float(upper_ratio.mean()), 3),
+    "front_up_upper_ratio_mean_last_50": round(
+      masked_mean(upper_ratio, front_up_mask), 3
+    ),
+    "front_down_upper_ratio_mean_last_50": round(
+      masked_mean(upper_ratio, front_down_mask), 3
+    ),
     "root_gt_0p25_success_pct": round(100 * float((root_last > 0.25).float().mean()), 2),
+    "front_up_root_gt_0p25_success_pct": round(
+      masked_pct(root_last > 0.25, front_up_mask), 2
+    ),
+    "front_down_root_gt_0p25_success_pct": round(
+      masked_pct(root_last > 0.25, front_down_mask), 2
+    ),
     "root_gt_0p30_success_pct": round(100 * float((root_last > 0.30).float().mean()), 2),
+    "front_up_root_gt_0p30_success_pct": round(
+      masked_pct(root_last > 0.30, front_up_mask), 2
+    ),
+    "front_down_root_gt_0p30_success_pct": round(
+      masked_pct(root_last > 0.30, front_down_mask), 2
+    ),
     "upper_gt_80pct_target_success_pct": round(100 * float((upper_ratio > 0.80).float().mean()), 2),
+    "front_up_upper_gt_80pct_target_success_pct": round(
+      masked_pct(upper_ratio > 0.80, front_up_mask), 2
+    ),
+    "front_down_upper_gt_80pct_target_success_pct": round(
+      masked_pct(upper_ratio > 0.80, front_down_mask), 2
+    ),
     "upper_gt_90pct_target_success_pct": round(100 * float((upper_ratio > 0.90).float().mean()), 2),
+    "front_up_upper_gt_90pct_target_success_pct": round(
+      masked_pct(upper_ratio > 0.90, front_up_mask), 2
+    ),
+    "front_down_upper_gt_90pct_target_success_pct": round(
+      masked_pct(upper_ratio > 0.90, front_down_mask), 2
+    ),
+    "front_down_roll_success_pct": round(masked_pct(max_front_z > 0.5, front_down_mask), 2),
+    "front_up_kept_front_up_pct": round(
+      masked_pct(max_front_z > 0.5, front_up_mask), 2
+    ),
+    "front_up_max_front_z_mean": round(masked_mean(max_front_z, front_up_mask), 3),
+    "front_down_max_front_z_mean": round(masked_mean(max_front_z, front_down_mask), 3),
+    "front_up_final_front_z_mean": round(masked_mean(final_front_z, front_up_mask), 3),
+    "front_down_final_front_z_mean": round(masked_mean(final_front_z, front_down_mask), 3),
     "recovery_upper_body_err_mean_last_50": round(float(upper_err[last].mean()), 3),
     "recovery_anchor_err_mean_last_50": round(float(anchor_err[last].mean()), 3),
     "recovery_body_err_mean_last_50": round(float(body_err[last].mean()), 3),

@@ -2,9 +2,18 @@
 
 from pathlib import Path
 
+import torch
+
 import mjlab.tasks
 import src.tasks
 from mjlab.tasks.registry import load_env_cfg
+from src.tasks.tracking.mdp.commands import (
+  RECOVERY_PHASE_GETUP,
+  RECOVERY_PHASE_ROLL,
+  _recovery_phase_from_front_z,
+  _sample_stratified_recovery_init_ids,
+  _split_recovery_init_pose_ids,
+)
 
 
 def test_stage_i_biases_sampling_toward_recovery() -> None:
@@ -23,13 +32,33 @@ def test_stage_i_has_upper_body_recovery_rewards_and_termination() -> None:
   terms = cfg.terminations["tracking_failure"].func.terms
 
   assert "reward_recovery_upper_body_height" in cfg.rewards
+  assert "reward_recovery_roll_to_front_up" in cfg.rewards
+  assert "reward_recovery_roll_success" in cfg.rewards
+  assert "reward_recovery_roll_front_z_progress" in cfg.rewards
+  assert "penalty_recovery_roll_stall" in cfg.rewards
   assert "penalty_recovery_upper_body_height_error" in cfg.rewards
+  assert motion_cmd.recovery_front_up_weight == 0.5
+  assert motion_cmd.recovery_front_up_threshold == 0.5
+  assert motion_cmd.recovery_roll_success_threshold == 0.5
   assert motion_cmd.upper_body_height_body_names == (
     "neck_roll_link",
     "left_shoulder_roll_link",
     "right_shoulder_roll_link",
   )
   assert "upper_body_height" in [term[0] for term in terms]
+
+
+def test_stage_i_roll_reward_prefers_threshold_success_over_progress() -> None:
+  cfg = load_env_cfg("L0_V2-Stage-I")
+  success_reward = cfg.rewards["reward_recovery_roll_success"]
+  progress_reward = cfg.rewards["reward_recovery_roll_front_z_progress"]
+  action_rate_penalty = cfg.rewards["action_rate_l2"]
+
+  assert success_reward.weight >= 20.0
+  assert success_reward.params["front_up_threshold"] == 0.5
+  assert progress_reward.weight <= 2.0
+  assert progress_reward.params["margin"] >= 0.01
+  assert action_rate_penalty.params["recovery_scale"] >= 0.4
 
 
 def test_recovery_metrics_are_logged_separately() -> None:
@@ -44,3 +73,75 @@ def test_recovery_metrics_are_logged_separately() -> None:
   assert 'self.metrics["curriculum/tracking_weight"]' in commands_text
   assert 'self.metrics["curriculum/recovery_weight"]' in commands_text
   assert "return bad & recovery_mask" in terminations_text
+
+
+def test_recovery_init_selection_uses_quaternion_slice() -> None:
+  commands_text = Path("src/tasks/tracking/mdp/commands.py").read_text()
+
+  assert "init_root_states[:, 3:7]" in commands_text
+  assert (
+    'select_most_diverse_quaternions(self.init_robot_data["robot_root_states_xyzw"]'
+    not in commands_text
+  )
+
+
+def test_recovery_init_sampling_can_balance_front_up_and_front_down() -> None:
+  root_states = torch.zeros(4, 13)
+  # wxyz quaternions:
+  # +90 deg about local Y maps local +X to world -Z: front-down.
+  # -90 deg about local Y maps local +X to world +Z: front-up.
+  root_states[:, 3:7] = torch.tensor([
+    [0.7071068, 0.0, -0.7071068, 0.0],
+    [0.7071068, 0.0, -0.7071068, 0.0],
+    [0.7071068, 0.0, 0.7071068, 0.0],
+    [0.7071068, 0.0, 0.7071068, 0.0],
+  ])
+  selected_ids = torch.arange(4)
+
+  front_up_ids, front_down_ids = _split_recovery_init_pose_ids(
+    root_states,
+    selected_ids,
+    front_up_threshold=0.5,
+  )
+  sampled_ids = _sample_stratified_recovery_init_ids(
+    front_up_ids,
+    front_down_ids,
+    num_samples=100,
+    front_up_weight=0.5,
+    device="cpu",
+  )
+
+  assert set(front_up_ids.tolist()) == {0, 1}
+  assert set(front_down_ids.tolist()) == {2, 3}
+  assert torch.isin(sampled_ids[:50], front_up_ids).all()
+  assert torch.isin(sampled_ids[50:], front_down_ids).all()
+
+
+def test_recovery_eval_reports_front_orientation_buckets() -> None:
+  verify_text = Path("scripts/verify_l0_v2_recovery_play.sh").read_text()
+
+  assert "front_up_root_gt_0p25_success_pct" in verify_text
+  assert "front_down_root_gt_0p25_success_pct" in verify_text
+  assert "front_up_upper_gt_80pct_target_success_pct" in verify_text
+  assert "front_down_upper_gt_80pct_target_success_pct" in verify_text
+
+
+def test_recovery_phase_starts_getup_for_front_up_and_roll_for_front_down() -> None:
+  front_z = torch.tensor([0.9, 0.51, 0.0, -0.51, -0.9])
+
+  phases = _recovery_phase_from_front_z(front_z, front_up_threshold=0.5)
+
+  assert phases.tolist() == [
+    RECOVERY_PHASE_GETUP,
+    RECOVERY_PHASE_GETUP,
+    RECOVERY_PHASE_ROLL,
+    RECOVERY_PHASE_ROLL,
+    RECOVERY_PHASE_ROLL,
+  ]
+
+
+def test_recovery_eval_reports_front_down_roll_success() -> None:
+  verify_text = Path("scripts/verify_l0_v2_recovery_play.sh").read_text()
+
+  assert "front_down_roll_success_pct" in verify_text
+  assert "front_up_kept_front_up_pct" in verify_text

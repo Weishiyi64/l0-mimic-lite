@@ -21,9 +21,7 @@ fi
 if [ -z "$CHECKPOINT_FILE" ]; then
   CHECKPOINT_FILE="$(
     find "$LOG_ROOT" -maxdepth 2 -name 'model_*.pt' -printf '%T@ %p\n' \
-      | sort -nr \
-      | head -1 \
-      | cut -d' ' -f2-
+      | awk 'BEGIN { best = -1; path = "" } { time = $1; sub(/^[^ ]+ /, ""); if (time > best) { best = time; path = $0 } } END { print path }'
   )"
 fi
 

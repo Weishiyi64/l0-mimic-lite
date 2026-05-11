@@ -28,6 +28,8 @@ if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
 
 _DESIRED_FRAME_COLORS = ((1.0, 0.5, 0.5), (0.5, 1.0, 0.5), (0.5, 0.5, 1.0))
+RECOVERY_PHASE_ROLL = 0
+RECOVERY_PHASE_GETUP = 1
 
 def minmaxnorm(value):
     return (value - value.min()) / (value.max() - value.min())
@@ -541,6 +543,77 @@ def select_most_diverse_quaternions(quats, num_select):
     
     return selected_idx
 
+def _root_front_z_from_root_states(root_states: torch.Tensor) -> torch.Tensor:
+  """Return world-z component of the root local +X axis from wxyz root states."""
+  return _front_z_from_quat_wxyz(root_states[:, 3:7])
+
+def _front_z_from_quat_wxyz(quat: torch.Tensor) -> torch.Tensor:
+  quat = quat / quat.norm(dim=-1, keepdim=True).clamp_min(1.0e-8)
+  w, x, y, z = quat.unbind(dim=-1)
+  return 2.0 * (x * z - w * y)
+
+def _recovery_phase_from_front_z(
+  front_z: torch.Tensor,
+  front_up_threshold: float,
+) -> torch.Tensor:
+  return torch.where(
+    front_z > front_up_threshold,
+    torch.full_like(front_z, RECOVERY_PHASE_GETUP, dtype=torch.long),
+    torch.full_like(front_z, RECOVERY_PHASE_ROLL, dtype=torch.long),
+  )
+
+def _split_recovery_init_pose_ids(
+  root_states: torch.Tensor,
+  selected_ids: torch.Tensor | None = None,
+  front_up_threshold: float = 0.5,
+) -> tuple[torch.Tensor, torch.Tensor]:
+  if selected_ids is None:
+    selected_ids = torch.arange(root_states.shape[0], device=root_states.device)
+  else:
+    selected_ids = selected_ids.to(device=root_states.device, dtype=torch.long)
+
+  selected_front_z = _root_front_z_from_root_states(root_states[selected_ids])
+  front_up_ids = selected_ids[selected_front_z > front_up_threshold]
+  front_down_ids = selected_ids[selected_front_z < -front_up_threshold]
+  return front_up_ids.cpu(), front_down_ids.cpu()
+
+def _sample_stratified_recovery_init_ids(
+  front_up_ids: torch.Tensor,
+  front_down_ids: torch.Tensor,
+  num_samples: int,
+  front_up_weight: float,
+  device: str | torch.device,
+  shuffle: bool = False,
+) -> torch.Tensor:
+  if num_samples <= 0:
+    return torch.empty(0, device=device, dtype=torch.long)
+
+  if front_up_ids.numel() == 0 and front_down_ids.numel() == 0:
+    raise ValueError("No recovery init pose ids are available for sampling.")
+  if front_up_ids.numel() == 0:
+    front_up_weight = 0.0
+  if front_down_ids.numel() == 0:
+    front_up_weight = 1.0
+
+  front_up_weight = max(0.0, min(1.0, front_up_weight))
+  num_front_up = int(num_samples * front_up_weight + 0.5)
+  num_front_down = num_samples - num_front_up
+
+  def sample_pool(pool: torch.Tensor, count: int) -> torch.Tensor:
+    if count <= 0:
+      return torch.empty(0, device=device, dtype=torch.long)
+    pool = pool.to(device=device, dtype=torch.long)
+    pool_ids = torch.randint(0, pool.numel(), (count,), device=device)
+    return pool[pool_ids]
+
+  sampled_ids = torch.cat([
+    sample_pool(front_up_ids, num_front_up),
+    sample_pool(front_down_ids, num_front_down),
+  ])
+  if shuffle and sampled_ids.numel() > 1:
+    sampled_ids = sampled_ids[torch.randperm(sampled_ids.numel(), device=device)]
+  return sampled_ids
+
 def _get_body_indexes(
   command: MotionCommand, body_names: tuple[str, ...] | None
 ) -> list[int]:
@@ -570,7 +643,20 @@ class MotionStandingCommand(MotionCommand):
     if not os.path.exists(cfg.init_pos_file):
         raise FileNotFoundError(f"Can't find file: {cfg.init_pos_file}")
     self.init_robot_data = torch.load(cfg.init_pos_file)
-    self.most_diverse_idxs = select_most_diverse_quaternions(self.init_robot_data["robot_root_states_xyzw"], 2048)
+    init_root_states = self.init_robot_data["robot_root_states_xyzw"]
+    self.most_diverse_idxs = select_most_diverse_quaternions(
+      init_root_states[:, 3:7],
+      min(2048, init_root_states.shape[0]),
+    )
+    selected_init_ids = torch.tensor(self.most_diverse_idxs, dtype=torch.long)
+    (
+      self._front_up_init_ids,
+      self._front_down_init_ids,
+    ) = _split_recovery_init_pose_ids(
+      init_root_states,
+      selected_init_ids,
+      cfg.recovery_front_up_threshold,
+    )
     self._target_tracking_standing_weight = torch.tensor(
       cfg.tracking_standing_weight, device=self.device, dtype=torch.float32
     )
@@ -592,6 +678,16 @@ class MotionStandingCommand(MotionCommand):
     )
     self.prev_upper_body_height = torch.zeros(self.num_envs, device=self.device)
     self.upper_body_height = torch.zeros(self.num_envs, device=self.device)
+    self.recovery_initial_front_z = torch.zeros(self.num_envs, device=self.device)
+    self.recovery_prev_front_z = torch.zeros(self.num_envs, device=self.device)
+    self.recovery_front_z = _front_z_from_quat_wxyz(self.robot_anchor_quat_w)
+    self.recovery_roll_success_event = torch.zeros(self.num_envs, device=self.device)
+    self.recovery_phase = torch.full(
+      (self.num_envs,),
+      RECOVERY_PHASE_GETUP,
+      device=self.device,
+      dtype=torch.long,
+    )
 
   def _update_metrics(self):
     super()._update_metrics()
@@ -644,6 +740,16 @@ class MotionStandingCommand(MotionCommand):
     )
     self.metrics["curriculum/tracking_error_anchor_pos_ema"] = (
       torch.zeros_like(self.metrics["error_body_pos"]) + self._tracking_anchor_pos_error_ema
+    )
+    self.metrics["recovery/front_z"] = self.recovery_front_z
+    self.metrics["recovery/roll_phase"] = (
+      self.recovery_phase == RECOVERY_PHASE_ROLL
+    ).to(dtype=torch.float32)
+    self.metrics["recovery/roll_success"] = (
+      self.recovery_front_z >= self.cfg.recovery_roll_success_threshold
+    ).to(dtype=torch.float32) * recovery_mask.float()
+    self.metrics["recovery/roll_success_event"] = (
+      self.recovery_roll_success_event * recovery_mask.float()
     )
 
   def _masked_metric(self, metric: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -750,10 +856,38 @@ class MotionStandingCommand(MotionCommand):
       ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device
     )
     root_pos[env_ids] += rand_samples[:, 0:3]
-    sampled_init_ids = torch.tensor(self.most_diverse_idxs)[torch.randint(low=0, high=len(self.most_diverse_idxs), size=(env_ids.numel(),)).long()]
-    sampled_init_root_states_xyzw = self.init_robot_data["robot_root_states_xyzw"][sampled_init_ids].to(self.device)
-    sampled_init_dof_pos = self.init_robot_data["dof_pos"][sampled_init_ids].to(self.device)
+    sampled_init_ids = torch.empty(env_ids.numel(), device=self.device, dtype=torch.long)
+    recovery_local_ids = torch.where(reset_standing_indices)[0]
+    tracking_local_ids = torch.where(~reset_standing_indices)[0]
+    if recovery_local_ids.numel() > 0:
+      sampled_init_ids[recovery_local_ids] = _sample_stratified_recovery_init_ids(
+        self._front_up_init_ids,
+        self._front_down_init_ids,
+        num_samples=recovery_local_ids.numel(),
+        front_up_weight=self.cfg.recovery_front_up_weight,
+        device=self.device,
+        shuffle=True,
+      )
+    if tracking_local_ids.numel() > 0:
+      most_diverse_idxs = torch.tensor(
+        self.most_diverse_idxs,
+        device=self.device,
+        dtype=torch.long,
+      )
+      random_ids = torch.randint(
+        low=0,
+        high=most_diverse_idxs.numel(),
+        size=(tracking_local_ids.numel(),),
+        device=self.device,
+      )
+      sampled_init_ids[tracking_local_ids] = most_diverse_idxs[random_ids]
+    sampled_init_ids_cpu = sampled_init_ids.cpu()
+    sampled_init_root_states_xyzw = self.init_robot_data["robot_root_states_xyzw"][sampled_init_ids_cpu].to(self.device)
+    sampled_init_dof_pos = self.init_robot_data["dof_pos"][sampled_init_ids_cpu].to(self.device)
     sampled_init_dof_vel = torch.zeros_like(sampled_init_dof_pos)
+    sampled_init_front_z = _root_front_z_from_root_states(
+      sampled_init_root_states_xyzw
+    )
     
     root_pos[env_ids] = torch.where(
         reset_standing_indices.unsqueeze(1),
@@ -834,6 +968,27 @@ class MotionStandingCommand(MotionCommand):
     self.robot.write_root_state_to_sim(root_state, env_ids=env_ids)
 
     self.robot.clear_state(env_ids=env_ids)
+    self.recovery_initial_front_z[env_ids] = torch.where(
+      reset_standing_indices,
+      sampled_init_front_z,
+      torch.zeros_like(sampled_init_front_z),
+    )
+    self.recovery_front_z[env_ids] = torch.where(
+      reset_standing_indices,
+      sampled_init_front_z,
+      _front_z_from_quat_wxyz(root_ori[env_ids]),
+    )
+    self.recovery_prev_front_z[env_ids] = self.recovery_front_z[env_ids]
+    self.recovery_roll_success_event[env_ids] = 0.0
+    init_phase = _recovery_phase_from_front_z(
+      sampled_init_front_z,
+      self.cfg.recovery_front_up_threshold,
+    )
+    self.recovery_phase[env_ids] = torch.where(
+      reset_standing_indices,
+      init_phase,
+      torch.full_like(init_phase, RECOVERY_PHASE_GETUP),
+    )
 
   def _update_command(self):
     self.time_steps += 1
@@ -843,6 +998,15 @@ class MotionStandingCommand(MotionCommand):
 
     self.prev_anchor_pos[:] = self.current_anchor_pos
     self.current_anchor_pos[:] = self.robot_anchor_pos_w
+    self.recovery_prev_front_z[:] = self.recovery_front_z
+    self.recovery_front_z[:] = _front_z_from_quat_wxyz(self.robot_anchor_quat_w)
+    roll_success_mask = (
+      self.is_standing_task
+      & (self.recovery_phase == RECOVERY_PHASE_ROLL)
+      & (self.recovery_front_z >= self.cfg.recovery_roll_success_threshold)
+    )
+    self.recovery_roll_success_event[:] = roll_success_mask.to(dtype=torch.float32)
+    self.recovery_phase[roll_success_mask] = RECOVERY_PHASE_GETUP
     if self.upper_body_height_indexes:
       self.prev_upper_body_height[:] = self.upper_body_height
       self.upper_body_height[:] = self.robot_body_pos_w[
@@ -894,6 +1058,9 @@ class MotionStandingCommandCfg(MotionCommandCfg):
   tracking_curriculum_ema_alpha: float = 0.02
   tracking_curriculum_rollback_factor: float = 1.5
   tracking_curriculum_weight_step: float = 5.0e-6
+  recovery_front_up_weight: float = 0.5
+  recovery_front_up_threshold: float = 0.5
+  recovery_roll_success_threshold: float = 0.5
 
   def build(self, env: ManagerBasedRlEnv) -> MotionStandingCommand:
     return MotionStandingCommand(self, env)

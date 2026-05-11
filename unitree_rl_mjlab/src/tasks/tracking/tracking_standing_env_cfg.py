@@ -383,6 +383,9 @@ def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
   motion_cmd.tracking_curriculum_body_pos_threshold = 0.25
   motion_cmd.tracking_curriculum_anchor_pos_threshold = 0.4
   motion_cmd.tracking_curriculum_weight_step = 5.0e-6
+  motion_cmd.recovery_front_up_weight = 0.5
+  motion_cmd.recovery_front_up_threshold = 0.5
+  motion_cmd.recovery_roll_success_threshold = 0.5
   motion_cmd.upper_body_height_body_names = (
     "neck_roll_link",
     "left_shoulder_roll_link",
@@ -393,7 +396,7 @@ def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
     "action_rate_l2": RewardTermCfg(
       func=mdp.action_rate_l2_with_recovery_scale,
       weight=-5.0e-2,
-      params={"command_name": "motion", "recovery_scale": 0.2},
+      params={"command_name": "motion", "recovery_scale": 0.5},
     ),
     "electrical_power_cost": RewardTermCfg(
       func=mdp.penalty_electrical_power_cost_with_recovery_scale,
@@ -411,6 +414,39 @@ def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
         "command_name": "motion",
         "std": 0.2,
         "body_names": motion_cmd.upper_body_height_body_names,
+      },
+    ),
+    "reward_recovery_roll_to_front_up": RewardTermCfg(
+      func=mdp.reward_recovery_roll_to_front_up,
+      weight=3.0,
+      params={
+        "command_name": "motion",
+        "front_up_threshold": motion_cmd.recovery_roll_success_threshold,
+      },
+    ),
+    "reward_recovery_roll_success": RewardTermCfg(
+      func=mdp.reward_recovery_roll_success,
+      weight=20.0,
+      params={
+        "command_name": "motion",
+        "front_up_threshold": motion_cmd.recovery_roll_success_threshold,
+      },
+    ),
+    "reward_recovery_roll_front_z_progress": RewardTermCfg(
+      func=mdp.reward_recovery_roll_front_z_progress,
+      weight=1.0,
+      params={
+        "command_name": "motion",
+        "margin": 0.01,
+        "scale": 0.2,
+      },
+    ),
+    "penalty_recovery_roll_stall": RewardTermCfg(
+      func=mdp.penalty_recovery_roll_stall,
+      weight=-1.5,
+      params={
+        "command_name": "motion",
+        "front_z_threshold": 0.0,
       },
     ),
     "reward_recovery_upper_body_height_progress": RewardTermCfg(
