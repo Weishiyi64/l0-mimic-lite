@@ -673,6 +673,9 @@ class MotionStandingCommand(MotionCommand):
     self.root_index = _get_body_indexes(self, cfg.root_body_name)
     self.shoulders_indexes = _get_body_indexes(self, cfg.shoulders_body_names)
     self.feet_indexes = _get_body_indexes(self, cfg.feet_body_names)
+    self.recovery_roll_body_indexes = _get_body_indexes(
+      self, cfg.recovery_roll_body_names or cfg.root_body_name
+    )
     self.upper_body_height_indexes = _get_body_indexes(
       self, cfg.upper_body_height_body_names
     )
@@ -681,6 +684,8 @@ class MotionStandingCommand(MotionCommand):
     self.recovery_initial_front_z = torch.zeros(self.num_envs, device=self.device)
     self.recovery_prev_front_z = torch.zeros(self.num_envs, device=self.device)
     self.recovery_front_z = _front_z_from_quat_wxyz(self.robot_anchor_quat_w)
+    self.recovery_roll_alignment = self.recovery_front_z.clone()
+    self.recovery_roll_min_alignment = self.recovery_front_z.clone()
     self.recovery_roll_success_event = torch.zeros(self.num_envs, device=self.device)
     self.recovery_phase = torch.full(
       (self.num_envs,),
@@ -742,11 +747,17 @@ class MotionStandingCommand(MotionCommand):
       torch.zeros_like(self.metrics["error_body_pos"]) + self._tracking_anchor_pos_error_ema
     )
     self.metrics["recovery/front_z"] = self.recovery_front_z
+    self.metrics["recovery/roll_alignment"] = (
+      self.recovery_roll_alignment * recovery_mask.float()
+    )
+    self.metrics["recovery/roll_min_alignment"] = (
+      self.recovery_roll_min_alignment * recovery_mask.float()
+    )
     self.metrics["recovery/roll_phase"] = (
       self.recovery_phase == RECOVERY_PHASE_ROLL
     ).to(dtype=torch.float32)
     self.metrics["recovery/roll_success"] = (
-      self.recovery_front_z >= self.cfg.recovery_roll_success_threshold
+      self.recovery_roll_alignment >= self.cfg.recovery_roll_success_threshold
     ).to(dtype=torch.float32) * recovery_mask.float()
     self.metrics["recovery/roll_success_event"] = (
       self.recovery_roll_success_event * recovery_mask.float()
@@ -979,6 +990,8 @@ class MotionStandingCommand(MotionCommand):
       _front_z_from_quat_wxyz(root_ori[env_ids]),
     )
     self.recovery_prev_front_z[env_ids] = self.recovery_front_z[env_ids]
+    self.recovery_roll_alignment[env_ids] = self.recovery_front_z[env_ids]
+    self.recovery_roll_min_alignment[env_ids] = self.recovery_front_z[env_ids]
     self.recovery_roll_success_event[env_ids] = 0.0
     init_phase = _recovery_phase_from_front_z(
       sampled_init_front_z,
@@ -1000,10 +1013,19 @@ class MotionStandingCommand(MotionCommand):
     self.current_anchor_pos[:] = self.robot_anchor_pos_w
     self.recovery_prev_front_z[:] = self.recovery_front_z
     self.recovery_front_z[:] = _front_z_from_quat_wxyz(self.robot_anchor_quat_w)
+    if self.recovery_roll_body_indexes:
+      roll_body_front_z = _front_z_from_quat_wxyz(
+        self.robot_body_quat_w[:, self.recovery_roll_body_indexes]
+      )
+      self.recovery_roll_alignment[:] = roll_body_front_z.mean(dim=-1)
+      self.recovery_roll_min_alignment[:] = roll_body_front_z.min(dim=-1).values
+    else:
+      self.recovery_roll_alignment[:] = self.recovery_front_z
+      self.recovery_roll_min_alignment[:] = self.recovery_front_z
     roll_success_mask = (
       self.is_standing_task
       & (self.recovery_phase == RECOVERY_PHASE_ROLL)
-      & (self.recovery_front_z >= self.cfg.recovery_roll_success_threshold)
+      & (self.recovery_roll_alignment >= self.cfg.recovery_roll_success_threshold)
     )
     self.recovery_roll_success_event[:] = roll_success_mask.to(dtype=torch.float32)
     self.recovery_phase[roll_success_mask] = RECOVERY_PHASE_GETUP
@@ -1061,6 +1083,7 @@ class MotionStandingCommandCfg(MotionCommandCfg):
   recovery_front_up_weight: float = 0.5
   recovery_front_up_threshold: float = 0.5
   recovery_roll_success_threshold: float = 0.5
+  recovery_roll_body_names: tuple[str, ...] = ()
 
   def build(self, env: ManagerBasedRlEnv) -> MotionStandingCommand:
     return MotionStandingCommand(self, env)

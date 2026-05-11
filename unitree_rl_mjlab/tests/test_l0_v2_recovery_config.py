@@ -50,10 +50,20 @@ def test_stage_i_has_upper_body_recovery_rewards_and_termination() -> None:
 
 def test_stage_i_roll_reward_prefers_threshold_success_over_progress() -> None:
   cfg = load_env_cfg("L0_V2-Stage-I")
+  motion_cmd = cfg.commands["motion"]
+  gravity_reward = cfg.rewards["reward_recovery_roll_gravity_alignment"]
   success_reward = cfg.rewards["reward_recovery_roll_success"]
   progress_reward = cfg.rewards["reward_recovery_roll_front_z_progress"]
   action_rate_penalty = cfg.rewards["action_rate_l2"]
 
+  assert motion_cmd.recovery_roll_body_names == (
+    "base_link",
+    "neck_roll_link",
+    "left_knee_link",
+    "right_knee_link",
+  )
+  assert gravity_reward.weight >= 6.0
+  assert gravity_reward.params["body_names"] == motion_cmd.recovery_roll_body_names
   assert success_reward.weight >= 20.0
   assert success_reward.params["front_up_threshold"] == 0.5
   assert progress_reward.weight <= 2.0
@@ -72,6 +82,9 @@ def test_recovery_metrics_are_logged_separately() -> None:
   assert 'self.metrics["tracking/error_upper_body_height"]' in commands_text
   assert 'self.metrics["curriculum/tracking_weight"]' in commands_text
   assert 'self.metrics["curriculum/recovery_weight"]' in commands_text
+  assert 'self.metrics["recovery/roll_alignment"]' in commands_text
+  assert 'self.metrics["recovery/roll_min_alignment"]' in commands_text
+  assert 'self.metrics["recovery/roll_success_event"]' in commands_text
   assert "return bad & recovery_mask" in terminations_text
 
 

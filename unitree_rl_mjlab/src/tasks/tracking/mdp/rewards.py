@@ -283,6 +283,25 @@ def reward_recovery_roll_to_front_up(
   reward = (front_z + 1.0) / (front_up_threshold + 1.0)
   return reward.clamp(min=0.0, max=1.0) * _recovery_roll_mask(command)
 
+def _quat_local_x_world_z(quat: torch.Tensor) -> torch.Tensor:
+  quat = quat / quat.norm(dim=-1, keepdim=True).clamp_min(1.0e-8)
+  w, x, y, z = quat.unbind(dim=-1)
+  return 2.0 * (x * z - w * y)
+
+def reward_recovery_roll_gravity_alignment(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  body_names: tuple[str, ...],
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  alignment = getattr(command, "recovery_roll_alignment", None)
+  if alignment is None:
+    body_indexes = _get_body_indexes(command, body_names)
+    body_front_z = _quat_local_x_world_z(command.robot_body_quat_w[:, body_indexes])
+    alignment = body_front_z.mean(dim=-1)
+  reward = ((alignment + 1.0) * 0.5).clamp(min=0.0, max=1.0)
+  return reward * _recovery_roll_mask(command)
+
 def reward_recovery_roll_success(
   env: ManagerBasedRlEnv,
   command_name: str,
@@ -296,8 +315,9 @@ def reward_recovery_roll_success(
   front_z = getattr(command, "recovery_front_z", None)
   if front_z is None:
     return torch.zeros(command.robot_joint_pos.shape[0], device=command.robot_joint_pos.device)
+  alignment = getattr(command, "recovery_roll_alignment", front_z)
   return (
-    (front_z >= front_up_threshold).to(dtype=torch.float32)
+    (alignment >= front_up_threshold).to(dtype=torch.float32)
     * _recovery_roll_mask(command)
   )
 
