@@ -430,12 +430,28 @@ def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
         "front_up_threshold": motion_cmd.recovery_roll_success_threshold,
       },
     ),
-    "reward_recovery_roll_gravity_alignment": RewardTermCfg(
-      func=mdp.reward_recovery_roll_gravity_alignment,
-      weight=6.0,
+    "penalty_recovery_roll_base_gravity_error": RewardTermCfg(
+      func=mdp.penalty_recovery_roll_gravity_error,
+      weight=-2.0,
       params={
         "command_name": "motion",
-        "body_names": motion_cmd.recovery_roll_body_names,
+        "body_names": ("base_link",),
+      },
+    ),
+    "penalty_recovery_roll_torso_gravity_error": RewardTermCfg(
+      func=mdp.penalty_recovery_roll_gravity_error,
+      weight=-2.0,
+      params={
+        "command_name": "motion",
+        "body_names": ("neck_roll_link",),
+      },
+    ),
+    "penalty_recovery_roll_knee_gravity_error": RewardTermCfg(
+      func=mdp.penalty_recovery_roll_gravity_error,
+      weight=-2.0,
+      params={
+        "command_name": "motion",
+        "body_names": ("left_knee_link", "right_knee_link"),
       },
     ),
     "reward_recovery_roll_success": RewardTermCfg(

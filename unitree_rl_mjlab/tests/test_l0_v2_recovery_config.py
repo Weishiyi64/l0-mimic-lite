@@ -51,7 +51,9 @@ def test_stage_i_has_upper_body_recovery_rewards_and_termination() -> None:
 def test_stage_i_roll_reward_prefers_threshold_success_over_progress() -> None:
   cfg = load_env_cfg("L0_V2-Stage-I")
   motion_cmd = cfg.commands["motion"]
-  gravity_reward = cfg.rewards["reward_recovery_roll_gravity_alignment"]
+  base_gravity_penalty = cfg.rewards["penalty_recovery_roll_base_gravity_error"]
+  torso_gravity_penalty = cfg.rewards["penalty_recovery_roll_torso_gravity_error"]
+  knee_gravity_penalty = cfg.rewards["penalty_recovery_roll_knee_gravity_error"]
   success_reward = cfg.rewards["reward_recovery_roll_success"]
   progress_reward = cfg.rewards["reward_recovery_roll_front_z_progress"]
   action_rate_penalty = cfg.rewards["action_rate_l2"]
@@ -62,8 +64,16 @@ def test_stage_i_roll_reward_prefers_threshold_success_over_progress() -> None:
     "left_knee_link",
     "right_knee_link",
   )
-  assert gravity_reward.weight >= 6.0
-  assert gravity_reward.params["body_names"] == motion_cmd.recovery_roll_body_names
+  assert "reward_recovery_roll_gravity_alignment" not in cfg.rewards
+  assert base_gravity_penalty.weight == -2.0
+  assert base_gravity_penalty.params["body_names"] == ("base_link",)
+  assert torso_gravity_penalty.weight == -2.0
+  assert torso_gravity_penalty.params["body_names"] == ("neck_roll_link",)
+  assert knee_gravity_penalty.weight == -2.0
+  assert knee_gravity_penalty.params["body_names"] == (
+    "left_knee_link",
+    "right_knee_link",
+  )
   assert success_reward.weight >= 20.0
   assert success_reward.params["front_up_threshold"] == 0.5
   assert progress_reward.weight <= 2.0

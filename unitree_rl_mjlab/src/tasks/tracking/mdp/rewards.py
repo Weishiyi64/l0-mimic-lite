@@ -302,6 +302,17 @@ def reward_recovery_roll_gravity_alignment(
   reward = ((alignment + 1.0) * 0.5).clamp(min=0.0, max=1.0)
   return reward * _recovery_roll_mask(command)
 
+def penalty_recovery_roll_gravity_error(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  body_names: tuple[str, ...],
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  body_indexes = _get_body_indexes(command, body_names)
+  body_front_z = _quat_local_x_world_z(command.robot_body_quat_w[:, body_indexes])
+  gravity_error = 1.0 - body_front_z.mean(dim=-1)
+  return gravity_error.clamp(min=0.0, max=2.0) * _recovery_roll_mask(command)
+
 def reward_recovery_roll_success(
   env: ManagerBasedRlEnv,
   command_name: str,
