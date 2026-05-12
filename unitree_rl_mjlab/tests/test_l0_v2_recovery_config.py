@@ -1,5 +1,6 @@
 """Regression checks for L0_V2 recovery-oriented Stage-I settings."""
 
+import importlib.util
 from pathlib import Path
 
 import torch
@@ -147,6 +148,10 @@ def test_recovery_eval_reports_front_orientation_buckets() -> None:
   assert "front_down_root_gt_0p25_success_pct" in verify_text
   assert "front_up_upper_gt_80pct_target_success_pct" in verify_text
   assert "front_down_upper_gt_80pct_target_success_pct" in verify_text
+  assert "front_up_root_near_target_5cm_success_pct" in verify_text
+  assert "front_down_root_near_target_5cm_success_pct" in verify_text
+  assert "front_up_upper_err_lt_5cm_success_pct" in verify_text
+  assert "front_down_upper_err_lt_5cm_success_pct" in verify_text
 
 
 def test_recovery_phase_starts_getup_for_front_up_and_roll_for_front_down() -> None:
@@ -168,3 +173,61 @@ def test_recovery_eval_reports_front_down_roll_success() -> None:
 
   assert "front_down_roll_success_pct" in verify_text
   assert "front_up_kept_front_up_pct" in verify_text
+  assert "front_down_roll_alignment_success_pct" in verify_text
+  assert "front_down_roll_success_event_pct" in verify_text
+  assert "front_down_roll_phase_to_getup_pct" in verify_text
+
+
+def _load_recovery_eval_metrics():
+  module_path = Path("scripts/recovery_eval_metrics.py")
+  assert module_path.exists()
+  spec = importlib.util.spec_from_file_location(
+    "recovery_eval_metrics", module_path
+  )
+  assert spec is not None
+  assert spec.loader is not None
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module
+
+
+def test_recovery_eval_verdict_uses_target_relative_standing_success() -> None:
+  metrics = _load_recovery_eval_metrics()
+
+  summary = {
+    "root_near_target_5cm_success_pct": 75.0,
+    "upper_err_lt_5cm_success_pct": 75.0,
+    "body_err_lt_5cm_success_pct": 25.0,
+    "upper_gt_80pct_target_success_pct": 0.0,
+    "root_gt_0p25_success_pct": 0.0,
+  }
+
+  assert metrics.select_recovery_verdict(summary) == "PASS_STANDING"
+
+
+def test_recovery_eval_verdict_uses_body_tracking_before_partial_getup() -> None:
+  metrics = _load_recovery_eval_metrics()
+
+  summary = {
+    "root_near_target_5cm_success_pct": 25.0,
+    "upper_err_lt_5cm_success_pct": 25.0,
+    "body_err_lt_5cm_success_pct": 75.0,
+    "upper_gt_80pct_target_success_pct": 0.0,
+    "root_gt_0p25_success_pct": 100.0,
+  }
+
+  assert metrics.select_recovery_verdict(summary) == "PASS_TRACKING_RECOVERY"
+
+
+def test_recovery_eval_verdict_keeps_partial_getup_for_root_only_success() -> None:
+  metrics = _load_recovery_eval_metrics()
+
+  summary = {
+    "root_near_target_5cm_success_pct": 75.0,
+    "upper_err_lt_5cm_success_pct": 25.0,
+    "body_err_lt_5cm_success_pct": 25.0,
+    "upper_gt_80pct_target_success_pct": 0.0,
+    "root_gt_0p25_success_pct": 100.0,
+  }
+
+  assert metrics.select_recovery_verdict(summary) == "PARTIAL_GETUP"

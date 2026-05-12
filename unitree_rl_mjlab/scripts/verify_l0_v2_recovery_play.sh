@@ -64,6 +64,8 @@ from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.utils.torch import configure_torch_backends
 from mjlab.utils.wrappers import VideoRecorder
+from scripts.recovery_eval_metrics import select_recovery_verdict
+from src.tasks.tracking.mdp.commands import RECOVERY_PHASE_GETUP, RECOVERY_PHASE_ROLL
 
 
 def configure_recovery_only_env(task_id: str, motion_file: str, num_envs: int, *, render: bool) -> tuple[object, object]:
@@ -169,7 +171,11 @@ def run_recovery_summary(
   upper_err = []
   anchor_err = []
   body_err = []
+  body_err_per_env = []
   joint_err = []
+  roll_alignment = []
+  roll_success_event = []
+  recovery_phase = []
   dones = []
   force = []
   q = []
@@ -179,6 +185,7 @@ def run_recovery_summary(
   hip_spread = []
 
   obs = wrapped.get_observations()
+  recovery_phase.append(command.recovery_phase.detach().cpu())
   initial_front_z = root_front_z_from_quat_wxyz(
     robot.data.root_link_quat_w.detach().cpu()
   )
@@ -204,25 +211,16 @@ def run_recovery_summary(
         root_front_z_from_quat_wxyz(robot.data.root_link_quat_w.detach().cpu())
       )
       desired_root_h.append(command.body_pos_w[:, 0, 2].detach().cpu())
-      upper_h.append(
-        robot.data.body_link_pos_w[:, command.upper_body_height_indexes, 2]
-        .mean(dim=-1)
-        .detach()
-        .cpu()
-      )
-      desired_upper_h.append(
-        command.body_pos_relative_w[:, command.upper_body_height_indexes, 2]
-        .mean(dim=-1)
-        .detach()
-        .cpu()
-      )
+      current_upper_z = command.robot_body_pos_w[
+        :, command.upper_body_height_indexes, 2
+      ]
+      desired_upper_z = command.body_pos_relative_w[
+        :, command.upper_body_height_indexes, 2
+      ]
+      upper_h.append(current_upper_z.mean(dim=-1).detach().cpu())
+      desired_upper_h.append(desired_upper_z.mean(dim=-1).detach().cpu())
       upper_err.append(
-        command.metrics.get(
-          "recovery/error_upper_body_height",
-          torch.zeros(wrapped.num_envs, device=device),
-        )
-        .detach()
-        .cpu()
+        torch.abs(desired_upper_z - current_upper_z).mean(dim=-1).detach().cpu()
       )
       anchor_err.append(
         command.metrics.get(
@@ -240,6 +238,12 @@ def run_recovery_summary(
         .detach()
         .cpu()
       )
+      body_err_per_env.append(
+        torch.norm(command.body_pos_relative_w - command.robot_body_pos_w, dim=-1)
+        .mean(dim=-1)
+        .detach()
+        .cpu()
+      )
       joint_err.append(
         command.metrics.get(
           "recovery/error_joint_pos",
@@ -248,6 +252,9 @@ def run_recovery_summary(
         .detach()
         .cpu()
       )
+      roll_alignment.append(command.recovery_roll_alignment.detach().cpu())
+      roll_success_event.append(command.recovery_roll_success_event.detach().cpu())
+      recovery_phase.append(command.recovery_phase.detach().cpu())
       dones.append(done.detach().cpu())
       force.append(robot.data.actuator_force[:, leg_act_ids].detach().cpu())
       q.append(robot.data.joint_pos[:, leg_joint_ids].detach().cpu())
@@ -273,7 +280,11 @@ def run_recovery_summary(
   upper_err = torch.stack(upper_err)
   anchor_err = torch.stack(anchor_err)
   body_err = torch.stack(body_err)
+  body_err_per_env = torch.stack(body_err_per_env)
   joint_err = torch.stack(joint_err)
+  roll_alignment = torch.stack(roll_alignment)
+  roll_success_event = torch.stack(roll_success_event)
+  recovery_phase = torch.stack(recovery_phase)
   dones = torch.stack(dones)
   force = torch.stack(force)
   q = torch.stack(q)
@@ -285,10 +296,20 @@ def run_recovery_summary(
   last = slice(-50, None)
   last_5s = slice(-min(250, steps), None)
   root_last = root_h[last].mean(dim=0)
+  desired_root_last = desired_root_h[last].mean(dim=0)
+  root_err_last = torch.abs(root_last - desired_root_last)
   upper_last = upper_h[last].mean(dim=0)
   desired_upper_last = desired_upper_h[last].mean(dim=0)
+  upper_err_last = upper_err[last].mean(dim=0)
+  body_err_last = body_err_per_env[last].mean(dim=0)
   upper_ratio = upper_last / desired_upper_last.clamp_min(1.0e-6)
   max_front_z = root_front_z.max(dim=0).values
+  max_roll_alignment = roll_alignment.max(dim=0).values
+  ever_roll_success_event = roll_success_event.max(dim=0).values > 0.0
+  ever_phase_to_getup = (
+    (recovery_phase[:-1] == RECOVERY_PHASE_ROLL)
+    & (recovery_phase[1:] == RECOVERY_PHASE_GETUP)
+  ).any(dim=0)
   final_front_z = root_front_z_from_quat_wxyz(
     robot.data.root_link_quat_w.detach().cpu()
   )
@@ -325,6 +346,18 @@ def run_recovery_summary(
     "root_height_p10_last_50": round(float(root_h[last].quantile(0.10)), 3),
     "root_height_p90_last_50": round(float(root_h[last].quantile(0.90)), 3),
     "desired_root_height_mean_last_50": round(float(desired_root_h[last].mean()), 3),
+    "root_near_target_5cm_success_pct": round(
+      100 * float((root_err_last <= 0.05).float().mean()), 2
+    ),
+    "front_up_root_near_target_5cm_success_pct": round(
+      masked_pct(root_err_last <= 0.05, front_up_mask), 2
+    ),
+    "front_down_root_near_target_5cm_success_pct": round(
+      masked_pct(root_err_last <= 0.05, front_down_mask), 2
+    ),
+    "root_near_target_3cm_success_pct": round(
+      100 * float((root_err_last <= 0.03).float().mean()), 2
+    ),
     "upper_height_mean_last_50": round(float(upper_h[last].mean()), 3),
     "front_up_upper_height_mean_last_50": round(
       masked_mean(upper_last, front_up_mask), 3
@@ -369,6 +402,15 @@ def run_recovery_summary(
       masked_pct(upper_ratio > 0.90, front_down_mask), 2
     ),
     "front_down_roll_success_pct": round(masked_pct(max_front_z > 0.5, front_down_mask), 2),
+    "front_down_roll_alignment_success_pct": round(
+      masked_pct(max_roll_alignment > 0.5, front_down_mask), 2
+    ),
+    "front_down_roll_success_event_pct": round(
+      masked_pct(ever_roll_success_event, front_down_mask), 2
+    ),
+    "front_down_roll_phase_to_getup_pct": round(
+      masked_pct(ever_phase_to_getup, front_down_mask), 2
+    ),
     "front_up_kept_front_up_pct": round(
       masked_pct(max_front_z > 0.5, front_up_mask), 2
     ),
@@ -376,6 +418,21 @@ def run_recovery_summary(
     "front_down_max_front_z_mean": round(masked_mean(max_front_z, front_down_mask), 3),
     "front_up_final_front_z_mean": round(masked_mean(final_front_z, front_up_mask), 3),
     "front_down_final_front_z_mean": round(masked_mean(final_front_z, front_down_mask), 3),
+    "upper_err_lt_5cm_success_pct": round(
+      100 * float((upper_err_last <= 0.05).float().mean()), 2
+    ),
+    "front_up_upper_err_lt_5cm_success_pct": round(
+      masked_pct(upper_err_last <= 0.05, front_up_mask), 2
+    ),
+    "front_down_upper_err_lt_5cm_success_pct": round(
+      masked_pct(upper_err_last <= 0.05, front_down_mask), 2
+    ),
+    "upper_err_lt_3cm_success_pct": round(
+      100 * float((upper_err_last <= 0.03).float().mean()), 2
+    ),
+    "body_err_lt_5cm_success_pct": round(
+      100 * float((body_err_last <= 0.05).float().mean()), 2
+    ),
     "recovery_upper_body_err_mean_last_50": round(float(upper_err[last].mean()), 3),
     "recovery_anchor_err_mean_last_50": round(float(anchor_err[last].mean()), 3),
     "recovery_body_err_mean_last_50": round(float(body_err[last].mean()), 3),
@@ -392,12 +449,7 @@ def run_recovery_summary(
     "any_joint_near_limit_pct": round(100 * float(near_limit.any(dim=-1).float().mean()), 2),
   }
 
-  if summary["upper_gt_80pct_target_success_pct"] >= 50.0:
-    summary["verdict"] = "PASS_STANDING"
-  elif summary["root_gt_0p25_success_pct"] >= 50.0:
-    summary["verdict"] = "PARTIAL_GETUP"
-  else:
-    summary["verdict"] = "NOT_YET"
+  summary["verdict"] = select_recovery_verdict(summary)
 
   windows = []
   for start, end in [(0, 50), (50, 150), (150, 300), (300, steps)]:
