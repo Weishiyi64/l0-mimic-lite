@@ -585,3 +585,16 @@ If you use this project in your research, please consider citing:
   archivePrefix = {arXiv},
   primaryClass  = {cs.RO}
 }
+```
+
+## L0_V2 Playback Example
+
+```bash
+cd /data-ssd/zhang/luvbotic/KungFuAthleteBot/unitree_rl_mjlab
+TASK_ID=L0_V2-Stage-II \
+MOTION_FILE=src/assets/motions/l0_v2/dance1_subject2_mjlab_aligned_zdown_3cm.npz \
+CHECKPOINT_FILE=logs/rsl_rl/l0_v2_tracking/2026-05-12_10-29-16_stage2_feet_ground_from_paper_roll_error_4096_20260512_102912/model_60000.pt \
+NUM_ENVS=1 \
+VIEWER=native \
+bash scripts/play_l0_v2.sh --video True --video-length=1000 --video-width=1280 --video-height=720
+```
