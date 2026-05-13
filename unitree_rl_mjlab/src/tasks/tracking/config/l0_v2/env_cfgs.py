@@ -6,7 +6,12 @@ from mjlab.managers.observation_manager import ObservationGroupCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
 from mjlab.tasks.tracking.mdp import MotionCommandCfg
-from src.assets.robots import L0_V2_ACTION_SCALE, get_l0_v2_robot_cfg
+from src.assets.robots import (
+  L0_V2_ACTION_SCALE,
+  L0_V2_ACTION_VELOCITY_LIMIT,
+  get_l0_v2_robot_cfg,
+)
+from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
 from src.tasks.tracking.mdp import MotionStandingCommandCfg
 from src.tasks.tracking.tracking_env_cfg import make_tracking_env_cfg
 from src.tasks.tracking.tracking_standing_env_cfg import (
@@ -64,7 +69,16 @@ def _apply_common_l0_v2_overrides(
 
   joint_pos_action = cfg.actions["joint_pos"]
   assert isinstance(joint_pos_action, JointPositionActionCfg)
-  joint_pos_action.scale = L0_V2_ACTION_SCALE
+  cfg.actions["joint_pos"] = RateLimitedJointPositionActionCfg(
+    entity_name=joint_pos_action.entity_name,
+    actuator_names=joint_pos_action.actuator_names,
+    scale=L0_V2_ACTION_SCALE,
+    offset=joint_pos_action.offset,
+    preserve_order=joint_pos_action.preserve_order,
+    clip=joint_pos_action.clip,
+    use_default_offset=joint_pos_action.use_default_offset,
+    velocity_limit=L0_V2_ACTION_VELOCITY_LIMIT,
+  )
 
   cfg.events["foot_friction"].params["asset_cfg"].geom_names = FOOT_GEOM_REGEX
   cfg.events["base_com"].params["asset_cfg"].body_names = (ANCHOR_BODY_NAME,)
