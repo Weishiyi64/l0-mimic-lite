@@ -32,6 +32,7 @@ class TrainConfig:
   enable_nan_guard: bool = False
   torchrunx_log_dir: str | None = None
   gpu_ids: list[int] | Literal["all"] | None = field(default_factory=lambda: [0])
+  teacher_checkpoint: str | None = None
 
   @staticmethod
   def from_task(task_id: str) -> "TrainConfig":
@@ -124,6 +125,11 @@ def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
     runner_cls = MjlabOnPolicyRunner
 
   runner_kwargs = {}
+  if cfg.teacher_checkpoint is not None:
+    teacher_path = Path(cfg.teacher_checkpoint).expanduser().resolve()
+    if not teacher_path.exists():
+      raise FileNotFoundError(f"Teacher checkpoint not found: {teacher_path}")
+    runner_kwargs["teacher_checkpoint"] = str(teacher_path)
   runner = runner_cls(env, agent_cfg, str(log_dir), device, **runner_kwargs)
 
   runner.add_git_repo_to_log(__file__)

@@ -74,8 +74,27 @@ run_stage() {
 
 wait_for_gpu
 
+EXPERIMENT_LOG_ROOT="${EXPERIMENT_LOG_ROOT:-logs/rsl_rl/l0_v2_tracking}"
+STAGE3_MAX_ITERATIONS="${STAGE3_MAX_ITERATIONS:-10000}"
+
+find_latest_checkpoint() {
+  find "$EXPERIMENT_LOG_ROOT" -maxdepth 2 -name 'model_*.pt' -printf '%T@ %p\n' \
+    | sort -nr \
+    | awk 'NR==1 { sub(/^[^ ]+ /, ""); print }'
+}
+
 run_stage "stage1" "L0_V2-Stage-I" || exit $?
 run_stage "stage2" "L0_V2-Stage-II" --agent.resume=True || exit $?
-run_stage "stage3" "L0_V2-Stage-III" --agent.resume=True || exit $?
+
+STAGE2_CHECKPOINT="$(find_latest_checkpoint)"
+if [ -z "${STAGE2_CHECKPOINT}" ] || [ ! -f "${STAGE2_CHECKPOINT}" ]; then
+  log "[$(date --iso-8601=seconds)] Failed to locate stage 2 checkpoint under ${EXPERIMENT_LOG_ROOT}"
+  exit 3
+fi
+log "[$(date --iso-8601=seconds)] Using stage 2 teacher checkpoint: ${STAGE2_CHECKPOINT}"
+
+run_stage "stage3_distill" "L0_V2-Stage-III-Distill" \
+  --teacher-checkpoint="${STAGE2_CHECKPOINT}" \
+  --agent.max-iterations="${STAGE3_MAX_ITERATIONS}" || exit $?
 
 log "[$(date --iso-8601=seconds)] L0-V2 three-stage pipeline completed"

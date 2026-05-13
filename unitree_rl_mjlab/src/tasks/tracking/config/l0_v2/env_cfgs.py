@@ -12,7 +12,6 @@ from src.tasks.tracking.tracking_env_cfg import make_tracking_env_cfg
 from src.tasks.tracking.tracking_standing_env_cfg import (
   make_tracking_standing_env_cfg,
   make_tracking_standing_env_cfg_1307_stage_II,
-  make_tracking_standing_env_cfg_1307_stage_III,
   make_tracking_standing_env_cfg_l0_v2_stage_I,
 )
 
@@ -89,6 +88,22 @@ def _apply_common_l0_v2_overrides(
     cfg.events.pop("push_robot", None)
 
   return cfg
+
+
+def _remove_actor_anchor_pos_and_lin_vel(
+  cfg: ManagerBasedRlEnvCfg,
+  play: bool,
+) -> None:
+  actor_terms = {
+    k: v
+    for k, v in cfg.observations["actor"].terms.items()
+    if k not in ("motion_anchor_pos_b", "base_lin_vel")
+  }
+  cfg.observations["actor"] = ObservationGroupCfg(
+    terms=actor_terms,
+    concatenate_terms=True,
+    enable_corruption=not play,
+  )
 
 
 def _set_tracking_command(cfg: ManagerBasedRlEnvCfg) -> MotionCommandCfg:
@@ -202,10 +217,75 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  cfg = make_tracking_standing_env_cfg_1307_stage_III()
+  del has_state_estimation
+  cfg = make_tracking_standing_env_cfg_1307_stage_II()
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
-  cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+  cfg = _apply_common_l0_v2_overrides(cfg, True, play)
+  _remove_actor_anchor_pos_and_lin_vel(cfg, play)
+
+  if play:
+    cfg.terminations.pop("tracking_failure", None)
+    motion_cmd.tracking_standing_weight = (1.0, 0.0)
+    motion_cmd.pose_range = {}
+    motion_cmd.velocity_range = {}
+    motion_cmd.sampling_mode = "start"
+
+  return cfg
+
+
+def l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  return l0_v2_flat_tracking_standing_env_cfg_stage_III(
+    has_state_estimation=has_state_estimation,
+    play=play,
+  )
+
+
+_DISTILL_STUDENT_DROPPED_TERMS = ("motion_anchor_pos_b", "base_lin_vel")
+
+
+def l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Stage III distillation env.
+
+  Exposes two actor-side obs groups:
+    - ``actor``: 114d student obs (drops motion_anchor_pos_b + base_lin_vel).
+    - ``teacher_actor``: 120d teacher obs (full stage II actor obs). Train-only;
+      removed when ``play=True``.
+  """
+  del has_state_estimation
+  cfg = make_tracking_standing_env_cfg_1307_stage_II()
+  motion_cmd = _set_standing_command(cfg)
+  _set_ee_body_termination(cfg)
+  cfg = _apply_common_l0_v2_overrides(cfg, True, play)
+
+  full_terms = dict(cfg.observations["actor"].terms)
+  missing = [t for t in _DISTILL_STUDENT_DROPPED_TERMS if t not in full_terms]
+  if missing:
+    raise ValueError(
+      "Distill env-cfg expected actor obs terms "
+      f"{_DISTILL_STUDENT_DROPPED_TERMS!r} but missing: {missing!r}"
+    )
+
+  student_terms = {
+    k: v for k, v in full_terms.items() if k not in _DISTILL_STUDENT_DROPPED_TERMS
+  }
+  cfg.observations["actor"] = ObservationGroupCfg(
+    terms=student_terms,
+    concatenate_terms=True,
+    enable_corruption=not play,
+  )
+  if not play:
+    cfg.observations["teacher_actor"] = ObservationGroupCfg(
+      terms=full_terms,
+      concatenate_terms=True,
+      enable_corruption=True,
+    )
 
   if play:
     cfg.terminations.pop("tracking_failure", None)

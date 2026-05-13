@@ -15,6 +15,76 @@ from mjlab.rl.runner import MjlabOnPolicyRunner
 from mjlab.tasks.tracking.mdp import MotionCommand
 
 
+ACTOR_NOVEL_OBS_REMOVED_SLICES = ((42, 45), (51, 54))
+
+
+def _kept_obs_columns(
+  source_dim: int,
+  remove_obs_slices: tuple[tuple[int, int], ...],
+) -> torch.Tensor:
+  keep = torch.ones(source_dim, dtype=torch.bool)
+  for start, stop in remove_obs_slices:
+    keep[start:stop] = False
+  return torch.nonzero(keep, as_tuple=False).flatten()
+
+
+def migrate_actor_obs_state_dict(
+  loaded_actor_state_dict: dict[str, torch.Tensor],
+  target_actor_state_dict: dict[str, torch.Tensor],
+  remove_obs_slices: tuple[tuple[int, int], ...] = ACTOR_NOVEL_OBS_REMOVED_SLICES,
+) -> dict[str, torch.Tensor]:
+  """Adapt actor input tensors when selected actor observations are removed."""
+  migrated = dict(loaded_actor_state_dict)
+  loaded_dim = loaded_actor_state_dict["mlp.0.weight"].shape[1]
+  target_dim = target_actor_state_dict["mlp.0.weight"].shape[1]
+  keep_cols = _kept_obs_columns(loaded_dim, remove_obs_slices)
+
+  if keep_cols.numel() != target_dim:
+    raise ValueError(
+      "Actor observation migration has incompatible dimensions: "
+      f"loaded_dim={loaded_dim}, target_dim={target_dim}, kept={keep_cols.numel()}"
+    )
+
+  migrated["mlp.0.weight"] = loaded_actor_state_dict["mlp.0.weight"][:, keep_cols]
+  for key in ("obs_normalizer._mean", "obs_normalizer._var", "obs_normalizer._std"):
+    if key in loaded_actor_state_dict and key in target_actor_state_dict:
+      migrated[key] = loaded_actor_state_dict[key][:, keep_cols]
+
+  return migrated
+
+
+def _migrate_loaded_actor_if_needed(
+  loaded_dict: dict,
+  target_actor_state_dict: dict[str, torch.Tensor],
+) -> bool:
+  loaded_actor_state_dict = loaded_dict.get("actor_state_dict")
+  if not loaded_actor_state_dict:
+    return False
+
+  loaded_weight = loaded_actor_state_dict.get("mlp.0.weight")
+  target_weight = target_actor_state_dict.get("mlp.0.weight")
+  if loaded_weight is None or target_weight is None:
+    return False
+  if loaded_weight.shape == target_weight.shape:
+    return False
+
+  loaded_dim = loaded_weight.shape[1]
+  target_dim = target_weight.shape[1]
+  removed_dim = sum(
+    stop - start for start, stop in ACTOR_NOVEL_OBS_REMOVED_SLICES
+  )
+  expected_target_dim = loaded_dim - removed_dim
+  if target_dim != expected_target_dim:
+    return False
+
+  loaded_dict["actor_state_dict"] = migrate_actor_obs_state_dict(
+    loaded_actor_state_dict,
+    target_actor_state_dict,
+  )
+  loaded_dict.pop("optimizer_state_dict", None)
+  return True
+
+
 class _OnnxMotionModel(nn.Module):
   """ONNX-exportable model that wraps the policy and bundles motion reference data."""
 
@@ -114,3 +184,73 @@ class MotionTrackingOnPolicyRunner(MjlabOnPolicyRunner):
       if self.registry_name is not None:
         wandb.run.use_artifact(self.registry_name)  # type: ignore
         self.registry_name = None
+
+  def load(
+    self,
+    path: str,
+    load_cfg: dict | None = None,
+    strict: bool = True,
+    map_location: str | None = None,
+  ) -> dict:
+    loaded_dict = torch.load(path, map_location=map_location, weights_only=False)
+
+    if "model_state_dict" in loaded_dict:
+      print(f"Detected legacy checkpoint at {path}. Migrating to new format...")
+      model_state_dict = loaded_dict.pop("model_state_dict")
+      actor_state_dict = {}
+      critic_state_dict = {}
+
+      for key, value in model_state_dict.items():
+        if key.startswith("actor."):
+          new_key = key.replace("actor.", "mlp.")
+          actor_state_dict[new_key] = value
+        elif key.startswith("actor_obs_normalizer."):
+          new_key = key.replace("actor_obs_normalizer.", "obs_normalizer.")
+          actor_state_dict[new_key] = value
+        elif key in ["std", "log_std"]:
+          actor_state_dict[key] = value
+
+        if key.startswith("critic."):
+          new_key = key.replace("critic.", "mlp.")
+          critic_state_dict[new_key] = value
+        elif key.startswith("critic_obs_normalizer."):
+          new_key = key.replace("critic_obs_normalizer.", "obs_normalizer.")
+          critic_state_dict[new_key] = value
+
+      loaded_dict["actor_state_dict"] = actor_state_dict
+      loaded_dict["critic_state_dict"] = critic_state_dict
+
+    actor_sd = loaded_dict.get("actor_state_dict", {})
+    if "std" in actor_sd:
+      actor_sd["distribution.std_param"] = actor_sd.pop("std")
+    if "log_std" in actor_sd:
+      actor_sd["distribution.log_std_param"] = actor_sd.pop("log_std")
+
+    migrated_actor = _migrate_loaded_actor_if_needed(
+      loaded_dict,
+      self.alg.actor.state_dict(),
+    )
+    if migrated_actor:
+      print(
+        "[INFO]: Migrated actor checkpoint from 120 obs to 114 obs "
+        "by removing motion_anchor_pos_b/base_lin_vel columns; optimizer state skipped."
+      )
+      if load_cfg is None:
+        load_cfg = {
+          "actor": True,
+          "critic": True,
+          "optimizer": False,
+          "iteration": True,
+          "rnd": True,
+        }
+      else:
+        load_cfg = {**load_cfg, "optimizer": False}
+
+    load_iteration = self.alg.load(loaded_dict, load_cfg, strict)
+    if load_iteration:
+      self.current_learning_iteration = loaded_dict["iter"]
+
+    infos = loaded_dict["infos"]
+    if infos and "env_state" in infos:
+      self.env.unwrapped.common_step_counter = infos["env_state"]["common_step_counter"]
+    return infos

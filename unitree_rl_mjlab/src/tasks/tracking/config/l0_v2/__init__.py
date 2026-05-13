@@ -1,5 +1,5 @@
 from mjlab.tasks.registry import register_mjlab_task
-from src.tasks.tracking.rl import MotionTrackingOnPolicyRunner
+from src.tasks.tracking.rl import MotionDistillRunner, MotionTrackingOnPolicyRunner
 
 from .env_cfgs import *
 from .rl_cfg import l0_v2_tracking_ppo_runner_cfg
@@ -50,6 +50,22 @@ register_mjlab_task(
   play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III(play=True),
   rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
   runner_cls=MotionTrackingOnPolicyRunner,
+)
+
+register_mjlab_task(
+  task_id="L0_V2-Stage-III-NoAnchorPosLinVelActor",
+  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(),
+  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(play=True),
+  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
+  runner_cls=MotionTrackingOnPolicyRunner,
+)
+
+register_mjlab_task(
+  task_id="L0_V2-Stage-III-Distill",
+  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(),
+  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(play=True),
+  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
+  runner_cls=MotionDistillRunner,
 )
 
 register_mjlab_task(
