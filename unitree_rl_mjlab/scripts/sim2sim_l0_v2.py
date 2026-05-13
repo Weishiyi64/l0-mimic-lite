@@ -1,0 +1,496 @@
+"""MuJoCo sim2sim evaluator for L0_V2 ONNX policies.
+
+Usage examples:
+  # Interactive viewer
+  python scripts/sim2sim_l0_v2.py \\
+    --policy-path logs/rsl_rl/l0_v2_tracking/.../exported.onnx \\
+    --viewer
+
+  # Recovery state init with recording
+  python scripts/sim2sim_l0_v2.py \\
+    --policy-path logs/rsl_rl/l0_v2_tracking/.../exported.onnx \\
+    --init-mode recovery_state --record
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterable
+
+import imageio
+import mujoco
+import mujoco.viewer
+import numpy as np
+import onnx
+
+# ── Paths ────────────────────────────────────────────────────────────────────
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_XML = Path("src/assets/robots/l0_v2/xmls/l0_v2_sim2sim.xml")
+DEFAULT_LOG_ROOT = Path("logs/rsl_rl/l0_v2_tracking")
+DEFAULT_OUT_ROOT = Path("logs/l0_v2_mujoco_eval")
+DEFAULT_RECOVERY_FILE = Path("src/assets/motions/l0_v2/robot_init_states_8192.pth")
+
+# ── Simulation constants ─────────────────────────────────────────────────────
+
+SIM_DT = 0.005
+CONTROL_DEC = 4
+CONTROL_DT = SIM_DT * CONTROL_DEC
+NUM_ACTIONS = 21
+GHOST_RGBA = np.array([0.3, 0.7, 1.0, 0.5], dtype=np.float32)
+
+JOINT_NAMES_MJ = [
+    "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint",
+    "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
+    "right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint",
+    "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
+    "left_shoulder_pitch_joint", "left_shoulder_roll_joint", "left_elbow_roll_joint",
+    "right_shoulder_pitch_joint", "right_shoulder_roll_joint", "right_elbow_roll_joint",
+    "neck_yaw_joint", "neck_pitch_joint", "neck_roll_joint",
+]
+
+# ── Observation layout ───────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class ObsLayout:
+    names: tuple[str, ...]
+    slices: dict[str, slice]
+    dim: int
+
+    @classmethod
+    def from_names(cls, names: Iterable[str], *, num_actions: int,
+                   mc_dim: int) -> "ObsLayout":
+        dims = {
+            "command": mc_dim, "motion_anchor_pos_b": 3,
+            "motion_anchor_ori_b": 6, "base_lin_vel": 3,
+            "base_ang_vel": 3, "joint_pos": num_actions,
+            "joint_vel": num_actions, "actions": num_actions,
+        }
+        off, sl = 0, {}
+        names = tuple(names)
+        for n in names:
+            sl[n] = slice(off, off + dims[n])
+            off += dims[n]
+        return cls(names=names, slices=sl, dim=off)
+
+# ── Policy bundle ────────────────────────────────────────────────────────────
+
+@dataclass
+class PolicyBundle:
+    path: Path
+    session: Any
+    metadata: dict[str, str]
+    obs_dim: int
+    joint_names: list[str]
+    default_pos: np.ndarray
+    stiffness: np.ndarray
+    damping: np.ndarray
+    action_scale: np.ndarray
+    layout: ObsLayout
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+def _resolve(path: Path) -> Path:
+    return path if path.is_absolute() else ROOT / path
+
+def _float_arr(md: dict, key: str) -> np.ndarray:
+    return np.array([float(x) for x in md[key].split(",")], dtype=np.float32)
+
+def _isaac_to_mj(v: np.ndarray, j_i: list[str], j_m: list[str]) -> np.ndarray:
+    return np.array([v[j_i.index(j)] for j in j_m], dtype=np.float32)
+
+def _mj_to_isaac(v: np.ndarray, j_i: list[str], j_m: list[str]) -> np.ndarray:
+    return np.array([v[j_m.index(j)] for j in j_i], dtype=np.float32)
+
+def _qc(q: np.ndarray) -> np.ndarray:
+    return np.array([q[0], -q[1], -q[2], -q[3]], dtype=np.float64)
+
+def _qm(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    w1, x1, y1, z1 = a; w2, x2, y2, z2 = b
+    return np.array([
+        w1*w2 - x1*x2 - y1*y2 - z1*z2, w1*x2 + x1*w2 + y1*z2 - z1*y2,
+        w1*y2 - x1*z2 + y1*w2 + z1*x2, w1*z2 + x1*y2 - y1*x2 + z1*w2,
+    ], dtype=np.float64)
+
+def _qri(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+    qi = _qc(q / max(np.linalg.norm(q), 1e-8))
+    vq = np.array([0., v[0], v[1], v[2]], dtype=np.float64)
+    return _qm(_qm(qi, vq), _qc(qi))[1:]
+
+def _euler(q: np.ndarray):
+    w, x, y, z = q
+    return (np.arctan2(2*(w*x + y*z), 1 - 2*(x*x + y*y)),
+            np.arcsin(np.clip(2*(w*y - z*x), -1, 1)),
+            np.arctan2(2*(w*z + x*y), 1 - 2*(y*y + z*z)))
+
+def _quat_euler(r, p, y):
+    cy, sy = np.cos(y*.5), np.sin(y*.5)
+    cp, sp = np.cos(p*.5), np.sin(p*.5)
+    cr, sr = np.cos(r*.5), np.sin(r*.5)
+    return np.array([cr*cp*cy + sr*sp*sy, sr*cp*cy - cr*sp*sy,
+                     cr*sp*cy + sr*cp*sy, cr*cp*sy - sr*sp*cy], dtype=np.float64)
+
+def _q6d(q: np.ndarray) -> np.ndarray:
+    m = np.zeros(9, dtype=np.float64)
+    mujoco.mju_quat2Mat(m, q.astype(np.float64))
+    return m.reshape(3, 3)[:, :2].reshape(-1).astype(np.float32)
+
+def _pd(tq, q, kp, tdq, dq, kd):
+    return (tq - q) * kp + (tdq - dq) * kd
+
+# Per-joint torque limits (matching old sim2sim)
+_TORQUE_LIMITS = {
+    "hip_pitch": 36.0, "hip_roll": 27.0, "hip_yaw": 12.5,
+    "knee": 36.0, "ankle_pitch": 14.0, "ankle_roll": 12.0,
+    "shoulder_pitch": 5.5, "shoulder_roll": 5.5, "elbow_roll": 5.5,
+    "neck_yaw": 12.0, "neck_pitch": 12.0, "neck_roll": 12.0,
+}
+
+_MOTOR_SPEED_LIMITS_RAD_S = {
+    "DM4340P": 3.768, "RS00": 32.777, "RS05": 51.313,
+    "4310P": 25.12, "EC2806": 21.666, "RS06": 53.407,
+}
+
+_JOINT_MOTOR_TYPES = {
+    "hip_pitch": "RS06", "knee": "RS06", "hip_roll": "DM4340P",
+    "hip_yaw": "4310P", "ankle_pitch": "RS00", "ankle_roll": "EC2806",
+    "shoulder_pitch": "RS05", "shoulder_roll": "RS05", "elbow_roll": "RS05",
+    "neck_yaw": "EC2806", "neck_pitch": "EC2806", "neck_roll": "EC2806",
+}
+
+def _torque_limit_for_joint(name: str) -> float:
+    for key, val in _TORQUE_LIMITS.items():
+        if key in name:
+            return val
+    return 25.0
+
+def _motor_velocity_limit_for_joint(name: str) -> float:
+    for key, motor_type in _JOINT_MOTOR_TYPES.items():
+        if key in name:
+            return _MOTOR_SPEED_LIMITS_RAD_S[motor_type]
+    return 20.0
+
+def _rate_limit_target_position(
+    desired: np.ndarray,
+    previous: np.ndarray,
+    velocity_limits: np.ndarray,
+    dt: float,
+) -> np.ndarray:
+    max_delta = velocity_limits * dt
+    return previous + np.clip(desired - previous, -max_delta, max_delta)
+
+def _sensor(model, data, name: str) -> np.ndarray:
+    sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
+    s = int(model.sensor_adr[sid])
+    return data.sensordata[s:s + int(model.sensor_dim[sid])].copy()
+
+def _find_onnx(run_dir: Path) -> Path:
+    cands = sorted(
+        p for p in run_dir.glob("*.onnx")
+        if p.name != "policy.onnx" and not p.name.endswith(".data")
+    )
+    if not cands:
+        raise FileNotFoundError(f"No ONNX in {run_dir}")
+    return cands[-1]
+
+def _find_latest_onnx(root: Path) -> Path:
+    dirs = [p for p in root.iterdir() if p.is_dir()] if root.exists() else []
+    cands = []
+    for d in dirs:
+        try:
+            cands.append(_find_onnx(d))
+        except FileNotFoundError:
+            pass
+    if not cands:
+        raise FileNotFoundError(f"No ONNX under {root}")
+    return max(cands, key=lambda p: p.stat().st_mtime)
+
+# ── ONNX loader ──────────────────────────────────────────────────────────────
+
+def load_policy(path: Path) -> PolicyBundle:
+    import onnxruntime
+    model = onnx.load(path)
+    md = {p.key: p.value for p in model.metadata_props}
+    for k in ("joint_names", "observation_names"):
+        if k not in md:
+            raise RuntimeError(f"Missing metadata '{k}' in {path}")
+
+    jnames = md["joint_names"].split(",")
+    dpos = _float_arr(md, "default_joint_pos")
+    stiff = _float_arr(md, "joint_stiffness")
+    damp = _float_arr(md, "joint_damping")
+    asc = _float_arr(md, "action_scale")
+    na = len(jnames)
+
+    sess = onnxruntime.InferenceSession(str(path))
+    inames = {i.name for i in sess.get_inputs()}
+    onames = {o.name for o in sess.get_outputs()}
+    for n in ("obs", "time_step"):
+        if n not in inames:
+            raise RuntimeError(f"Missing input '{n}'")
+    for n in ("actions", "joint_pos", "joint_vel", "body_pos_w", "body_quat_w"):
+        if n not in onames:
+            raise RuntimeError(f"Missing output '{n}'")
+
+    odim = next(i for i in sess.get_inputs() if i.name == "obs").shape[-1]
+    layout = ObsLayout.from_names(
+        md["observation_names"].split(","), num_actions=na, mc_dim=na * 2,
+    )
+    return PolicyBundle(
+        path=path, session=sess, metadata=md, obs_dim=int(odim),
+        joint_names=jnames, default_pos=dpos, stiffness=stiff,
+        damping=damp, action_scale=asc, layout=layout,
+    )
+
+# ── Init state helpers ───────────────────────────────────────────────────────
+
+def _init_from_motion(root_pos, root_quat, rng, noise_pos, noise):
+    _, _, yaw = _euler(root_quat)
+    rpy = rng.uniform(-noise, noise, 3)
+    rpy[2] += yaw
+    return (
+        root_pos + rng.uniform(-noise_pos, noise_pos, 3),
+        _quat_euler(*rpy),
+        rng.uniform(-noise, noise, NUM_ACTIONS),
+    )
+
+def _load_recovery(file: Path, rng, state_id=None):
+    import torch
+    data = torch.load(file, map_location="cpu")
+    rstates = data["robot_root_states_xyzw"].numpy().astype(np.float64)
+    dpos = data["dof_pos"].numpy().astype(np.float64)
+    if state_id is not None:
+        if state_id < 0 or state_id >= rstates.shape[0]:
+            raise ValueError(f"state_id {state_id} out of range [0, {rstates.shape[0]-1}]")
+    else:
+        state_id = int(rng.integers(0, rstates.shape[0]))
+    return state_id, rstates[state_id], dpos[state_id]
+
+# ── Core simulation ──────────────────────────────────────────────────────────
+
+def run(args):
+    pol_path = _resolve(args.policy_path) if args.policy_path else (
+        _find_onnx(_resolve(args.run_dir)) if args.run_dir else
+        _find_latest_onnx(_resolve(args.log_root))
+    )
+    xml_path = _resolve(args.xml_path)
+    if not xml_path.exists():
+        raise FileNotFoundError(f"MJCF not found: {xml_path}")
+
+    b = load_policy(pol_path)
+    if sorted(b.joint_names) != sorted(JOINT_NAMES_MJ):
+        raise RuntimeError("ONNX joint names don't match MJCF")
+
+    mj = mujoco.MjModel.from_xml_path(str(xml_path))
+    d = mujoco.MjData(mj)
+    mj.opt.timestep = SIM_DT
+    bid = mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_BODY, "base_link")
+
+    rng = np.random.default_rng(args.seed)
+    start = max(0, args.start_step)
+    m0 = b.session.run(
+        ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
+        {"obs": np.zeros((1, b.obs_dim), np.float32),
+         "time_step": np.array([[float(start)]], np.float32)},
+    )
+    rp0, rq0 = m0[2][0, 0], m0[3][0, 0]
+
+    rec_id = None
+    if args.init_mode == "recovery_state":
+        rec_id, rs, jp = _load_recovery(
+            _resolve(args.recovery_init_file), rng, args.recovery_state_id)
+        jp_mj = _isaac_to_mj(jp.astype(np.float32), b.joint_names, JOINT_NAMES_MJ)
+        rp = rs[:3].copy(); rp[:2] = rp0[:2]
+        d.qpos[:] = np.concatenate([rp, rs[3:7], jp_mj])
+        d.qvel[:] = np.concatenate([rs[7:13], np.zeros(NUM_ACTIONS)])
+    else:
+        ip, iq, ij = _init_from_motion(rp0, rq0, rng, args.noise_pos, args.noise)
+        d.qpos[:] = np.concatenate([
+            ip, iq,
+            _isaac_to_mj(m0[0][0], b.joint_names, JOINT_NAMES_MJ) + ij,
+        ])
+        d.qvel[:] = 0
+    mujoco.mj_forward(mj, d)
+
+    dq = _isaac_to_mj(b.default_pos, b.joint_names, JOINT_NAMES_MJ)
+    kp = _isaac_to_mj(b.stiffness, b.joint_names, JOINT_NAMES_MJ)
+    kd = _isaac_to_mj(b.damping, b.joint_names, JOINT_NAMES_MJ)
+    tl = np.array([_torque_limit_for_joint(j) for j in JOINT_NAMES_MJ], dtype=np.float64)
+    vl = np.array([_motor_velocity_limit_for_joint(j) for j in JOINT_NAMES_MJ],
+                  dtype=np.float64)
+
+    max_steps = int(args.duration_s / CONTROL_DT) if args.duration_s else args.max_steps
+    max_steps = max(1, max_steps)
+
+    out = _resolve(args.out_root)
+    rname = pol_path.parent.name
+    vpath = _resolve(args.video_path) if args.video_path else (
+        out / rname / f"{datetime.now():%Y-%m-%d_%H-%M-%S}_sim2sim.mp4")
+
+    renderer = writer = rcam = None
+    if args.record:
+        vpath.parent.mkdir(parents=True, exist_ok=True)
+        renderer = mujoco.Renderer(mj, args.height, args.width)
+        writer = imageio.get_writer(vpath, fps=args.fps, codec="libx264", quality=8)
+        rcam = mujoco.MjvCamera()
+        mujoco.mjv_defaultCamera(rcam)
+
+    # Ghost robot for reference motion overlay
+    ghost_data = ghost_opt = ghost_pert = None
+    if args.show_ghost or args.record:
+        ghost_data = mujoco.MjData(mj)
+        ghost_data.qpos[:] = np.concatenate([
+            rp0, rq0,
+            _isaac_to_mj(m0[0][0], b.joint_names, JOINT_NAMES_MJ),
+        ])
+        mujoco.mj_forward(mj, ghost_data)
+        ghost_opt = mujoco.MjvOption()
+        ghost_pert = mujoco.MjvPerturb()
+
+    tgt = d.qpos[7:].copy()
+    act = np.zeros(NUM_ACTIONS, np.float32)
+
+    vctx = mujoco.viewer.launch_passive(mj, d) if args.viewer else None
+    viewer = vctx.__enter__() if vctx else None
+
+    print(f"init_mode={args.init_mode}  pol={pol_path.name}")
+    if rec_id is not None:
+        print(f"  recovery_state_id={rec_id}")
+
+    try:
+        for t in range(max_steps):
+            mt = start + t
+            t0 = time.time()
+            for _ in range(CONTROL_DEC):
+                tau = _pd(tgt, d.qpos[7:], kp, np.zeros(NUM_ACTIONS), d.qvel[6:], kd)
+                d.ctrl[:] = np.clip(tau, -tl, tl)
+                mujoco.mj_step(mj, d)
+
+            ref = b.session.run(
+                ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
+                {"obs": np.zeros((1, b.obs_dim), np.float32),
+                 "time_step": np.array([[float(mt)]], np.float32)},
+            )
+            rjp, rjv = ref[0][0].astype(np.float32), ref[1][0].astype(np.float32)
+            rbp, rbq = ref[2][0].astype(np.float32), ref[3][0].astype(np.float32)
+
+            rp = d.xpos[bid].copy(); rq = d.xquat[bid].copy()
+            abp = _qri(rq, rbp[0] - rp)
+            abo = _q6d(_qm(_qc(rq), rbq[0]))
+            lv, av = _sensor(mj, d, "imu_lin_vel"), _sensor(mj, d, "imu_ang_vel")
+            jp_i = _mj_to_isaac(d.qpos[7:], b.joint_names, JOINT_NAMES_MJ)
+            jv_i = _mj_to_isaac(d.qvel[6:], b.joint_names, JOINT_NAMES_MJ)
+
+            obs = np.zeros(b.obs_dim, np.float32)
+            vals = {
+                "command": np.concatenate([rjp, rjv]),
+                "motion_anchor_pos_b": abp, "motion_anchor_ori_b": abo,
+                "base_lin_vel": lv, "base_ang_vel": av,
+                "joint_pos": jp_i - b.default_pos, "joint_vel": jv_i,
+                "actions": act,
+            }
+            for n in b.layout.names:
+                obs[b.layout.slices[n]] = vals[n]
+
+            act = b.session.run(["actions"], {
+                "obs": obs.reshape(1, -1).astype(np.float32),
+                "time_step": np.array([[float(mt)]], np.float32),
+            })[0].reshape(-1).astype(np.float32)
+            desired_tgt = _isaac_to_mj(act * b.action_scale + b.default_pos,
+                                       b.joint_names, JOINT_NAMES_MJ)
+            tgt = _rate_limit_target_position(desired_tgt, tgt, vl, CONTROL_DT)
+
+            # Update ghost to reference pose
+            if ghost_data is not None:
+                ghost_data.qpos[:3] = rbp[0]
+                ghost_data.qpos[3:7] = rbq[0]
+                ghost_data.qpos[7:7 + NUM_ACTIONS] = _isaac_to_mj(
+                    rjp, b.joint_names, JOINT_NAMES_MJ)
+                mujoco.mj_forward(mj, ghost_data)
+
+            if viewer:
+                viewer.cam.lookat[:] = rp
+                # Draw ghost in interactive viewer
+                if ghost_data is not None and hasattr(viewer, "user_scn"):
+                    viewer.user_scn.ngeom = 0
+                    mujoco.mjv_addGeoms(
+                        mj, ghost_data, ghost_opt, ghost_pert,
+                        mujoco.mjtCatBit.mjCAT_DYNAMIC.value,
+                        viewer.user_scn,
+                    )
+                    for i in range(viewer.user_scn.ngeom):
+                        viewer.user_scn.geoms[i].rgba[:] = GHOST_RGBA
+                viewer.sync()
+                if not viewer.is_running():
+                    break
+                time.sleep(max(0, CONTROL_DT - (time.time() - t0)))
+
+            if writer and renderer and rcam:
+                rcam.lookat[:] = rp
+                rcam.distance = 2.0; rcam.azimuth = -45; rcam.elevation = -15
+                renderer.update_scene(d, camera=rcam)
+                scene = renderer.scene
+                ghost_start = scene.ngeom
+                if ghost_data is not None:
+                    mujoco.mjv_addGeoms(
+                        mj, ghost_data, ghost_opt, ghost_pert,
+                        mujoco.mjtCatBit.mjCAT_DYNAMIC, scene,
+                    )
+                    for i in range(ghost_start, scene.ngeom):
+                        scene.geoms[i].rgba[:] = GHOST_RGBA
+                writer.append_data(renderer.render())
+                scene.ngeom = ghost_start
+
+            if t % 50 == 0:
+                print(f"  step {t:4d}  root_z={rp[2]:.3f}")
+    finally:
+        if vctx: vctx.__exit__(None, None, None)
+        if writer: writer.close()
+        if renderer: renderer.close()
+
+    if args.record:
+        print(f"Video saved: {vpath}")
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser("MuJoCo sim2sim for L0_V2 ONNX policies")
+    p.add_argument("--policy-path", type=Path)
+    p.add_argument("--run-dir", type=Path)
+    p.add_argument("--log-root", type=Path, default=DEFAULT_LOG_ROOT)
+    p.add_argument("--xml-path", type=Path, default=DEFAULT_XML)
+    p.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
+    p.add_argument("--video-path", type=Path)
+    p.add_argument("--max-steps", type=int, default=1500)
+    p.add_argument("--duration-s", type=float)
+    p.add_argument("--start-step", type=int, default=0)
+    p.add_argument("--viewer", action="store_true")
+    p.add_argument("--record", action="store_true")
+    p.add_argument("--width", type=int, default=1280)
+    p.add_argument("--height", type=int, default=720)
+    p.add_argument("--fps", type=int, default=50)
+    p.add_argument("--seed", type=int, default=41)
+    p.add_argument("--init-mode", choices=("motion_start", "recovery_state"),
+                   default="motion_start")
+    p.add_argument("--recovery-init-file", type=Path, default=DEFAULT_RECOVERY_FILE)
+    p.add_argument("--recovery-state-id", type=int)
+    p.add_argument("--show-ghost", action="store_true",
+                   help="Overlay translucent reference-motion ghost")
+    p.add_argument("--noise-pos", type=float, default=0.05)
+    p.add_argument("--noise", type=float, default=0.1)
+    return p
+
+def main():
+    try:
+        run(_parser().parse_args())
+    except RuntimeError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        raise SystemExit(1) from e
+
+if __name__ == "__main__":
+    main()
