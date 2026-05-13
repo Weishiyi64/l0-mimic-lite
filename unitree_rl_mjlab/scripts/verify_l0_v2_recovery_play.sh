@@ -64,6 +64,10 @@ from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.utils.torch import configure_torch_backends
 from mjlab.utils.wrappers import VideoRecorder
+from scripts.eval_l0_v2_stage3_checkpoint import (
+  l0_v2_speed_limits_for_joints,
+  summarize_actuator_limits,
+)
 from scripts.recovery_eval_metrics import select_recovery_verdict
 from src.tasks.tracking.mdp.commands import RECOVERY_PHASE_GETUP, RECOVERY_PHASE_ROLL
 
@@ -162,6 +166,22 @@ def run_recovery_summary(
   )
   actuator_name_to_idx = {name: index for index, name in enumerate(robot.actuator_names)}
   leg_act_ids = torch.tensor([actuator_name_to_idx[name] for name in leg_names], device=device)
+  joint_actuator_pairs = [
+    (joint_name, joint_index, actuator_name_to_idx[joint_name])
+    for joint_index, joint_name in enumerate(robot.joint_names)
+    if joint_name in actuator_name_to_idx
+  ]
+  actuator_joint_names = [pair[0] for pair in joint_actuator_pairs]
+  actuator_joint_ids = torch.tensor(
+    [pair[1] for pair in joint_actuator_pairs],
+    device=device,
+    dtype=torch.long,
+  )
+  actuator_ids = torch.tensor(
+    [pair[2] for pair in joint_actuator_pairs],
+    device=device,
+    dtype=torch.long,
+  )
 
   root_h = []
   root_front_z = []
@@ -178,6 +198,8 @@ def run_recovery_summary(
   recovery_phase = []
   dones = []
   force = []
+  actuator_force = []
+  actuator_joint_vel = []
   q = []
   action_rate = []
   action_abs = []
@@ -257,6 +279,8 @@ def run_recovery_summary(
       recovery_phase.append(command.recovery_phase.detach().cpu())
       dones.append(done.detach().cpu())
       force.append(robot.data.actuator_force[:, leg_act_ids].detach().cpu())
+      actuator_force.append(robot.data.actuator_force[:, actuator_ids].detach().cpu())
+      actuator_joint_vel.append(robot.data.joint_vel[:, actuator_joint_ids].detach().cpu())
       q.append(robot.data.joint_pos[:, leg_joint_ids].detach().cpu())
       hip_q = robot.data.joint_pos[:, hip_joint_ids]
       hip_abs.append(hip_q.abs().mean(dim=1).detach().cpu())
@@ -287,6 +311,8 @@ def run_recovery_summary(
   recovery_phase = torch.stack(recovery_phase)
   dones = torch.stack(dones)
   force = torch.stack(force)
+  actuator_force = torch.stack(actuator_force)
+  actuator_joint_vel = torch.stack(actuator_joint_vel)
   q = torch.stack(q)
   action_rate = torch.stack(action_rate)
   action_abs = torch.stack(action_abs)
@@ -316,6 +342,17 @@ def run_recovery_summary(
 
   force_range = wrapped.unwrapped.sim.model.actuator_forcerange[0, leg_act_ids].detach().cpu()
   force_limit = force_range.abs().max(dim=-1).values
+  actuator_force_range = wrapped.unwrapped.sim.model.actuator_forcerange[0, actuator_ids].detach().cpu()
+  actuator_force_limit = actuator_force_range.abs().max(dim=-1).values
+  actuator_speed_limit = l0_v2_speed_limits_for_joints(actuator_joint_names)
+  actuator_power_limit = actuator_force_limit.to(actuator_speed_limit.dtype) * actuator_speed_limit
+  actuator_summary, actuator_by_joint = summarize_actuator_limits(
+    force=actuator_force,
+    joint_vel=actuator_joint_vel,
+    force_limit=actuator_force_limit,
+    joint_names=actuator_joint_names,
+    power_limit_w=actuator_power_limit,
+  )
   sat95 = force.abs() >= (0.95 * force_limit.view(1, 1, -1))
   limits = robot.data.joint_pos_limits[0, leg_joint_ids].detach().cpu()
   joint_range = (limits[:, 1] - limits[:, 0]).clamp_min(1.0e-6)
@@ -447,6 +484,7 @@ def run_recovery_summary(
     "last_5s_hip_spread_mean": round(float(hip_spread[last_5s].mean()), 5),
     "any_leg_sat95_pct": round(100 * float(sat95.any(dim=-1).float().mean()), 2),
     "any_joint_near_limit_pct": round(100 * float(near_limit.any(dim=-1).float().mean()), 2),
+    **actuator_summary,
   }
 
   summary["verdict"] = select_recovery_verdict(summary)
@@ -474,9 +512,16 @@ def run_recovery_summary(
 
   result = {"summary": summary, "windows": windows}
   summary_path = out_dir / "recovery_summary.json"
+  actuator_by_joint_path = out_dir / "actuator_limits_by_joint.json"
   summary_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+  actuator_by_joint_path.write_text(json.dumps(actuator_by_joint, indent=2), encoding="utf-8")
   wrapped.close()
-  return {"summary": summary, "windows": windows, "summary_path": str(summary_path)}
+  return {
+    "summary": summary,
+    "windows": windows,
+    "summary_path": str(summary_path),
+    "actuator_by_joint_path": str(actuator_by_joint_path),
+  }
 
 
 def record_video(
@@ -548,6 +593,7 @@ def main() -> None:
     )
 
   print("SUMMARY=" + result["summary_path"])
+  print("ACTUATOR_BY_JOINT=" + result["actuator_by_joint_path"])
   if video_path:
     print("VIDEO=" + video_path)
   print("VERDICT=" + result["summary"]["verdict"])
