@@ -211,3 +211,6 @@ wandb/
 
 # Generated local screenshot.
 /image.png
+
+# Local L0_V2 test scripts and experiments.
+/unitree_rl_mjlab/tests/
