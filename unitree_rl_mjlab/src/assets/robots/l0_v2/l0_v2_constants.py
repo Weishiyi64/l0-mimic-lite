@@ -87,12 +87,13 @@ EFFORT_LIMIT_4340P = 27
 EFFORT_LIMIT_4310P = 12.5
 EFFORT_LIMIT_EC2806 = 12
 
-VELOCITY_LIMIT_RS00 = 32.777
-VELOCITY_LIMIT_RS05 = 51.313
-VELOCITY_LIMIT_RS06 = 53.407
+# Joint velocity limits from the L0_V2 URDF.
+VELOCITY_LIMIT_RS00 = 27.0
+VELOCITY_LIMIT_RS05 = 10.46
+VELOCITY_LIMIT_RS06 = 10.46
 VELOCITY_LIMIT_4340P = 3.768
-VELOCITY_LIMIT_4310P = 25.12
-VELOCITY_LIMIT_EC2806 = 21.666
+VELOCITY_LIMIT_4310P = 12.56
+VELOCITY_LIMIT_EC2806 = 21.0
 
 
 L0_V2_ACTUATOR_HIP_PITCH = BuiltinPositionActuatorCfg(
@@ -255,6 +256,21 @@ for actuator in L0_V2_ARTICULATION.actuators:
   for name in names:
     if stiffness:
       L0_V2_ACTION_SCALE[name] = 0.25 * effort / stiffness
+
+L0_V2_ACTION_EFFORT_LIMIT: dict[str, float] = {
+  ".*_hip_pitch_joint": EFFORT_LIMIT_RS06,
+  ".*_hip_roll_joint": EFFORT_LIMIT_4340P,
+  ".*_hip_yaw_joint": EFFORT_LIMIT_4310P,
+  ".*_knee_joint": EFFORT_LIMIT_RS06,
+  ".*_ankle_pitch_joint": EFFORT_LIMIT_RS00,
+  ".*_ankle_roll_joint": EFFORT_LIMIT_EC2806,
+  ".*_shoulder_pitch_joint": EFFORT_LIMIT_RS05,
+  ".*_shoulder_roll_joint": EFFORT_LIMIT_RS05,
+  ".*_elbow_roll_joint": EFFORT_LIMIT_RS05,
+  "neck_yaw_joint": EFFORT_LIMIT_EC2806,
+  "neck_pitch_joint": EFFORT_LIMIT_EC2806,
+  "neck_roll_joint": EFFORT_LIMIT_EC2806,
+}
 
 L0_V2_ACTION_VELOCITY_LIMIT: dict[str, float] = {
   ".*_hip_pitch_joint": VELOCITY_LIMIT_RS06,

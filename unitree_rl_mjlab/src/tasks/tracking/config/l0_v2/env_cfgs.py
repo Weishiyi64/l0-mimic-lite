@@ -3,14 +3,17 @@
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg
+from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
 from mjlab.tasks.tracking.mdp import MotionCommandCfg
 from src.assets.robots import (
+  L0_V2_ACTION_EFFORT_LIMIT,
   L0_V2_ACTION_SCALE,
   L0_V2_ACTION_VELOCITY_LIMIT,
   get_l0_v2_robot_cfg,
 )
+from src.tasks.tracking import mdp
 from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
 from src.tasks.tracking.mdp import MotionStandingCommandCfg
 from src.tasks.tracking.tracking_env_cfg import make_tracking_env_cfg
@@ -78,6 +81,16 @@ def _apply_common_l0_v2_overrides(
     clip=joint_pos_action.clip,
     use_default_offset=joint_pos_action.use_default_offset,
     velocity_limit=L0_V2_ACTION_VELOCITY_LIMIT,
+  )
+  cfg.rewards["active_hip_roll_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_active_motor_overspeed,
+    weight=-5.0,
+    params={
+      "asset_cfg": SceneEntityCfg("robot", joint_names=(".*_hip_roll_joint",)),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
+      "velocity_margin": 1.0,
+    },
   )
 
   cfg.events["foot_friction"].params["asset_cfg"].geom_names = FOOT_GEOM_REGEX

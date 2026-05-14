@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, cast
 
 import torch
@@ -468,6 +469,92 @@ def penalty_electrical_power_cost_with_recovery_scale(
     torch.ones_like(cost),
   )
   return cost * scale
+
+def _resolve_joint_limit_tensor(
+  values: float | dict[str, float],
+  joint_names: list[str],
+  device: torch.device | str,
+  dtype: torch.dtype,
+) -> torch.Tensor:
+  if isinstance(values, (float, int)):
+    return torch.full((len(joint_names),), float(values), device=device, dtype=dtype)
+  if not isinstance(values, dict):
+    raise TypeError(f"Expected float or dict joint limit values, got {type(values)}")
+
+  resolved_values = []
+  missing = []
+  ambiguous = []
+  for joint_name in joint_names:
+    matches = [
+      value for pattern, value in values.items() if re.fullmatch(pattern, joint_name)
+    ]
+    if not matches:
+      missing.append(joint_name)
+      continue
+    if len(matches) > 1:
+      ambiguous.append(joint_name)
+      continue
+    resolved_values.append(float(matches[0]))
+  if missing:
+    raise ValueError(f"Missing joint limit values for joints: {missing}")
+  if ambiguous:
+    raise ValueError(f"Ambiguous joint limit values for joints: {ambiguous}")
+  resolved = torch.tensor(resolved_values, device=device, dtype=dtype)
+  return resolved
+
+def active_motor_overspeed_cost(
+  torque: torch.Tensor,
+  joint_vel: torch.Tensor,
+  velocity_limit: torch.Tensor,
+  effort_limit: torch.Tensor,
+  velocity_margin: float = 1.0,
+  power_deadband_w: float = 0.0,
+) -> torch.Tensor:
+  """Penalize only active overspeed: over-limit speed with positive motor work."""
+  safe_velocity_limit = velocity_limit.abs().clamp_min(1.0e-6)
+  safe_effort_limit = effort_limit.abs().clamp_min(1.0e-6)
+  speed_ratio = joint_vel.abs() / safe_velocity_limit.view(1, -1)
+  speed_excess = torch.relu(speed_ratio - velocity_margin)
+  positive_power = torch.relu(torque * joint_vel - power_deadband_w)
+  power_limit = safe_effort_limit * safe_velocity_limit
+  positive_power_ratio = positive_power / power_limit.view(1, -1).clamp_min(1.0e-6)
+  return torch.sum(torch.square(speed_excess) * positive_power_ratio, dim=1)
+
+def penalty_active_motor_overspeed(
+  env: ManagerBasedRlEnv,
+  asset_cfg: SceneEntityCfg,
+  velocity_limit: float | dict[str, float],
+  effort_limit: float | dict[str, float],
+  velocity_margin: float = 1.0,
+  power_deadband_w: float = 0.0,
+) -> torch.Tensor:
+  """Penalize motors doing positive work while above their speed envelope."""
+  asset: Entity = env.scene[asset_cfg.name]
+  joint_ids, joint_names = asset.find_joints(asset_cfg.joint_names)
+  actuator_ids, _ = asset.find_actuators(joint_names)
+
+  torque = asset.data.actuator_force[:, actuator_ids]
+  joint_vel = asset.data.joint_vel[:, joint_ids]
+  resolved_velocity_limit = _resolve_joint_limit_tensor(
+    velocity_limit,
+    joint_names,
+    device=torque.device,
+    dtype=torque.dtype,
+  )
+  resolved_effort_limit = _resolve_joint_limit_tensor(
+    effort_limit,
+    joint_names,
+    device=torque.device,
+    dtype=torque.dtype,
+  )
+  return active_motor_overspeed_cost(
+    torque,
+    joint_vel,
+    velocity_limit=resolved_velocity_limit,
+    effort_limit=resolved_effort_limit,
+    velocity_margin=velocity_margin,
+    power_deadband_w=power_deadband_w,
+  )
 
 def reward_center_of_mass(
   env: ManagerBasedRlEnv,

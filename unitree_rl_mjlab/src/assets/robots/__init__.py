@@ -38,6 +38,9 @@ from .l0_v2.l0_v2_constants import (
   L0_V2_ACTION_SCALE as L0_V2_ACTION_SCALE,
 )
 from .l0_v2.l0_v2_constants import (
+  L0_V2_ACTION_EFFORT_LIMIT as L0_V2_ACTION_EFFORT_LIMIT,
+)
+from .l0_v2.l0_v2_constants import (
   L0_V2_ACTION_VELOCITY_LIMIT as L0_V2_ACTION_VELOCITY_LIMIT,
 )
 from .l0_v2.l0_v2_constants import (
