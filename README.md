@@ -309,16 +309,32 @@ Then launch the three-stage L0_V2 training pipeline:
 
 - Stage 1: Enable the policy to roughly track motions and acquire basic fall recovery capabilities.
   ```bash
-  python scripts/train.py L0_V2-Stage-I --motion_file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive
+  python scripts/train.py L0_V2-Stage-I-wo_estimation --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive
   ```
 - Stage 2: Improve the precision of motion tracking for the policy.
   ```bash
-  python scripts/train.py L0_V2-Stage-II --motion_file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
+  python scripts/train.py L0_V2-Stage-II-wo_estimation --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
   ```
 - Stage 3: Enhance the robustness of the policy to reduce the likelihood of falling.
   ```bash
-  python scripts/train.py L0_V2-Stage-III --motion_file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
+  python scripts/train.py L0_V2-Stage-III-wo_estimation --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
   ```
+
+The `wo_estimation` tasks use a 114-dimensional actor observation from Stage 1 onward by removing `motion_anchor_pos_b` and `base_lin_vel` from the actor input. The L0_V2 action target is also rate-limited by the robot motor velocity limits during training.
+
+The state-estimation variants are still registered for comparison:
+
+| Stage | 114d actor task | Full actor task |
+| ----- | --------------- | --------------- |
+| Stage 1 | `L0_V2-Stage-I-wo_estimation` | `L0_V2-Stage-I` |
+| Stage 2 | `L0_V2-Stage-II-wo_estimation` | `L0_V2-Stage-II` |
+| Stage 3 | `L0_V2-Stage-III-wo_estimation` | `L0_V2-Stage-III` |
+
+You can check the available L0_V2 tasks with:
+
+```bash
+python scripts/list_envs.py --keyword L0_V2
+```
 
 ### Released Models
 
@@ -339,6 +355,153 @@ To visualize policy behavior in MuJoCo:
 ```bash
 python scripts/play.py Unitree-G1-1307-Checkpoint --motion_file=src/assets/motions/g1/1307.npz --checkpoint_file=models/1307/1307.pt
 ```
+
+#### L0_V2 Play
+
+Use the same task ID that was used for training the checkpoint. For new 114d actor checkpoints, use the `wo_estimation` tasks:
+
+| Stage | Play task |
+| ----- | --------- |
+| Stage 1 | `L0_V2-Stage-I-wo_estimation` |
+| Stage 2 | `L0_V2-Stage-II-wo_estimation` |
+| Stage 3 | `L0_V2-Stage-III-wo_estimation` |
+
+The older full-observation task IDs can also be played if the checkpoint was trained with them: `L0_V2-Stage-I`, `L0_V2-Stage-II`, and `L0_V2-Stage-III`. `L0_V2-Stage-III-NoAnchorPosLinVelActor` is kept as a legacy alias for the Stage 3 actor without anchor position and base linear velocity.
+
+Interactive play with an explicit checkpoint:
+
+```bash
+cd unitree_rl_mjlab
+python scripts/play.py L0_V2-Stage-I-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<run_name>/model_<iter>.pt \
+  --num-envs=1 \
+  --viewer=auto \
+  --device=cuda:0
+```
+
+Stage 2 and Stage 3 use the same command shape; only change the task ID and checkpoint path:
+
+```bash
+python scripts/play.py L0_V2-Stage-II-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage2_run>/model_<iter>.pt \
+  --num-envs=1 \
+  --viewer=auto \
+  --device=cuda:0
+
+python scripts/play.py L0_V2-Stage-III-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_run>/model_<iter>.pt \
+  --num-envs=1 \
+  --viewer=auto \
+  --device=cuda:0
+```
+
+For long visual inspection, disable terminations and optionally record a video:
+
+```bash
+python scripts/play.py L0_V2-Stage-III-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_run>/model_<iter>.pt \
+  --num-envs=1 \
+  --viewer=auto \
+  --no-terminations=True \
+  --video=True \
+  --video-length=1000 \
+  --video-width=1280 \
+  --video-height=720
+```
+
+#### L0_V2 Evaluation
+
+Use the Python evaluator for checkpoint metrics. The `clean` mode removes perturbation events and terminations for tracking-quality measurement:
+
+```bash
+python scripts/eval_l0_v2_stage3_checkpoint.py \
+  --task-id=L0_V2-Stage-III-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_run>/model_<iter>.pt \
+  --out-dir=logs/l0_v2_eval/<stage3_run>_clean \
+  --mode=clean \
+  --num-envs=64 \
+  --steps=500 \
+  --device=cuda:0
+```
+
+Use `robust` mode to keep the robustness events from the task config:
+
+```bash
+python scripts/eval_l0_v2_stage3_checkpoint.py \
+  --task-id=L0_V2-Stage-III-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_run>/model_<iter>.pt \
+  --out-dir=logs/l0_v2_eval/<stage3_run>_robust \
+  --mode=robust \
+  --num-envs=64 \
+  --steps=500 \
+  --device=cuda:0
+```
+
+#### L0_V2 Sim2Sim
+
+The repository has two L0_V2 MuJoCo sim2sim entry points. Choose the script based on the ONNX policy type.
+
+Use `scripts/sim2sim_l0_v2.py` for the bundled motion-policy ONNX exported by the training runner. This ONNX includes the motion reference in the model and has both `obs` and `time_step` inputs, so no `--motion-file` is needed:
+
+```bash
+python scripts/sim2sim_l0_v2.py \
+  --policy-path=logs/rsl_rl/l0_v2_tracking/<run_name>/<run_name>.onnx \
+  --viewer \
+  --show-ghost
+```
+
+If `--policy-path` is omitted, the script searches for the latest non-`policy.onnx` file under `logs/rsl_rl/l0_v2_tracking`. You can also point at a run directory:
+
+```bash
+python scripts/sim2sim_l0_v2.py \
+  --run-dir=logs/rsl_rl/l0_v2_tracking/<run_name> \
+  --init-mode=recovery_state \
+  --recovery-state-id=0 \
+  --record \
+  --duration-s=20 \
+  --show-ghost
+```
+
+Use `scripts/sim2sim_l0_v2_actor.py` for actor-only `policy.onnx`. This policy does not contain the motion reference, so pass the L0_V2 motion NPZ explicitly:
+
+```bash
+python scripts/sim2sim_l0_v2_actor.py \
+  --policy-path=logs/l0_v2_exports/<run_name>/policy.onnx \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+  --viewer \
+  --show-ghost
+```
+
+You can also let the actor sim2sim script find the latest `policy.onnx` under `logs/l0_v2_exports`, or pass a run directory:
+
+```bash
+python scripts/sim2sim_l0_v2_actor.py \
+  --run-dir=logs/l0_v2_exports/<run_name> \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+  --init-mode=recovery_state \
+  --record \
+  --duration-s=20 \
+  --show-ghost
+```
+
+Common sim2sim options:
+
+| Option | Meaning |
+| ------ | ------- |
+| `--viewer` | Open an interactive MuJoCo viewer. |
+| `--record` | Save an MP4 under `logs/l0_v2_mujoco_eval` unless `--video-path` is set. |
+| `--init-mode=motion_start` | Start from the reference motion frame, with small noise. |
+| `--init-mode=recovery_state` | Start from a sampled recovery initial state in `robot_init_states_8192.pth`. |
+| `--recovery-state-id=<id>` | Use a deterministic recovery state instead of sampling one. |
+| `--start-step=<n>` | Start tracking from motion frame `n`. |
+| `--duration-s=<seconds>` | Run for a wall-clock motion duration; otherwise `--max-steps` is used. |
+| `--show-ghost` | Overlay the reference motion as a translucent ghost in viewer/recording. |
 
 <table>
 <tr>
@@ -585,16 +748,4 @@ If you use this project in your research, please consider citing:
   archivePrefix = {arXiv},
   primaryClass  = {cs.RO}
 }
-```
-
-## L0_V2 Playback Example
-
-```bash
-cd /data-ssd/zhang/luvbotic/KungFuAthleteBot/unitree_rl_mjlab
-TASK_ID=L0_V2-Stage-II \
-MOTION_FILE=src/assets/motions/l0_v2/dance1_subject2_mjlab_aligned_zdown_3cm.npz \
-CHECKPOINT_FILE=logs/rsl_rl/l0_v2_tracking/2026-05-12_10-29-16_stage2_feet_ground_from_paper_roll_error_4096_20260512_102912/model_60000.pt \
-NUM_ENVS=1 \
-VIEWER=native \
-bash scripts/play_l0_v2.sh --video True --video-length=1000 --video-width=1280 --video-height=720
 ```

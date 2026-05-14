@@ -258,6 +258,16 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(
   )
 
 
+def l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  return l0_v2_flat_tracking_standing_env_cfg_stage_III(
+    has_state_estimation=has_state_estimation,
+    play=play,
+  )
+
+
 _DISTILL_STUDENT_DROPPED_TERMS = ("motion_anchor_pos_b", "base_lin_vel")
 
 
