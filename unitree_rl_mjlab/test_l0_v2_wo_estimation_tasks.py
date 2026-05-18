@@ -4,10 +4,16 @@ import unittest
 
 
 class L0V2WoEstimationTasksTest(unittest.TestCase):
-  def test_stage_tasks_drop_estimation_terms_and_use_velocity_limits(self):
+  def _tracking_failure_termination(self, task_id):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+
+    cfg = load_env_cfg(task_id)
+    return cfg, cfg.terminations["tracking_failure"].func
+
+  def test_stage_tasks_drop_estimation_terms_and_use_unrestricted_target_rates(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import list_tasks, load_env_cfg
-    from src.assets.robots import L0_V2_ACTION_VELOCITY_LIMIT
     from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
 
     expected_task_ids = (
@@ -27,9 +33,9 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
 
       joint_pos_action = cfg.actions["joint_pos"]
       self.assertIsInstance(joint_pos_action, RateLimitedJointPositionActionCfg)
-      self.assertEqual(joint_pos_action.velocity_limit, L0_V2_ACTION_VELOCITY_LIMIT)
+      self.assertIsNone(joint_pos_action.velocity_limit)
 
-  def test_l0_v2_motor_limits_match_urdf_joint_limits(self):
+  def test_l0_v2_motor_limits_match_hardware_limits(self):
     from src.assets.robots import (
       L0_V2_ACTION_EFFORT_LIMIT,
       L0_V2_ACTION_VELOCITY_LIMIT,
@@ -67,7 +73,15 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     self.assertEqual(L0_V2_ACTION_VELOCITY_LIMIT, expected_velocity_limits)
     self.assertEqual(L0_V2_ACTION_EFFORT_LIMIT, expected_effort_limits)
 
-  def test_stage_tasks_penalize_active_hip_roll_overspeed(self):
+  def test_stage_tasks_do_not_penalize_hip_roll_speed_during_getup_training(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+
+    cfg = load_env_cfg("L0_V2-Stage-I-wo_estimation")
+    self.assertNotIn("active_hip_roll_overspeed", cfg.rewards)
+    self.assertNotIn("soft_active_motor_overspeed", cfg.rewards)
+
+  def test_stage_ii_uses_simple_getup_support_and_soft_speed_curriculum(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import load_env_cfg
     from src.assets.robots import (
@@ -76,14 +90,195 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     )
     from src.tasks.tracking import mdp
 
-    cfg = load_env_cfg("L0_V2-Stage-I-wo_estimation")
-    reward = cfg.rewards["active_hip_roll_overspeed"]
+    cfg = load_env_cfg("L0_V2-Stage-II-wo_estimation")
 
-    self.assertIs(reward.func, mdp.penalty_active_motor_overspeed)
+    action = cfg.actions["joint_pos"]
+    self.assertIsNone(action.velocity_limit)
+    self.assertIsNone(action.velocity_limit_curriculum_start_multiplier)
+    self.assertIsNone(action.velocity_limit_curriculum_end_multiplier)
+
+    self.assertIn("soft_active_motor_overspeed", cfg.rewards)
+    reward = cfg.rewards["soft_active_motor_overspeed"]
+    self.assertIs(reward.func, mdp.penalty_active_motor_overspeed_with_success_curriculum)
     self.assertLess(reward.weight, 0.0)
-    self.assertEqual(reward.params["asset_cfg"].joint_names, (".*_hip_roll_joint",))
+    self.assertEqual(reward.params["asset_cfg"].joint_names, (".*",))
     self.assertEqual(reward.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
     self.assertEqual(reward.params["effort_limit"], L0_V2_ACTION_EFFORT_LIMIT)
+    self.assertEqual(reward.params["velocity_margin"], 1.0)
+    self.assertEqual(reward.params["start_scale"], 0.0)
+    self.assertEqual(reward.params["end_scale"], 1.0)
+    self.assertEqual(reward.params["success_threshold"], 0.8)
+
+    motion_cmd = cfg.commands["motion"]
+    self.assertEqual(
+      motion_cmd.upper_body_height_body_names,
+      ("neck_roll_link", "left_shoulder_roll_link", "right_shoulder_roll_link"),
+    )
+    self.assertEqual(motion_cmd.tracking_standing_weight, (0.2, 0.8))
+
+    self.assertEqual(
+      set(cfg.rewards).intersection({
+        "reward_recovery_roll_to_front_up",
+        "reward_recovery_roll_gravity_alignment",
+        "reward_recovery_roll_success",
+        "reward_recovery_roll_front_z_progress",
+        "penalty_recovery_roll_base_gravity_error",
+        "penalty_recovery_roll_torso_gravity_error",
+        "penalty_recovery_roll_knee_gravity_error",
+        "penalty_recovery_roll_stall",
+      }),
+      set(),
+    )
+    self.assertIn("reward_recovery_standing_success", cfg.rewards)
+    self.assertIn("reward_recovery_upper_body_height_progress", cfg.rewards)
+    self.assertEqual(
+      cfg.rewards["reward_recovery_standing_success"].params["body_names"],
+      motion_cmd.upper_body_height_body_names,
+    )
+
+  def test_stage_iii_adds_soft_speed_refinement_without_hard_limits(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+    from src.assets.robots import (
+      L0_V2_ACTION_EFFORT_LIMIT,
+      L0_V2_ACTION_VELOCITY_LIMIT,
+    )
+    from src.tasks.tracking import mdp
+
+    cfg = load_env_cfg("L0_V2-Stage-III-wo_estimation")
+
+    action = cfg.actions["joint_pos"]
+    self.assertIsNone(action.velocity_limit)
+    self.assertIsNone(action.velocity_limit_curriculum_start_multiplier)
+    self.assertIsNone(action.velocity_limit_curriculum_end_multiplier)
+
+    all_motor = cfg.rewards["soft_active_motor_overspeed"]
+    self.assertIs(all_motor.func, mdp.penalty_active_motor_overspeed_with_success_curriculum)
+    self.assertEqual(all_motor.params["asset_cfg"].joint_names, (".*",))
+    self.assertEqual(all_motor.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
+    self.assertEqual(all_motor.params["effort_limit"], L0_V2_ACTION_EFFORT_LIMIT)
+    self.assertTrue(all_motor.params["recovery_only"])
+    self.assertEqual(all_motor.params["start_scale"], 0.05)
+    self.assertEqual(all_motor.params["end_scale"], 1.0)
+    self.assertEqual(all_motor.params["success_threshold"], 0.9)
+    self.assertEqual(all_motor.params["ema_alpha"], 0.001)
+    self.assertEqual(all_motor.params["warmup_steps"], 240000)
+    self.assertEqual(
+      all_motor.params["curriculum_start_step_name"],
+      "_stage_iii_speed_curriculum_start_step",
+    )
+    self.assertLess(all_motor.weight, 0.0)
+
+    leg_motor = cfg.rewards["soft_leg_motor_overspeed"]
+    self.assertIs(leg_motor.func, mdp.penalty_active_motor_overspeed_with_success_curriculum)
+    self.assertEqual(
+      leg_motor.params["asset_cfg"].joint_names,
+      (
+        "right_knee_joint",
+        "left_knee_joint",
+        "left_hip_roll_joint",
+        "right_hip_roll_joint",
+        "left_hip_pitch_joint",
+      ),
+    )
+    self.assertTrue(leg_motor.params["recovery_only"])
+    self.assertLess(leg_motor.weight, all_motor.weight)
+
+    shoulder_motor = cfg.rewards["soft_shoulder_motor_overspeed"]
+    self.assertIs(shoulder_motor.func, mdp.penalty_active_motor_overspeed_with_success_curriculum)
+    self.assertEqual(
+      shoulder_motor.params["asset_cfg"].joint_names,
+      (
+        "right_shoulder_pitch_joint",
+        "left_shoulder_pitch_joint",
+        "left_shoulder_roll_joint",
+        "right_shoulder_roll_joint",
+      ),
+    )
+    self.assertTrue(shoulder_motor.params["recovery_only"])
+    self.assertLess(shoulder_motor.weight, 0.0)
+    self.assertGreater(shoulder_motor.weight, leg_motor.weight)
+
+    target_rewards = {
+      "soft_target_rate_overspeed": ((".*",), -0.02),
+      "soft_leg_target_rate_overspeed": (
+        (
+          "right_knee_joint",
+          "left_knee_joint",
+          "left_hip_roll_joint",
+          "right_hip_roll_joint",
+          "left_hip_pitch_joint",
+        ),
+        -0.04,
+      ),
+      "soft_shoulder_target_rate_overspeed": (
+        (
+          "right_shoulder_pitch_joint",
+          "left_shoulder_pitch_joint",
+          "left_shoulder_roll_joint",
+          "right_shoulder_roll_joint",
+        ),
+        -0.02,
+      ),
+    }
+    for reward_name, (joint_names, weight) in target_rewards.items():
+      target_rate = cfg.rewards[reward_name]
+      self.assertIs(target_rate.func, mdp.penalty_action_target_rate_overspeed)
+      self.assertEqual(target_rate.params["action_name"], "joint_pos")
+      self.assertEqual(target_rate.params["joint_names"], joint_names)
+      self.assertEqual(target_rate.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
+      self.assertEqual(target_rate.params["velocity_margin"], 1.0)
+      self.assertEqual(target_rate.params["excess_cap"], 3.0)
+      self.assertTrue(target_rate.params["recovery_only"])
+      self.assertEqual(target_rate.params["start_scale"], 0.05)
+      self.assertEqual(target_rate.params["end_scale"], 1.0)
+      self.assertEqual(target_rate.params["success_threshold"], 0.9)
+      self.assertEqual(target_rate.params["ema_alpha"], 0.001)
+      self.assertEqual(target_rate.params["warmup_steps"], 240000)
+      self.assertEqual(
+        target_rate.params["curriculum_start_step_name"],
+        "_stage_iii_speed_curriculum_start_step",
+      )
+      self.assertAlmostEqual(target_rate.weight, weight)
+
+    self.assertIn("reward_recovery_standing_success", cfg.rewards)
+    self.assertIn("reward_recovery_upper_body_height_progress", cfg.rewards)
+
+  def test_stage_i_recovery_allows_slower_smoother_getup(self):
+    cfg, termination = self._tracking_failure_termination(
+      "L0_V2-Stage-I-wo_estimation"
+    )
+
+    self.assertEqual(cfg.episode_length_s, 10.0)
+    self.assertEqual(termination.bad_tracking_time_threshold_s, 4.0)
+
+    action_rate = cfg.rewards["action_rate_l2"]
+    self.assertAlmostEqual(action_rate.weight, -8.0e-2)
+    self.assertAlmostEqual(action_rate.params["recovery_scale"], 0.75)
+
+    power = cfg.rewards["electrical_power_cost"]
+    self.assertAlmostEqual(power.weight, -4.0)
+    self.assertAlmostEqual(power.params["recovery_scale"], 0.25)
+
+  def test_later_recovery_stages_keep_longer_tolerance(self):
+    for task_id in (
+      "L0_V2-Stage-II-wo_estimation",
+      "L0_V2-Stage-III-wo_estimation",
+    ):
+      _cfg, termination = self._tracking_failure_termination(task_id)
+      self.assertEqual(termination.bad_tracking_time_threshold_s, 4.0)
+
+  def test_l0_v2_training_uses_local_tensorboard_logger(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_rl_cfg
+
+    for task_id in (
+      "L0_V2-Stage-I-wo_estimation",
+      "L0_V2-Stage-II-wo_estimation",
+      "L0_V2-Stage-III-wo_estimation",
+    ):
+      cfg = load_rl_cfg(task_id)
+      self.assertEqual(cfg.logger, "tensorboard")
 
 
 if __name__ == "__main__":

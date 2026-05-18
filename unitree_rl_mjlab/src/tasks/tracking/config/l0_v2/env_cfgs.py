@@ -50,6 +50,25 @@ TRACKED_BODY_NAMES = (
 )
 FOOT_GEOM_REGEX = r"^(left|right)_ankle_roll_link_collision$"
 INIT_STATE_FILE = "src/assets/motions/l0_v2/robot_init_states_8192.pth"
+STAGE_III_LEG_SPEED_JOINT_NAMES = (
+  "right_knee_joint",
+  "left_knee_joint",
+  "left_hip_roll_joint",
+  "right_hip_roll_joint",
+  "left_hip_pitch_joint",
+)
+STAGE_III_SHOULDER_SPEED_JOINT_NAMES = (
+  "right_shoulder_pitch_joint",
+  "left_shoulder_pitch_joint",
+  "left_shoulder_roll_joint",
+  "right_shoulder_roll_joint",
+)
+STAGE_III_SPEED_CURRICULUM_START_SCALE = 0.05
+STAGE_III_SPEED_CURRICULUM_END_SCALE = 1.0
+STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD = 0.9
+STAGE_III_SPEED_CURRICULUM_EMA_ALPHA = 0.001
+STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS = 240000
+STAGE_III_SPEED_CURRICULUM_START_STEP_NAME = "_stage_iii_speed_curriculum_start_step"
 
 
 def _apply_common_l0_v2_overrides(
@@ -80,17 +99,7 @@ def _apply_common_l0_v2_overrides(
     preserve_order=joint_pos_action.preserve_order,
     clip=joint_pos_action.clip,
     use_default_offset=joint_pos_action.use_default_offset,
-    velocity_limit=L0_V2_ACTION_VELOCITY_LIMIT,
-  )
-  cfg.rewards["active_hip_roll_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_active_motor_overspeed,
-    weight=-5.0,
-    params={
-      "asset_cfg": SceneEntityCfg("robot", joint_names=(".*_hip_roll_joint",)),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
-      "velocity_margin": 1.0,
-    },
+    velocity_limit=None,
   )
 
   cfg.events["foot_friction"].params["asset_cfg"].geom_names = FOOT_GEOM_REGEX
@@ -150,6 +159,11 @@ def _set_standing_command(cfg: ManagerBasedRlEnvCfg) -> MotionStandingCommandCfg
   motion_cmd.shoulders_body_names = SHOULDER_BODY_NAMES
   motion_cmd.feet_body_names = FEET_BODY_NAMES
   motion_cmd.body_names = TRACKED_BODY_NAMES
+  motion_cmd.upper_body_height_body_names = (
+    "neck_roll_link",
+    "left_shoulder_roll_link",
+    "right_shoulder_roll_link",
+  )
   return motion_cmd
 
 
@@ -163,6 +177,200 @@ def _set_ee_body_termination(cfg: ManagerBasedRlEnvCfg) -> None:
     if name == "ee_body_pos_z":
       params["body_names"] = EE_BODY_NAMES
       return
+
+
+def _add_soft_motor_speed_penalty(cfg: ManagerBasedRlEnvCfg) -> None:
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  cfg.rewards["soft_active_motor_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_active_motor_overspeed_with_success_curriculum,
+    weight=-0.2,
+    params={
+      "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "power_deadband_w": 0.0,
+      "start_scale": 0.0,
+      "end_scale": 1.0,
+      "success_threshold": 0.8,
+      "ema_alpha": 0.02,
+    },
+  )
+
+
+def _add_stage_iii_speed_refinement_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  cfg.rewards["soft_active_motor_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_active_motor_overspeed_with_success_curriculum,
+    weight=-0.2,
+    params={
+      "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "power_deadband_w": 0.0,
+      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
+      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
+      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
+      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
+      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
+      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
+      "recovery_only": True,
+    },
+  )
+  cfg.rewards["soft_leg_motor_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_active_motor_overspeed_with_success_curriculum,
+    weight=-0.7,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_LEG_SPEED_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "power_deadband_w": 0.0,
+      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
+      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
+      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
+      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
+      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
+      "curriculum_state_name": "_soft_leg_speed_success_ema",
+      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
+      "log_prefix": "soft_leg_speed",
+      "recovery_only": True,
+    },
+  )
+  cfg.rewards["soft_shoulder_motor_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_active_motor_overspeed_with_success_curriculum,
+    weight=-0.2,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_SHOULDER_SPEED_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "power_deadband_w": 0.0,
+      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
+      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
+      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
+      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
+      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
+      "curriculum_state_name": "_soft_shoulder_speed_success_ema",
+      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
+      "log_prefix": "soft_shoulder_speed",
+      "recovery_only": True,
+    },
+  )
+  cfg.rewards["soft_target_rate_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_rate_overspeed,
+    weight=-0.02,
+    params={
+      "action_name": "joint_pos",
+      "joint_names": (".*",),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "excess_cap": 3.0,
+      "recovery_only": True,
+      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
+      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
+      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
+      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
+      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
+      "curriculum_state_name": "_soft_target_rate_success_ema",
+      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
+      "log_prefix": "action_target_rate_overspeed",
+    },
+  )
+  cfg.rewards["soft_leg_target_rate_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_rate_overspeed,
+    weight=-0.04,
+    params={
+      "action_name": "joint_pos",
+      "joint_names": STAGE_III_LEG_SPEED_JOINT_NAMES,
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "excess_cap": 3.0,
+      "recovery_only": True,
+      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
+      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
+      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
+      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
+      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
+      "curriculum_state_name": "_soft_leg_target_rate_success_ema",
+      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
+      "log_prefix": "leg_action_target_rate_overspeed",
+    },
+  )
+  cfg.rewards["soft_shoulder_target_rate_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_rate_overspeed,
+    weight=-0.02,
+    params={
+      "action_name": "joint_pos",
+      "joint_names": STAGE_III_SHOULDER_SPEED_JOINT_NAMES,
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "excess_cap": 3.0,
+      "recovery_only": True,
+      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
+      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
+      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
+      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
+      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
+      "curriculum_state_name": "_soft_shoulder_target_rate_success_ema",
+      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
+      "log_prefix": "shoulder_action_target_rate_overspeed",
+    },
+  )
+
+
+def _add_simple_getup_support_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  motion_cmd.tracking_standing_weight = (0.2, 0.8)
+  motion_cmd.tracking_standing_weight_initial = (0.5, 0.5)
+  motion_cmd.tracking_curriculum_body_pos_threshold = 0.25
+  motion_cmd.tracking_curriculum_anchor_pos_threshold = 0.4
+  motion_cmd.tracking_curriculum_weight_step = 5.0e-6
+  cfg.rewards.update({
+    "reward_recovery_upper_body_height_progress": RewardTermCfg(
+      func=mdp.reward_recovery_upper_body_height_progress,
+      weight=8.0,
+      params={
+        "command_name": "motion",
+        "body_names": motion_cmd.upper_body_height_body_names,
+        "margin": 0.002,
+        "scale": 0.06,
+      },
+    ),
+    "reward_recovery_standing_success": RewardTermCfg(
+      func=mdp.reward_recovery_standing_success,
+      weight=6.0,
+      params={
+        "command_name": "motion",
+        "body_names": motion_cmd.upper_body_height_body_names,
+        "height_ratio_threshold": 0.8,
+      },
+    ),
+  })
 
 
 def l0_v2_flat_tracking_env_cfg(
@@ -229,6 +437,8 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II(
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+  _add_simple_getup_support_rewards(cfg)
+  _add_soft_motor_speed_penalty(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)
@@ -250,6 +460,8 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, True, play)
   _remove_actor_anchor_pos_and_lin_vel(cfg, play)
+  _add_simple_getup_support_rewards(cfg)
+  _add_stage_iii_speed_refinement_rewards(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)

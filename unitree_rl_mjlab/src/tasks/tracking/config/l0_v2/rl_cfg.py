@@ -40,8 +40,8 @@ def l0_v2_tracking_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
       max_grad_norm=1.0,
     ),
     experiment_name="l0_v2_tracking",
+    logger="tensorboard",
     save_interval=500,
     num_steps_per_env=24,
     max_iterations=30001,
   )
-

@@ -84,6 +84,103 @@ class ActiveMotorOverspeedRewardTest(unittest.TestCase):
       torch.tensor([3.768, 3.768], dtype=torch.float32),
     )
 
+  def test_target_rate_overspeed_cost_uses_processed_position_targets(self):
+    from src.tasks.tracking.mdp.rewards import action_target_rate_overspeed_cost
+
+    current = torch.tensor(
+      [
+        [0.25, 1.00],
+        [0.02, 0.40],
+      ],
+      dtype=torch.float32,
+    )
+    previous = torch.zeros_like(current)
+    velocity_limit = torch.tensor([10.0, 20.0], dtype=torch.float32)
+
+    cost = action_target_rate_overspeed_cost(
+      current,
+      previous,
+      velocity_limit=velocity_limit,
+      step_dt=0.02,
+      velocity_margin=1.0,
+      excess_cap=3.0,
+    )
+
+    self.assertGreater(float(cost[0]), 0.0)
+    self.assertEqual(float(cost[1]), 0.0)
+
+  def test_target_rate_overspeed_cost_can_select_joint_subset(self):
+    from src.tasks.tracking.mdp.rewards import action_target_rate_overspeed_cost
+
+    current = torch.tensor([[0.25, 1.00, 0.02]], dtype=torch.float32)
+    previous = torch.zeros_like(current)
+    velocity_limit = torch.tensor([10.0, 20.0, 1.0], dtype=torch.float32)
+
+    all_cost = action_target_rate_overspeed_cost(
+      current,
+      previous,
+      velocity_limit=velocity_limit,
+      step_dt=0.02,
+      velocity_margin=1.0,
+      joint_ids=torch.tensor([0, 1, 2]),
+    )
+    subset_cost = action_target_rate_overspeed_cost(
+      current,
+      previous,
+      velocity_limit=velocity_limit,
+      step_dt=0.02,
+      velocity_margin=1.0,
+      joint_ids=torch.tensor([2]),
+    )
+
+    self.assertGreater(float(all_cost[0]), float(subset_cost[0]))
+    self.assertEqual(float(subset_cost[0]), 0.0)
+
+  def test_success_curriculum_scale_uses_stage_local_warmup_cap(self):
+    from src.tasks.tracking.mdp.rewards import _success_curriculum_scale
+
+    class Env:
+      common_step_counter = 1000
+      extras = {"log": {}}
+
+    env = Env()
+    ema = torch.tensor(1.0, dtype=torch.float32)
+
+    initial_scale = _success_curriculum_scale(
+      env,
+      ema=ema,
+      start_scale=0.05,
+      end_scale=1.0,
+      warmup_steps=10000,
+      curriculum_start_step_name="_test_curriculum_start_step",
+      log_prefix="test_speed",
+    )
+    env.common_step_counter = 6000
+    mid_scale = _success_curriculum_scale(
+      env,
+      ema=ema,
+      start_scale=0.05,
+      end_scale=1.0,
+      warmup_steps=10000,
+      curriculum_start_step_name="_test_curriculum_start_step",
+      log_prefix="test_speed",
+    )
+    env.common_step_counter = 11000
+    final_scale = _success_curriculum_scale(
+      env,
+      ema=ema,
+      start_scale=0.05,
+      end_scale=1.0,
+      warmup_steps=10000,
+      curriculum_start_step_name="_test_curriculum_start_step",
+      log_prefix="test_speed",
+    )
+
+    self.assertAlmostEqual(float(initial_scale), 0.05, places=5)
+    self.assertAlmostEqual(float(mid_scale), 0.525, places=5)
+    self.assertAlmostEqual(float(final_scale), 1.0, places=5)
+    self.assertEqual(env.extras["log"]["Metrics/test_speed_warmup_elapsed_steps"], 10000)
+
 
 if __name__ == "__main__":
   unittest.main()

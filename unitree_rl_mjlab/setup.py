@@ -5,6 +5,7 @@ from setuptools import setup, find_packages
 # Minimum dependencies required prior to installation
 INSTALL_REQUIRES = [
     "mjlab==1.2.0",
+    "warp-lang>=1.12.0,<1.13.0",
 ]
 
 # Installation operation

@@ -375,6 +375,7 @@ def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
   - Relaxed mean upper-body height termination (recovery only) with a 2 s grace window.
   """
   cfg = make_tracking_standing_env_cfg()
+  cfg.episode_length_s = 10.0
   motion_cmd = cfg.commands["motion"]
   assert isinstance(motion_cmd, MotionStandingCommandCfg)
 
@@ -401,16 +402,16 @@ def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
   cfg.rewards.update({
     "action_rate_l2": RewardTermCfg(
       func=mdp.action_rate_l2_with_recovery_scale,
-      weight=-5.0e-2,
-      params={"command_name": "motion", "recovery_scale": 0.5},
+      weight=-8.0e-2,
+      params={"command_name": "motion", "recovery_scale": 0.75},
     ),
     "electrical_power_cost": RewardTermCfg(
       func=mdp.penalty_electrical_power_cost_with_recovery_scale,
-      weight=-3.0,
+      weight=-4.0,
       params={
         "command_name": "motion",
         "asset_cfg": SceneEntityCfg("robot", joint_names=(".*_knee_joint",)),
-        "recovery_scale": 0.1,
+        "recovery_scale": 0.25,
       },
     ),
     "reward_recovery_upper_body_height": RewardTermCfg(
@@ -519,7 +520,7 @@ def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
   })
 
   terminations = cfg.terminations["tracking_failure"].func
-  terminations.bad_tracking_time_threshold_s = 2.0
+  terminations.bad_tracking_time_threshold_s = 4.0
   for name, func, params in terminations.terms:
       if name == "anchor_pos_z":
           params["threshold"] = 0.5
@@ -547,6 +548,7 @@ def make_tracking_standing_env_cfg_1307_stage_II() -> ManagerBasedRlEnvCfg:
   })
 
   terminations = cfg.terminations["tracking_failure"].func
+  terminations.bad_tracking_time_threshold_s = 4.0
   delete_term_names = {"anchor_pos_z", "ee_body_pos_z"}
   terminations.terms = [t for t in terminations.terms if t[0] not in delete_term_names]
   for name, func, params in terminations.terms:
@@ -578,6 +580,7 @@ def make_tracking_standing_env_cfg_1307_stage_III() -> ManagerBasedRlEnvCfg:
   })
 
   terminations = cfg.terminations["tracking_failure"].func
+  terminations.bad_tracking_time_threshold_s = 4.0
   delete_term_names = {"anchor_pos_z", "ee_body_pos_z"}
   terminations.terms = [t for t in terminations.terms if t[0] not in delete_term_names]
   for name, func, params in terminations.terms:
