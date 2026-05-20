@@ -136,6 +136,73 @@ class ActiveMotorOverspeedRewardTest(unittest.TestCase):
     self.assertGreater(float(all_cost[0]), float(subset_cost[0]))
     self.assertEqual(float(subset_cost[0]), 0.0)
 
+  def test_joint_velocity_overspeed_cost_penalizes_passive_spikes(self):
+    from src.tasks.tracking.mdp.rewards import joint_velocity_overspeed_cost
+
+    joint_vel = torch.tensor(
+      [
+        [8.0, -18.0, 4.0],
+        [2.0, -5.0, 7.0],
+      ],
+      dtype=torch.float32,
+    )
+    velocity_limit = torch.tensor([10.0, 10.0, 5.0], dtype=torch.float32)
+
+    cost = joint_velocity_overspeed_cost(
+      joint_vel,
+      velocity_limit=velocity_limit,
+      velocity_margin=1.0,
+    )
+
+    self.assertGreater(float(cost[0]), 0.0)
+    self.assertGreater(float(cost[1]), 0.0)
+    self.assertGreater(float(cost[0]), float(cost[1]))
+
+  def test_joint_velocity_overspeed_cost_can_focus_worst_spike(self):
+    from src.tasks.tracking.mdp.rewards import joint_velocity_overspeed_cost
+
+    joint_vel = torch.tensor([[20.0, 11.0, 10.5]], dtype=torch.float32)
+    velocity_limit = torch.tensor([10.0, 10.0, 10.0], dtype=torch.float32)
+
+    mean_cost = joint_velocity_overspeed_cost(
+      joint_vel,
+      velocity_limit=velocity_limit,
+      aggregation="mean",
+    )
+    max_cost = joint_velocity_overspeed_cost(
+      joint_vel,
+      velocity_limit=velocity_limit,
+      aggregation="max",
+    )
+    top2_cost = joint_velocity_overspeed_cost(
+      joint_vel,
+      velocity_limit=velocity_limit,
+      aggregation="topk_mean",
+      top_k=2,
+    )
+
+    self.assertGreater(float(max_cost[0]), float(top2_cost[0]))
+    self.assertGreater(float(top2_cost[0]), float(mean_cost[0]))
+
+  def test_target_jerk_overspeed_cost_penalizes_direction_reversal(self):
+    from src.tasks.tracking.mdp.rewards import target_jerk_overspeed_cost
+
+    previous_previous = torch.tensor([[0.0, 0.0]], dtype=torch.float32)
+    previous = torch.tensor([[0.2, 0.1]], dtype=torch.float32)
+    current = torch.tensor([[-0.2, 0.2]], dtype=torch.float32)
+    velocity_limit = torch.tensor([10.0, 10.0], dtype=torch.float32)
+
+    cost = target_jerk_overspeed_cost(
+      current,
+      previous,
+      previous_previous,
+      velocity_limit=velocity_limit,
+      step_dt=0.02,
+      jerk_margin=1.0,
+    )
+
+    self.assertGreater(float(cost[0]), 0.0)
+
   def test_success_curriculum_scale_uses_stage_local_warmup_cap(self):
     from src.tasks.tracking.mdp.rewards import _success_curriculum_scale
 

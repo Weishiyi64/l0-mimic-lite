@@ -70,6 +70,191 @@ def ratio_pct(part: int, whole: int) -> float:
   return round(100.0 * float(part) / float(whole), 6)
 
 
+def update_sequential_handoff_state(
+  *,
+  height_ratio: torch.Tensor,
+  already_tracking: torch.Tensor,
+  stable_counts: torch.Tensor,
+  threshold: float,
+  stable_steps: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+  standing = height_ratio >= threshold
+  next_counts = torch.where(
+    standing,
+    stable_counts + 1,
+    torch.zeros_like(stable_counts),
+  )
+  handoff = (next_counts >= max(1, int(stable_steps))) & ~already_tracking
+  return next_counts, handoff
+
+
+def motor_heatmap_extrema(
+  force: torch.Tensor,
+  joint_vel: torch.Tensor,
+  *,
+  joint_id: int,
+) -> dict[str, float]:
+  """Return signed values at the max-absolute torque and speed samples."""
+  if force.shape != joint_vel.shape:
+    raise ValueError(f"force and joint_vel shape mismatch: {force.shape} vs {joint_vel.shape}")
+  if force.ndim != 3:
+    raise ValueError(f"force must have shape [steps, envs, joints], got {force.shape}")
+  if not 0 <= joint_id < force.shape[-1]:
+    raise IndexError(f"joint_id {joint_id} out of range for {force.shape[-1]} joints")
+
+  joint_force = force[..., joint_id].reshape(-1).detach().cpu().double()
+  joint_speed = joint_vel[..., joint_id].reshape(-1).detach().cpu().double()
+  max_torque_index = int(joint_force.abs().argmax().item())
+  max_speed_index = int(joint_speed.abs().argmax().item())
+  return {
+    "max_abs_torque_nm": rounded(joint_force[max_torque_index]),
+    "velocity_at_max_abs_torque_rad_s": rounded(joint_speed[max_torque_index]),
+    "max_abs_velocity_rad_s": rounded(joint_speed[max_speed_index]),
+    "torque_at_max_abs_velocity_nm": rounded(joint_force[max_speed_index]),
+  }
+
+
+def safe_plot_stem(value: str) -> str:
+  return re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("_") or "joint"
+
+
+def plot_motor_torque_speed_heatmaps(
+  *,
+  force: torch.Tensor,
+  joint_vel: torch.Tensor,
+  force_limit: torch.Tensor,
+  velocity_limit: torch.Tensor,
+  joint_names: list[str],
+  out_dir: Path,
+  bins: int,
+) -> list[dict[str, Any]]:
+  """Write one torque-speed density heatmap per motor."""
+  import matplotlib
+
+  matplotlib.use("Agg")
+  import matplotlib.pyplot as plt
+  from matplotlib.colors import LogNorm
+  import numpy as np
+
+  if force.shape != joint_vel.shape:
+    raise ValueError(f"force and joint_vel shape mismatch: {force.shape} vs {joint_vel.shape}")
+  if force.ndim != 3:
+    raise ValueError(f"force must have shape [steps, envs, joints], got {force.shape}")
+  if force.shape[-1] != len(joint_names):
+    raise ValueError("joint_names must match the joint dimension")
+
+  heatmap_dir = out_dir / "motor_torque_speed_heatmaps"
+  heatmap_dir.mkdir(parents=True, exist_ok=True)
+  force_cpu = force.detach().cpu().double()
+  joint_vel_cpu = joint_vel.detach().cpu().double()
+  force_limit_cpu = force_limit.detach().cpu().double().abs()
+  velocity_limit_cpu = velocity_limit.detach().cpu().double().abs()
+  metadata: list[dict[str, Any]] = []
+
+  for joint_id, joint_name in enumerate(joint_names):
+    torque = force_cpu[..., joint_id].reshape(-1).numpy()
+    speed = joint_vel_cpu[..., joint_id].reshape(-1).numpy()
+    torque_limit = float(force_limit_cpu[joint_id].item())
+    speed_limit = float(velocity_limit_cpu[joint_id].item())
+    extrema = motor_heatmap_extrema(force_cpu, joint_vel_cpu, joint_id=joint_id)
+
+    torque_span = max(torque_limit, float(np.nanmax(np.abs(torque))), 1.0) * 1.08
+    speed_span = max(speed_limit, float(np.nanmax(np.abs(speed))), 1.0) * 1.08
+
+    fig, ax = plt.subplots(figsize=(8.5, 7.2), dpi=160)
+    hist = ax.hist2d(
+      torque,
+      speed,
+      bins=max(10, int(bins)),
+      range=[[-torque_span, torque_span], [-speed_span, speed_span]],
+      cmap="viridis",
+      norm=LogNorm(),
+    )
+    colorbar = fig.colorbar(hist[3], ax=ax)
+    colorbar.set_label("sample count")
+
+    ax.axvline(torque_limit, color="#ef4444", linestyle="--", linewidth=1.2)
+    ax.axvline(-torque_limit, color="#ef4444", linestyle="--", linewidth=1.2)
+    ax.axhline(speed_limit, color="#f97316", linestyle="--", linewidth=1.2)
+    ax.axhline(-speed_limit, color="#f97316", linestyle="--", linewidth=1.2)
+
+    max_torque = extrema["max_abs_torque_nm"]
+    speed_at_max_torque = extrema["velocity_at_max_abs_torque_rad_s"]
+    max_speed = extrema["max_abs_velocity_rad_s"]
+    torque_at_max_speed = extrema["torque_at_max_abs_velocity_nm"]
+    ax.scatter(
+      [max_torque],
+      [speed_at_max_torque],
+      marker="o",
+      s=72,
+      color="#ffffff",
+      edgecolor="#111827",
+      linewidth=1.1,
+      label="max |torque| sample",
+      zorder=5,
+    )
+    ax.scatter(
+      [torque_at_max_speed],
+      [max_speed],
+      marker="X",
+      s=86,
+      color="#facc15",
+      edgecolor="#111827",
+      linewidth=1.0,
+      label="max |speed| sample",
+      zorder=5,
+    )
+    ax.annotate(
+      f"max |T|={max_torque:.2f} Nm\\nv={speed_at_max_torque:.2f} rad/s",
+      (max_torque, speed_at_max_torque),
+      xytext=(8, 8),
+      textcoords="offset points",
+      fontsize=8,
+      color="#111827",
+      bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "edgecolor": "#d4d4d8", "alpha": 0.88},
+    )
+    ax.annotate(
+      f"max |v|={max_speed:.2f} rad/s\\nT={torque_at_max_speed:.2f} Nm",
+      (torque_at_max_speed, max_speed),
+      xytext=(8, -34),
+      textcoords="offset points",
+      fontsize=8,
+      color="#111827",
+      bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "edgecolor": "#d4d4d8", "alpha": 0.88},
+    )
+
+    ax.set_title(joint_name)
+    ax.set_xlabel("actuator torque (Nm)")
+    ax.set_ylabel("actual joint velocity (rad/s)")
+    ax.set_xlim(-torque_span, torque_span)
+    ax.set_ylim(-speed_span, speed_span)
+    ax.grid(True, color="#e4e4e7", linewidth=0.7, alpha=0.75)
+    ax.legend(loc="upper right", fontsize=8, framealpha=0.9)
+    ax.text(
+      0.01,
+      0.01,
+      f"true limits: torque +/-{torque_limit:.2f} Nm, speed +/-{speed_limit:.2f} rad/s",
+      transform=ax.transAxes,
+      fontsize=8,
+      color="#27272a",
+      bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "edgecolor": "#d4d4d8", "alpha": 0.82},
+    )
+    fig.tight_layout()
+
+    out_path = heatmap_dir / f"{joint_id:02d}_{safe_plot_stem(joint_name)}.png"
+    fig.savefig(out_path)
+    plt.close(fig)
+    metadata.append({
+      "joint_name": joint_name,
+      "path": str(out_path),
+      "torque_limit_nm": rounded(torque_limit),
+      "velocity_limit_rad_s": rounded(speed_limit),
+      **extrema,
+    })
+
+  return metadata
+
+
 def summarize_motor_limits(
   *,
   force: torch.Tensor,
@@ -274,9 +459,12 @@ def parse_args() -> argparse.Namespace:
   parser.add_argument("--seed", type=int, default=41)
   parser.add_argument(
     "--mode",
-    choices=("recovery", "tracking", "mixed"),
+    choices=("recovery", "tracking", "mixed", "sequential"),
     default="recovery",
-    help="recovery=(0,1), tracking=(1,0), mixed keeps both at 0.5.",
+    help=(
+      "recovery=(0,1), tracking=(1,0), mixed keeps both at 0.5, "
+      "sequential starts recovery then switches successful envs to tracking."
+    ),
   )
   parser.add_argument(
     "--standing-height-threshold",
@@ -299,6 +487,26 @@ def parse_args() -> argparse.Namespace:
     type=int,
     default=8,
     help="Number of joints printed in the terminal summary.",
+  )
+  parser.add_argument(
+    "--motor-heatmaps",
+    action="store_true",
+    help="Write one actual-velocity vs torque heatmap per controlled motor.",
+  )
+  parser.add_argument(
+    "--heatmap-bins",
+    type=int,
+    default=120,
+    help="Number of bins per axis for --motor-heatmaps.",
+  )
+  parser.add_argument(
+    "--sequential-handoff-stable-steps",
+    type=int,
+    default=10,
+    help=(
+      "For --mode sequential, require this many consecutive standing-height "
+      "steps before switching an env from recovery to tracking."
+    ),
   )
   return parser.parse_args()
 
@@ -327,7 +535,7 @@ def configure_env(args: argparse.Namespace):
   motion_cmd = env_cfg.commands["motion"]
   assert isinstance(motion_cmd, MotionCommandCfg)
   motion_cmd.motion_file = args.motion_file
-  if args.mode == "recovery":
+  if args.mode in ("recovery", "sequential"):
     motion_cmd.tracking_standing_weight = (0.0, 1.0)
   elif args.mode == "tracking":
     motion_cmd.tracking_standing_weight = (1.0, 0.0)
@@ -578,10 +786,37 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
     "joint_vel_err": [],
     "upper_body_height_err": [],
   }
+  sequential_tracking_metrics: dict[str, list[torch.Tensor]] = {
+    "anchor_pos_err": [],
+    "anchor_rot_err": [],
+    "body_pos_err": [],
+    "body_rot_err": [],
+    "joint_pos_err": [],
+    "joint_vel_err": [],
+    "upper_body_height_err": [],
+  }
+  sequential_tracking_env_counts: list[int] = []
+  sequential = args.mode == "sequential"
+  sequential_stable_counts = torch.zeros(
+    wrapped.num_envs,
+    dtype=torch.long,
+    device=args.device,
+  )
+  sequential_already_tracking = torch.zeros(
+    wrapped.num_envs,
+    dtype=torch.bool,
+    device=args.device,
+  )
+  sequential_handoff_step = torch.full(
+    (wrapped.num_envs,),
+    -1,
+    dtype=torch.long,
+    device=args.device,
+  )
   prev_action = None
 
   with torch.inference_mode():
-    for _ in range(args.steps):
+    for step_index in range(args.steps):
       action = policy(obs)
       if prev_action is None:
         action_rate.append(torch.zeros(wrapped.num_envs, device=args.device).cpu())
@@ -661,6 +896,46 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
         .cpu()
       )
 
+      if sequential:
+        tracking_eval_mask = sequential_already_tracking.clone()
+        if bool(tracking_eval_mask.any().item()):
+          sequential_tracking_env_counts.append(count(tracking_eval_mask))
+          raw_metric_names = {
+            "anchor_pos_err": "error_anchor_pos",
+            "anchor_rot_err": "error_anchor_rot",
+            "body_pos_err": "error_body_pos",
+            "body_rot_err": "error_body_rot",
+            "joint_pos_err": "error_joint_pos",
+            "joint_vel_err": "error_joint_vel",
+          }
+          for out_name, metric_name in raw_metric_names.items():
+            sequential_tracking_metrics[out_name].append(
+              command.metrics[metric_name][tracking_eval_mask].mean().detach().cpu()
+            )
+          if current_height_ratio is not None:
+            upper_body_error = torch.abs(
+              command.body_pos_relative_w[:, command.upper_body_height_indexes, 2]
+              - command.robot_body_pos_w[:, command.upper_body_height_indexes, 2]
+            ).mean(dim=-1)
+            sequential_tracking_metrics["upper_body_height_err"].append(
+              upper_body_error[tracking_eval_mask].mean().detach().cpu()
+            )
+
+        if current_height_ratio is not None:
+          sequential_stable_counts, handoff_mask = update_sequential_handoff_state(
+            height_ratio=current_height_ratio,
+            already_tracking=sequential_already_tracking,
+            stable_counts=sequential_stable_counts,
+            threshold=args.standing_height_threshold,
+            stable_steps=args.sequential_handoff_stable_steps,
+          )
+          if bool(handoff_mask.any().item()):
+            command.is_standing_task[handoff_mask] = False
+            command.time_steps[handoff_mask] = 0
+            sequential_already_tracking |= handoff_mask
+            sequential_handoff_step[handoff_mask] = step_index + 1
+            obs = wrapped.get_observations()
+
   force_t = torch.stack(actuator_force).double()
   joint_vel_t = torch.stack(actuator_joint_vel).double()
   target_pos_t = torch.stack(target_pos).double() if target_pos else None
@@ -723,7 +998,7 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
     summary[f"{key}_last_50_mean"] = rounded(tensor[last].mean())
     summary[f"{key}_last_50_p90"] = quantile(tensor[last], 0.90)
 
-  if height_ratio:
+  if height_ratio and not sequential:
     summary.update(
       build_recovery_summary(
         command=command,
@@ -736,18 +1011,85 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
       )
     )
 
+  if sequential:
+    handoff_cpu = sequential_handoff_step.detach().cpu()
+    handoff_mask_cpu = handoff_cpu >= 0
+    handoff_count = count(handoff_mask_cpu)
+    summary.update({
+      "sequential_handoff_stable_steps": int(args.sequential_handoff_stable_steps),
+      "sequential_handoff_envs": handoff_count,
+      "sequential_handoff_pct": ratio_pct(handoff_count, wrapped.num_envs),
+      "sequential_not_handed_off_envs": wrapped.num_envs - handoff_count,
+      "sequential_post_handoff_metric_steps": len(sequential_tracking_env_counts),
+    })
+    if handoff_count > 0:
+      handoff_steps = handoff_cpu[handoff_mask_cpu].double()
+      summary.update({
+        "sequential_handoff_step_mean": rounded(handoff_steps.mean()),
+        "sequential_handoff_step_p50": quantile(handoff_steps, 0.50),
+        "sequential_handoff_step_max": rounded(handoff_steps.max()),
+        "sequential_handoff_time_mean_s": rounded(
+          handoff_steps.mean() * float(wrapped.unwrapped.step_dt)
+        ),
+        "sequential_handoff_time_max_s": rounded(
+          handoff_steps.max() * float(wrapped.unwrapped.step_dt)
+        ),
+      })
+    if height_ratio:
+      height_ratio_t = torch.stack(height_ratio)
+      standing = height_ratio_t >= args.standing_height_threshold
+      summary.update({
+        "sequential_final_standing_success_pct": pct(standing[-1]),
+        "sequential_ever_standing_success_pct": pct(standing.any(dim=0)),
+      })
+    if sequential_tracking_env_counts:
+      count_t = torch.tensor(sequential_tracking_env_counts, dtype=torch.float64)
+      summary["sequential_post_handoff_env_count_mean"] = rounded(count_t.mean())
+      summary["sequential_post_handoff_env_count_max"] = rounded(count_t.max())
+    for key, values in sequential_tracking_metrics.items():
+      if not values:
+        continue
+      tensor = torch.stack(values).double()
+      last_post = slice(-min(50, tensor.shape[0]), None)
+      summary[f"sequential_post_handoff_{key}_mean"] = rounded(tensor.mean())
+      summary[f"sequential_post_handoff_{key}_last_50_mean"] = rounded(
+        tensor[last_post].mean()
+      )
+      summary[f"sequential_post_handoff_{key}_p90"] = quantile(tensor, 0.90)
+
   out_dir = resolve_out_dir(args)
   out_dir.mkdir(parents=True, exist_ok=True)
+  heatmap_metadata: list[dict[str, Any]] = []
+  if args.motor_heatmaps:
+    heatmap_metadata = plot_motor_torque_speed_heatmaps(
+      force=force_t,
+      joint_vel=joint_vel_t,
+      force_limit=force_limit,
+      velocity_limit=velocity_limit,
+      joint_names=joint_names,
+      out_dir=out_dir,
+      bins=args.heatmap_bins,
+    )
+    summary["motor_heatmap_dir"] = str(out_dir / "motor_torque_speed_heatmaps")
+    summary["motor_heatmap_count"] = len(heatmap_metadata)
+
   summary_path = out_dir / "summary.json"
   by_joint_path = out_dir / "by_joint.json"
   trace_path = out_dir / "env_trace.json"
+  heatmap_metadata_path = out_dir / "motor_torque_speed_heatmaps.json"
   summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
   by_joint_path.write_text(json.dumps(by_joint_sorted, indent=2), encoding="utf-8")
+  if heatmap_metadata:
+    heatmap_metadata_path.write_text(
+      json.dumps(heatmap_metadata, indent=2),
+      encoding="utf-8",
+    )
   trace_path.write_text(
     json.dumps(
       {
         "joint_names": joint_names,
         "top_overspeed_joints": by_joint_sorted[: args.top_k_joints],
+        "motor_torque_speed_heatmaps": heatmap_metadata,
       },
       indent=2,
     ),
@@ -761,6 +1103,9 @@ def run_eval(args: argparse.Namespace) -> dict[str, Any]:
     "summary_path": str(summary_path),
     "by_joint_path": str(by_joint_path),
     "trace_path": str(trace_path),
+    "motor_heatmap_metadata_path": (
+      str(heatmap_metadata_path) if heatmap_metadata else None
+    ),
   }
 
 

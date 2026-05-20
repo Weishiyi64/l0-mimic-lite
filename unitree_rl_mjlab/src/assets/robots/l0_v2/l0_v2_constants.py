@@ -87,15 +87,6 @@ EFFORT_LIMIT_4340P = 27
 EFFORT_LIMIT_4310P = 12.5
 EFFORT_LIMIT_EC2806 = 12
 
-# Joint velocity limits from the L0_V2 URDF.
-VELOCITY_LIMIT_RS00 = 27.0
-VELOCITY_LIMIT_RS05 = 10.46
-VELOCITY_LIMIT_RS06 = 10.46
-VELOCITY_LIMIT_4340P = 3.768
-VELOCITY_LIMIT_4310P = 12.56
-VELOCITY_LIMIT_EC2806 = 21.0
-
-
 L0_V2_ACTUATOR_HIP_PITCH = BuiltinPositionActuatorCfg(
   target_names_expr=(".*_hip_pitch_joint",),
   stiffness=STIFFNESS_HIP_PITCH,
@@ -272,19 +263,22 @@ L0_V2_ACTION_EFFORT_LIMIT: dict[str, float] = {
   "neck_roll_joint": EFFORT_LIMIT_EC2806,
 }
 
+# Recovery finetune velocity limits from
+# logs/l0_v2_policy_eval/stg7_model_128000_recovery_20260520_101245.
+# Values are the left-right symmetric max observed joint speed, floored to rad/s.
 L0_V2_ACTION_VELOCITY_LIMIT: dict[str, float] = {
-  ".*_hip_pitch_joint": VELOCITY_LIMIT_RS06,
-  ".*_hip_roll_joint": VELOCITY_LIMIT_4340P,
-  ".*_hip_yaw_joint": VELOCITY_LIMIT_4310P,
-  ".*_knee_joint": VELOCITY_LIMIT_RS06,
-  ".*_ankle_pitch_joint": VELOCITY_LIMIT_RS00,
-  ".*_ankle_roll_joint": VELOCITY_LIMIT_EC2806,
-  ".*_shoulder_pitch_joint": VELOCITY_LIMIT_RS05,
-  ".*_shoulder_roll_joint": VELOCITY_LIMIT_RS05,
-  ".*_elbow_roll_joint": VELOCITY_LIMIT_RS05,
-  "neck_yaw_joint": VELOCITY_LIMIT_EC2806,
-  "neck_pitch_joint": VELOCITY_LIMIT_EC2806,
-  "neck_roll_joint": VELOCITY_LIMIT_EC2806,
+  ".*_hip_pitch_joint": 16.0,
+  ".*_hip_roll_joint": 8.0,
+  ".*_hip_yaw_joint": 16.0,
+  ".*_knee_joint": 23.0,
+  ".*_ankle_pitch_joint": 33.0,
+  ".*_ankle_roll_joint": 14.0,
+  ".*_shoulder_pitch_joint": 26.0,
+  ".*_shoulder_roll_joint": 17.0,
+  ".*_elbow_roll_joint": 22.0,
+  "neck_yaw_joint": 13.0,
+  "neck_pitch_joint": 10.0,
+  "neck_roll_joint": 10.0,
 }
 
 

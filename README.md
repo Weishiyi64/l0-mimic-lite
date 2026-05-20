@@ -315,12 +315,12 @@ Then launch the three-stage L0_V2 training pipeline:
   ```bash
   python scripts/train.py L0_V2-Stage-II-wo_estimation --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
   ```
-- Stage 3: Enhance the robustness of the policy to reduce the likelihood of falling.
+- Stage 3: Enhance robustness while keeping mimic/tracking training active and applying recovery finetune speed-spike suppression.
   ```bash
   python scripts/train.py L0_V2-Stage-III-wo_estimation --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
   ```
 
-The `wo_estimation` tasks use a 114-dimensional actor observation from Stage 1 onward by removing `motion_anchor_pos_b` and `base_lin_vel` from the actor input. The L0_V2 action target is also rate-limited by the robot motor velocity limits during training.
+The `wo_estimation` tasks use a 114-dimensional actor observation from Stage 1 onward by removing `motion_anchor_pos_b` and `base_lin_vel` from the actor input. The L0_V2 speed penalties use recovery finetune velocity limits derived from the evaluated recovery policy, grouped symmetrically and rounded down to integer rad/s.
 
 The state-estimation variants are still registered for comparison:
 

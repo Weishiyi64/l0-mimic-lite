@@ -57,11 +57,49 @@ STAGE_III_LEG_SPEED_JOINT_NAMES = (
   "right_hip_roll_joint",
   "left_hip_pitch_joint",
 )
+STAGE_III_CRITICAL_SPEED_JOINT_NAMES = (
+  "right_knee_joint",
+  "right_hip_roll_joint",
+  "left_hip_roll_joint",
+  "left_hip_pitch_joint",
+  "right_hip_pitch_joint",
+  "left_knee_joint",
+)
 STAGE_III_SHOULDER_SPEED_JOINT_NAMES = (
   "right_shoulder_pitch_joint",
   "left_shoulder_pitch_joint",
   "left_shoulder_roll_joint",
   "right_shoulder_roll_joint",
+)
+STAGE_III_FINETUNE_GLOBAL_SPIKE_JOINT_NAMES = (
+  "left_hip_roll_joint",
+  "right_hip_roll_joint",
+  "left_hip_pitch_joint",
+  "right_hip_pitch_joint",
+  "right_knee_joint",
+  "left_knee_joint",
+  "left_shoulder_pitch_joint",
+  "right_shoulder_pitch_joint",
+  "left_shoulder_roll_joint",
+  "right_shoulder_roll_joint",
+  "left_elbow_roll_joint",
+  "right_elbow_roll_joint",
+)
+STAGE_III_FINETUNE_LEG_POLISH_JOINT_NAMES = (
+  "left_hip_roll_joint",
+  "right_hip_roll_joint",
+  "left_hip_pitch_joint",
+  "right_hip_pitch_joint",
+  "right_knee_joint",
+  "left_knee_joint",
+)
+STAGE_III_FINETUNE_ARM_POLISH_JOINT_NAMES = (
+  "left_shoulder_pitch_joint",
+  "right_shoulder_pitch_joint",
+  "left_shoulder_roll_joint",
+  "right_shoulder_roll_joint",
+  "left_elbow_roll_joint",
+  "right_elbow_roll_joint",
 )
 STAGE_III_SPEED_CURRICULUM_START_SCALE = 0.05
 STAGE_III_SPEED_CURRICULUM_END_SCALE = 1.0
@@ -69,6 +107,19 @@ STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD = 0.9
 STAGE_III_SPEED_CURRICULUM_EMA_ALPHA = 0.001
 STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS = 240000
 STAGE_III_SPEED_CURRICULUM_START_STEP_NAME = "_stage_iii_speed_curriculum_start_step"
+STAGE_III_POLISH_CURRICULUM_START_SCALE = 0.25
+STAGE_III_POLISH_CURRICULUM_WARMUP_STEPS = 48000
+STAGE_III_POLISH_CURRICULUM_START_STEP_NAME = "_stage_iii_polish_curriculum_start_step"
+STAGE_III_FINETUNE_SPEED_CURRICULUM_START_SCALE = 0.85
+STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME = (
+  "_stage_iii_finetune_speed_curriculum_start_step"
+)
+STAGE_III_FINETUNE_CORE_SPIKE_CURRICULUM_START_STEP_NAME = (
+  "_stage_iii_finetune_core_spike_curriculum_start_step"
+)
+STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME = (
+  "_stage_iii_finetune_global_spike_curriculum_start_step"
+)
 
 
 def _apply_common_l0_v2_overrides(
@@ -340,6 +391,52 @@ def _add_stage_iii_speed_refinement_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
       "log_prefix": "shoulder_action_target_rate_overspeed",
     },
   )
+  cfg.rewards["soft_critical_joint_velocity_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
+    weight=-1.2,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_CRITICAL_SPEED_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "excess_cap": 4.0,
+      "recovery_only": True,
+      "start_scale": STAGE_III_POLISH_CURRICULUM_START_SCALE,
+      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": STAGE_III_POLISH_CURRICULUM_WARMUP_STEPS,
+      "curriculum_state_name": "_soft_critical_joint_velocity_success_ema",
+      "curriculum_start_step_name": STAGE_III_POLISH_CURRICULUM_START_STEP_NAME,
+      "log_prefix": "critical_joint_velocity_overspeed",
+    },
+  )
+  cfg.rewards["soft_critical_target_rate_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_rate_overspeed,
+    weight=-0.08,
+    params={
+      "action_name": "joint_pos",
+      "joint_names": STAGE_III_CRITICAL_SPEED_JOINT_NAMES,
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 1.0,
+      "excess_cap": 2.0,
+      "recovery_only": True,
+      "start_scale": STAGE_III_POLISH_CURRICULUM_START_SCALE,
+      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": STAGE_III_POLISH_CURRICULUM_WARMUP_STEPS,
+      "curriculum_state_name": "_soft_critical_target_rate_success_ema",
+      "curriculum_start_step_name": STAGE_III_POLISH_CURRICULUM_START_STEP_NAME,
+      "log_prefix": "critical_target_rate_overspeed",
+    },
+  )
 
 
 def _add_simple_getup_support_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
@@ -371,6 +468,300 @@ def _add_simple_getup_support_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
       },
     ),
   })
+
+
+def _set_stage_iii_finetune_speed_polish_curriculum(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  for reward_name in (
+    "soft_active_motor_overspeed",
+    "soft_leg_motor_overspeed",
+    "soft_shoulder_motor_overspeed",
+    "soft_target_rate_overspeed",
+    "soft_leg_target_rate_overspeed",
+    "soft_shoulder_target_rate_overspeed",
+  ):
+    params = cfg.rewards[reward_name].params
+    params["start_scale"] = STAGE_III_FINETUNE_SPEED_CURRICULUM_START_SCALE
+    params["success_threshold"] = 0.85
+    params["ema_alpha"] = 0.002
+    params["warmup_steps"] = 0
+    params["curriculum_start_step_name"] = (
+      STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
+    )
+
+
+def _add_stage_iii_finetune_core_spike_rewards(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  cfg.rewards["soft_critical_topk_joint_velocity_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
+    weight=-1.8,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_CRITICAL_SPEED_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 0.95,
+      "excess_cap": 4.0,
+      "aggregation": "topk_mean",
+      "top_k": 2,
+      "recovery_only": True,
+      "start_scale": 0.7,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_soft_critical_topk_velocity_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_CORE_SPIKE_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "critical_topk_joint_velocity_overspeed",
+    },
+  )
+
+
+def _add_stage_iii_finetune_global_spike_rewards(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  motion_cmd.tracking_standing_weight = (0.2, 0.8)
+  motion_cmd.tracking_standing_weight_initial = (0.2, 0.8)
+  motion_cmd.tracking_curriculum_weight_step = 0.0
+  cfg.rewards["soft_remaining_spike_max_velocity_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
+    weight=-3.2,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_FINETUNE_GLOBAL_SPIKE_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 0.9,
+      "excess_cap": 4.0,
+      "aggregation": "max",
+      "recovery_only": True,
+      "start_scale": 0.9,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_soft_remaining_spike_velocity_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "remaining_spike_velocity_overspeed",
+    },
+  )
+  cfg.rewards["soft_global_topk_joint_velocity_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
+    weight=-2.4,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_FINETUNE_GLOBAL_SPIKE_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 0.9,
+      "excess_cap": 4.0,
+      "aggregation": "topk_mean",
+      "top_k": 3,
+      "recovery_only": True,
+      "start_scale": 0.85,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_soft_global_topk_velocity_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "global_topk_joint_velocity_overspeed",
+    },
+  )
+  cfg.rewards["soft_remaining_spike_target_jerk_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_jerk_overspeed,
+    weight=-0.08,
+    params={
+      "action_name": "joint_pos",
+      "joint_names": STAGE_III_FINETUNE_GLOBAL_SPIKE_JOINT_NAMES,
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "jerk_margin": 0.75,
+      "excess_cap": 3.0,
+      "aggregation": "topk_mean",
+      "top_k": 3,
+      "recovery_only": True,
+      "start_scale": 0.85,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_soft_remaining_spike_target_jerk_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "remaining_spike_target_jerk_overspeed",
+    },
+  )
+
+
+def _add_stage_iii_finetune_velocity_polish_rewards(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  motion_cmd.tracking_standing_weight = (0.2, 0.8)
+  motion_cmd.tracking_standing_weight_initial = (0.2, 0.8)
+  motion_cmd.tracking_curriculum_weight_step = 0.0
+
+  cfg.rewards["soft_stage_iii_finetune_leg_max_velocity_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
+    weight=-4.0,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_FINETUNE_LEG_POLISH_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 0.85,
+      "excess_cap": 4.0,
+      "aggregation": "max",
+      "recovery_only": True,
+      "start_scale": 0.95,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_stage_iii_finetune_leg_velocity_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "stage_iii_finetune_leg_velocity_overspeed",
+    },
+  )
+  cfg.rewards["soft_stage_iii_finetune_leg_topk_velocity_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
+    weight=-2.8,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_FINETUNE_LEG_POLISH_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 0.9,
+      "excess_cap": 4.0,
+      "aggregation": "topk_mean",
+      "top_k": 3,
+      "recovery_only": True,
+      "start_scale": 0.9,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_stage_iii_finetune_leg_topk_velocity_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "stage_iii_finetune_leg_topk_velocity_overspeed",
+    },
+  )
+  cfg.rewards["soft_stage_iii_finetune_arm_max_velocity_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
+    weight=-5.0,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_FINETUNE_ARM_POLISH_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 0.55,
+      "excess_cap": 4.0,
+      "aggregation": "max",
+      "recovery_only": True,
+      "start_scale": 0.8,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_stage_iii_finetune_arm_velocity_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "stage_iii_finetune_arm_velocity_overspeed",
+    },
+  )
+  cfg.rewards["soft_stage_iii_finetune_arm_topk_velocity_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
+    weight=-3.6,
+    params={
+      "asset_cfg": SceneEntityCfg(
+        "robot",
+        joint_names=STAGE_III_FINETUNE_ARM_POLISH_JOINT_NAMES,
+      ),
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "velocity_margin": 0.6,
+      "excess_cap": 4.0,
+      "aggregation": "topk_mean",
+      "top_k": 3,
+      "recovery_only": True,
+      "start_scale": 0.75,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_stage_iii_finetune_arm_topk_velocity_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "stage_iii_finetune_arm_topk_velocity_overspeed",
+    },
+  )
+  cfg.rewards["soft_stage_iii_finetune_arm_target_jerk_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_jerk_overspeed,
+    weight=-0.12,
+    params={
+      "action_name": "joint_pos",
+      "joint_names": STAGE_III_FINETUNE_ARM_POLISH_JOINT_NAMES,
+      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "jerk_margin": 0.55,
+      "excess_cap": 3.0,
+      "aggregation": "topk_mean",
+      "top_k": 3,
+      "recovery_only": True,
+      "start_scale": 0.75,
+      "end_scale": 1.0,
+      "success_threshold": 0.85,
+      "ema_alpha": 0.002,
+      "warmup_steps": 0,
+      "curriculum_state_name": "_stage_iii_finetune_arm_target_jerk_success_ema",
+      "curriculum_start_step_name": (
+        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
+      ),
+      "log_prefix": "stage_iii_finetune_arm_target_jerk_overspeed",
+    },
+  )
 
 
 def l0_v2_flat_tracking_env_cfg(
@@ -462,6 +853,10 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   _remove_actor_anchor_pos_and_lin_vel(cfg, play)
   _add_simple_getup_support_rewards(cfg)
   _add_stage_iii_speed_refinement_rewards(cfg)
+  _set_stage_iii_finetune_speed_polish_curriculum(cfg)
+  _add_stage_iii_finetune_core_spike_rewards(cfg)
+  _add_stage_iii_finetune_global_spike_rewards(cfg)
+  _add_stage_iii_finetune_velocity_polish_rewards(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)

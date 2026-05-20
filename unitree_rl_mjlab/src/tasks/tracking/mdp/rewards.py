@@ -261,6 +261,24 @@ def reward_recovery_standing_success(
   height_ratio = _upper_body_height_ratio(command, body_names)
   return (height_ratio >= height_ratio_threshold).to(dtype=torch.float32) * _recovery_getup_mask(command)
 
+def reward_recovery_reference_start_pose(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  num_frames: int = 10,
+  std: float = 0.35,
+  body_names: tuple[str, ...] | None = None,
+  height_ratio_threshold: float = 0.75,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  frame_count = max(1, min(int(num_frames), command.motion.joint_pos.shape[0]))
+  target_joint_pos = command.motion.joint_pos[:frame_count].mean(dim=0)
+  joint_error = torch.square(command.robot_joint_pos - target_joint_pos).mean(dim=-1)
+  reward = torch.exp(-joint_error / std**2)
+  if body_names is not None:
+    height_ratio = _upper_body_height_ratio(command, body_names)
+    reward = reward * (height_ratio >= height_ratio_threshold).to(dtype=reward.dtype)
+  return reward * _recovery_getup_mask(command)
+
 def penalty_recovery_low_upper_body_height(
   env: ManagerBasedRlEnv,
   command_name: str,
@@ -520,6 +538,29 @@ def active_motor_overspeed_cost(
   positive_power_ratio = positive_power / power_limit.view(1, -1).clamp_min(1.0e-6)
   return torch.sum(torch.square(speed_excess) * positive_power_ratio, dim=1)
 
+def joint_velocity_overspeed_cost(
+  joint_vel: torch.Tensor,
+  velocity_limit: torch.Tensor,
+  velocity_margin: float = 1.0,
+  excess_cap: float | None = None,
+  aggregation: str = "mean",
+  top_k: int = 1,
+) -> torch.Tensor:
+  safe_velocity_limit = velocity_limit.abs().clamp_min(1.0e-6)
+  speed_ratio = joint_vel.abs() / safe_velocity_limit.view(1, -1)
+  speed_excess = torch.relu(speed_ratio - velocity_margin)
+  if excess_cap is not None:
+    speed_excess = speed_excess.clamp(max=float(excess_cap))
+  squared = torch.square(speed_excess)
+  if aggregation == "mean":
+    return torch.mean(squared, dim=1)
+  if aggregation == "max":
+    return torch.max(squared, dim=1).values
+  if aggregation == "topk_mean":
+    k = min(max(int(top_k), 1), squared.shape[1])
+    return torch.topk(squared, k=k, dim=1).values.mean(dim=1)
+  raise ValueError(f"Unsupported overspeed aggregation: {aggregation!r}")
+
 def action_target_rate_overspeed_cost(
   current_target: torch.Tensor,
   previous_target: torch.Tensor,
@@ -540,6 +581,41 @@ def action_target_rate_overspeed_cost(
   if excess_cap is not None:
     speed_excess = speed_excess.clamp(max=float(excess_cap))
   return torch.mean(torch.square(speed_excess), dim=1)
+
+def target_jerk_overspeed_cost(
+  current_target: torch.Tensor,
+  previous_target: torch.Tensor,
+  previous_previous_target: torch.Tensor,
+  velocity_limit: torch.Tensor,
+  step_dt: float,
+  jerk_margin: float = 1.0,
+  excess_cap: float | None = None,
+  joint_ids: torch.Tensor | None = None,
+  aggregation: str = "mean",
+  top_k: int = 1,
+) -> torch.Tensor:
+  if joint_ids is not None:
+    current_target = current_target[:, joint_ids]
+    previous_target = previous_target[:, joint_ids]
+    previous_previous_target = previous_previous_target[:, joint_ids]
+    velocity_limit = velocity_limit[joint_ids]
+  safe_velocity_limit = velocity_limit.abs().clamp_min(1.0e-6)
+  target_rate_delta = (
+    current_target - 2.0 * previous_target + previous_previous_target
+  ).abs() / max(float(step_dt), 1.0e-9)
+  jerk_ratio = target_rate_delta / safe_velocity_limit.view(1, -1)
+  jerk_excess = torch.relu(jerk_ratio - jerk_margin)
+  if excess_cap is not None:
+    jerk_excess = jerk_excess.clamp(max=float(excess_cap))
+  squared = torch.square(jerk_excess)
+  if aggregation == "mean":
+    return torch.mean(squared, dim=1)
+  if aggregation == "max":
+    return torch.max(squared, dim=1).values
+  if aggregation == "topk_mean":
+    k = min(max(int(top_k), 1), squared.shape[1])
+    return torch.topk(squared, k=k, dim=1).values.mean(dim=1)
+  raise ValueError(f"Unsupported target jerk aggregation: {aggregation!r}")
 
 def penalty_active_motor_overspeed(
   env: ManagerBasedRlEnv,
@@ -577,6 +653,33 @@ def penalty_active_motor_overspeed(
     power_deadband_w=power_deadband_w,
   )
 
+def penalty_joint_velocity_overspeed(
+  env: ManagerBasedRlEnv,
+  asset_cfg: SceneEntityCfg,
+  velocity_limit: float | dict[str, float],
+  velocity_margin: float = 1.0,
+  excess_cap: float | None = None,
+  aggregation: str = "mean",
+  top_k: int = 1,
+) -> torch.Tensor:
+  asset: Entity = env.scene[asset_cfg.name]
+  joint_ids, joint_names = asset.find_joints(asset_cfg.joint_names)
+  joint_vel = asset.data.joint_vel[:, joint_ids]
+  resolved_velocity_limit = _resolve_joint_limit_tensor(
+    velocity_limit,
+    joint_names,
+    device=joint_vel.device,
+    dtype=joint_vel.dtype,
+  )
+  return joint_velocity_overspeed_cost(
+    joint_vel,
+    velocity_limit=resolved_velocity_limit,
+    velocity_margin=velocity_margin,
+    excess_cap=excess_cap,
+    aggregation=aggregation,
+    top_k=top_k,
+  )
+
 def _success_curriculum_scale(
   env: ManagerBasedRlEnv,
   ema: torch.Tensor,
@@ -612,6 +715,73 @@ def _success_curriculum_scale(
     log[f"Metrics/{log_prefix}_warmup_elapsed_steps"] = elapsed_steps
     log[f"Metrics/{log_prefix}_warmup_cap"] = warmup_cap.detach()
   return scale
+
+def penalty_joint_velocity_overspeed_with_success_curriculum(
+  env: ManagerBasedRlEnv,
+  asset_cfg: SceneEntityCfg,
+  velocity_limit: float | dict[str, float],
+  command_name: str,
+  body_names: tuple[str, ...],
+  velocity_margin: float = 1.0,
+  excess_cap: float | None = None,
+  aggregation: str = "mean",
+  top_k: int = 1,
+  start_scale: float = 0.0,
+  end_scale: float = 1.0,
+  success_threshold: float = 0.8,
+  ema_alpha: float = 0.02,
+  warmup_steps: int = 0,
+  curriculum_state_name: str = "_soft_joint_velocity_success_ema",
+  curriculum_start_step_name: str = "_soft_speed_curriculum_start_step",
+  log_prefix: str = "joint_velocity_overspeed",
+  recovery_only: bool = False,
+) -> torch.Tensor:
+  cost = penalty_joint_velocity_overspeed(
+    env,
+    asset_cfg=asset_cfg,
+    velocity_limit=velocity_limit,
+    velocity_margin=velocity_margin,
+    excess_cap=excess_cap,
+    aggregation=aggregation,
+    top_k=top_k,
+  )
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  getup_mask = _recovery_getup_mask(command).bool()
+  if torch.any(getup_mask):
+    height_ratio = _upper_body_height_ratio(command, body_names)
+    success_rate = (height_ratio[getup_mask] >= success_threshold).to(
+      dtype=torch.float32
+    ).mean()
+    ema = getattr(env, curriculum_state_name, None)
+    if ema is None:
+      ema = torch.zeros((), device=cost.device, dtype=cost.dtype)
+    ema = (1.0 - ema_alpha) * ema + ema_alpha * success_rate.to(dtype=cost.dtype)
+    setattr(env, curriculum_state_name, ema.detach())
+  else:
+    ema = getattr(
+      env,
+      curriculum_state_name,
+      torch.zeros((), device=cost.device, dtype=cost.dtype),
+    )
+
+  scale = _success_curriculum_scale(
+    env,
+    ema=ema,
+    start_scale=start_scale,
+    end_scale=end_scale,
+    warmup_steps=warmup_steps,
+    curriculum_start_step_name=curriculum_start_step_name,
+    log_prefix=log_prefix,
+  )
+  if recovery_only:
+    cost = cost * _recovery_mask(command).to(dtype=cost.dtype)
+
+  log = getattr(env, "extras", {}).get("log")
+  if log is not None:
+    log[f"Metrics/{log_prefix}"] = cost.mean().detach()
+    log[f"Metrics/{log_prefix}_success_ema"] = ema.detach()
+    log[f"Metrics/{log_prefix}_penalty_scale"] = scale.detach()
+  return cost * scale
 
 def penalty_active_motor_overspeed_with_success_curriculum(
   env: ManagerBasedRlEnv,
@@ -778,6 +948,109 @@ def penalty_action_target_rate_overspeed(
         log_prefix=log_prefix,
       )
 
+  setattr(env, previous_attr, current_target.detach().clone())
+  log = getattr(env, "extras", {}).get("log")
+  if log is not None:
+    log[f"Metrics/{log_prefix}"] = cost.mean().detach()
+    log[f"Metrics/{log_prefix}_penalty_scale"] = scale.detach()
+  return cost * scale
+
+def penalty_action_target_jerk_overspeed(
+  env: ManagerBasedRlEnv,
+  action_name: str,
+  velocity_limit: float | dict[str, float],
+  joint_names: tuple[str, ...] = (".*",),
+  command_name: str | None = None,
+  body_names: tuple[str, ...] = (),
+  jerk_margin: float = 1.0,
+  excess_cap: float | None = None,
+  recovery_only: bool = False,
+  aggregation: str = "mean",
+  top_k: int = 1,
+  start_scale: float = 1.0,
+  end_scale: float = 1.0,
+  success_threshold: float = 0.8,
+  ema_alpha: float = 0.02,
+  warmup_steps: int = 0,
+  curriculum_state_name: str = "_soft_target_jerk_success_ema",
+  curriculum_start_step_name: str = "_soft_speed_curriculum_start_step",
+  log_prefix: str = "action_target_jerk_overspeed",
+) -> torch.Tensor:
+  action_term = env.action_manager.get_term(action_name)
+  current_target = getattr(action_term, "_processed_actions", None)
+  target_names = getattr(action_term, "_target_names", None)
+  if current_target is None or target_names is None:
+    return torch.zeros(env.num_envs, device=env.device)
+
+  previous_attr = f"_prev_{log_prefix}_processed_target"
+  previous_previous_attr = f"_prev_prev_{log_prefix}_processed_target"
+  previous_target = getattr(env, previous_attr, None)
+  previous_previous_target = getattr(env, previous_previous_attr, None)
+  if (
+    previous_target is None
+    or previous_previous_target is None
+    or previous_target.shape != current_target.shape
+    or previous_previous_target.shape != current_target.shape
+  ):
+    setattr(env, previous_previous_attr, current_target.detach().clone())
+    setattr(env, previous_attr, current_target.detach().clone())
+    return torch.zeros(current_target.shape[0], device=current_target.device)
+
+  resolved_velocity_limit = _resolve_joint_limit_tensor(
+    velocity_limit,
+    list(target_names),
+    device=current_target.device,
+    dtype=current_target.dtype,
+  )
+  joint_ids = _matching_joint_ids(joint_names, target_names, current_target.device)
+  cost = target_jerk_overspeed_cost(
+    current_target,
+    previous_target,
+    previous_previous_target,
+    velocity_limit=resolved_velocity_limit,
+    step_dt=env.step_dt,
+    jerk_margin=jerk_margin,
+    excess_cap=excess_cap,
+    joint_ids=joint_ids,
+    aggregation=aggregation,
+    top_k=top_k,
+  )
+  scale = torch.ones((), device=current_target.device, dtype=current_target.dtype)
+  if command_name is not None:
+    command = cast(MotionCommand, env.command_manager.get_term(command_name))
+    if recovery_only:
+      cost = cost * _recovery_mask(command).to(dtype=cost.dtype)
+    if body_names:
+      getup_mask = _recovery_getup_mask(command).bool()
+      if torch.any(getup_mask):
+        height_ratio = _upper_body_height_ratio(command, body_names)
+        success_rate = (height_ratio[getup_mask] >= success_threshold).to(
+          dtype=torch.float32
+        ).mean()
+        ema = getattr(env, curriculum_state_name, None)
+        if ema is None:
+          ema = torch.zeros((), device=current_target.device, dtype=current_target.dtype)
+        ema = (1.0 - ema_alpha) * ema + ema_alpha * success_rate.to(
+          dtype=current_target.dtype
+        )
+        setattr(env, curriculum_state_name, ema.detach())
+      else:
+        ema = getattr(
+          env,
+          curriculum_state_name,
+          torch.zeros((), device=current_target.device, dtype=current_target.dtype),
+        )
+      scale = _success_curriculum_scale(
+        env,
+        ema=ema,
+        start_scale=start_scale,
+        end_scale=end_scale,
+        warmup_steps=warmup_steps,
+        curriculum_start_step_name=curriculum_start_step_name,
+        log_prefix=log_prefix,
+      )
+
+  setattr(env, previous_previous_attr, previous_target.detach().clone())
   setattr(env, previous_attr, current_target.detach().clone())
   log = getattr(env, "extras", {}).get("log")
   if log is not None:

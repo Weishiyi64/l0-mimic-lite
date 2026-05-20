@@ -72,6 +72,50 @@ class EvalL0V2PolicyTest(unittest.TestCase):
     self.assertAlmostEqual(by_joint[1]["target_rate_max_limit_ratio"], 2.0)
     self.assertGreater(by_joint[1]["target_rate_over_limit_pct"], 0.0)
 
+  def test_motor_heatmap_extrema_keep_corresponding_signed_values(self):
+    module = load_eval_module()
+    force = torch.tensor(
+      [
+        [[-1.0], [3.0]],
+        [[-4.0], [2.0]],
+      ],
+      dtype=torch.float64,
+    )
+    joint_vel = torch.tensor(
+      [
+        [[10.0], [20.0]],
+        [[30.0], [-50.0]],
+      ],
+      dtype=torch.float64,
+    )
+
+    extrema = module.motor_heatmap_extrema(force, joint_vel, joint_id=0)
+
+    self.assertEqual(extrema["max_abs_torque_nm"], -4.0)
+    self.assertEqual(extrema["velocity_at_max_abs_torque_rad_s"], 30.0)
+    self.assertEqual(extrema["max_abs_velocity_rad_s"], -50.0)
+    self.assertEqual(extrema["torque_at_max_abs_velocity_nm"], 2.0)
+
+  def test_sequential_handoff_waits_for_stable_standing(self):
+    module = load_eval_module()
+    stable_counts = torch.tensor([0, 1, 2, 5], dtype=torch.long)
+    already_tracking = torch.tensor([False, False, False, True])
+    height_ratio = torch.tensor([0.7, 0.9, 0.95, 1.0], dtype=torch.float32)
+
+    next_counts, handoff = module.update_sequential_handoff_state(
+      height_ratio=height_ratio,
+      already_tracking=already_tracking,
+      stable_counts=stable_counts,
+      threshold=0.8,
+      stable_steps=3,
+    )
+
+    torch.testing.assert_close(next_counts, torch.tensor([0, 2, 3, 6]))
+    torch.testing.assert_close(
+      handoff,
+      torch.tensor([False, False, True, False]),
+    )
+
 
 if __name__ == "__main__":
   unittest.main()
