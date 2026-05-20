@@ -12,6 +12,10 @@ _Avoid_: hardware limit, URDF limit, old limit
 The final L0_V2 training stage after Stage II that keeps mimic/tracking training and adaptive motion sampling active while adding recovery finetune constraints. It is not a recovery-only stage.
 _Avoid_: Stage IV, recovery-only finetune
 
+**Training-stage velocity hard constraint**:
+The action target speed limit that is active at full strength from L0_V2 Stage I onward during staged training. It uses the recovery finetune velocity limit rather than leaving target rates unrestricted, and it applies to staged training tasks rather than generic L0_V2 tracking or checkpoint tasks.
+_Avoid_: soft speed reward, later-stage-only limit
+
 ## Example Dialogue
 
 Developer: Should Stage III use the hardware velocity limit or the recovery finetune velocity limit?
@@ -29,3 +33,11 @@ Domain expert: No. Stage III finetune keeps adaptive motion sampling because mim
 Developer: Should Stage III finetune inherit the reference-start-pose alignment from the old Stage IV?
 
 Domain expert: No. Stage III finetune keeps mimic/tracking training active, so reference-start-pose alignment is not part of the Stage III finetune language.
+
+Developer: Should target speed limits wait until Stage II or Stage III?
+
+Domain expert: No. The training-stage velocity hard constraint is active from Stage I onward.
+
+Developer: Should the training-stage velocity hard constraint use a curriculum multiplier?
+
+Domain expert: No. It is active at full strength from the start of Stage I.

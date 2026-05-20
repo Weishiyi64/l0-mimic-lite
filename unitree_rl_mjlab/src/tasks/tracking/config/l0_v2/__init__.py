@@ -106,10 +106,14 @@ register_mjlab_task(
 
 register_mjlab_task(
   task_id="L0_V2-Checkpoint",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(has_state_estimation=False),
+  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(
+    has_state_estimation=False,
+    enable_velocity_hard_constraint=False,
+  ),
   play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(
     has_state_estimation=False,
     play=True,
+    enable_velocity_hard_constraint=False,
   ),
   rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
   runner_cls=MotionTrackingOnPolicyRunner,

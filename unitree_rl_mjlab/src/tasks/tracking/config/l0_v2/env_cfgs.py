@@ -193,6 +193,16 @@ def _remove_actor_anchor_pos_and_lin_vel(
   )
 
 
+def _set_training_stage_velocity_hard_constraint(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  joint_pos_action = cfg.actions["joint_pos"]
+  assert isinstance(joint_pos_action, RateLimitedJointPositionActionCfg)
+  joint_pos_action.velocity_limit = L0_V2_ACTION_VELOCITY_LIMIT
+  joint_pos_action.velocity_limit_curriculum_start_multiplier = None
+  joint_pos_action.velocity_limit_curriculum_end_multiplier = None
+
+
 def _set_tracking_command(cfg: ManagerBasedRlEnvCfg) -> MotionCommandCfg:
   motion_cmd = cfg.commands["motion"]
   assert isinstance(motion_cmd, MotionCommandCfg)
@@ -804,11 +814,14 @@ def l0_v2_flat_tracking_standing_env_cfg(
 def l0_v2_flat_tracking_standing_env_cfg_stage_I(
   has_state_estimation: bool = True,
   play: bool = False,
+  enable_velocity_hard_constraint: bool = True,
 ) -> ManagerBasedRlEnvCfg:
   cfg = make_tracking_standing_env_cfg_l0_v2_stage_I()
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+  if enable_velocity_hard_constraint:
+    _set_training_stage_velocity_hard_constraint(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)
@@ -828,6 +841,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II(
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+  _set_training_stage_velocity_hard_constraint(cfg)
   _add_simple_getup_support_rewards(cfg)
   _add_soft_motor_speed_penalty(cfg)
 
@@ -850,6 +864,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, True, play)
+  _set_training_stage_velocity_hard_constraint(cfg)
   _remove_actor_anchor_pos_and_lin_vel(cfg, play)
   _add_simple_getup_support_rewards(cfg)
   _add_stage_iii_speed_refinement_rewards(cfg)

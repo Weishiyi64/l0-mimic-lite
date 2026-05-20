@@ -14,6 +14,7 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
   def test_stage_tasks_drop_estimation_terms_and_use_unrestricted_target_rates(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import list_tasks, load_env_cfg
+    from src.assets.robots import L0_V2_ACTION_VELOCITY_LIMIT
     from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
 
     expected_task_ids = (
@@ -39,9 +40,27 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
 
       joint_pos_action = cfg.actions["joint_pos"]
       self.assertIsInstance(joint_pos_action, RateLimitedJointPositionActionCfg)
-      self.assertIsNone(joint_pos_action.velocity_limit)
+      self.assertEqual(joint_pos_action.velocity_limit, L0_V2_ACTION_VELOCITY_LIMIT)
+      self.assertIsNone(joint_pos_action.velocity_limit_curriculum_start_multiplier)
+      self.assertIsNone(joint_pos_action.velocity_limit_curriculum_end_multiplier)
     for task_id in removed_task_ids:
       self.assertNotIn(task_id, registered_tasks)
+
+  def test_generic_l0_v2_tasks_keep_unrestricted_target_rates(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+    from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
+
+    for task_id in (
+      "L0_V2-Tracking",
+      "L0_V2-Tracking-No-State-Estimation",
+      "L0_V2-Tracking-Standing",
+      "L0_V2-Checkpoint",
+    ):
+      cfg = load_env_cfg(task_id)
+      joint_pos_action = cfg.actions["joint_pos"]
+      self.assertIsInstance(joint_pos_action, RateLimitedJointPositionActionCfg)
+      self.assertIsNone(joint_pos_action.velocity_limit)
 
   def test_l0_v2_motor_limits_match_recovery_finetune_limits(self):
     from src.assets.robots import (
@@ -101,7 +120,7 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     cfg = load_env_cfg("L0_V2-Stage-II-wo_estimation")
 
     action = cfg.actions["joint_pos"]
-    self.assertIsNone(action.velocity_limit)
+    self.assertEqual(action.velocity_limit, L0_V2_ACTION_VELOCITY_LIMIT)
     self.assertIsNone(action.velocity_limit_curriculum_start_multiplier)
     self.assertIsNone(action.velocity_limit_curriculum_end_multiplier)
 
@@ -156,7 +175,7 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     cfg = load_env_cfg("L0_V2-Stage-III-wo_estimation")
 
     action = cfg.actions["joint_pos"]
-    self.assertIsNone(action.velocity_limit)
+    self.assertEqual(action.velocity_limit, L0_V2_ACTION_VELOCITY_LIMIT)
     self.assertIsNone(action.velocity_limit_curriculum_start_multiplier)
     self.assertIsNone(action.velocity_limit_curriculum_end_multiplier)
 
