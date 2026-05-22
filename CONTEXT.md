@@ -16,6 +16,10 @@ _Avoid_: Stage IV, recovery-only finetune
 The action target speed limit that is active at full strength from L0_V2 Stage I onward during staged training. It uses the recovery finetune velocity limit rather than leaving target rates unrestricted, and it applies to staged training tasks rather than generic L0_V2 tracking or checkpoint tasks.
 _Avoid_: soft speed reward, later-stage-only limit
 
+**Stage I relaxed velocity hard constraint**:
+The Stage I action target speed limit used when the strict recovery finetune velocity limit prevents the policy from reaching standing. It keeps the hard constraint active from Stage I, but uses 2x the recovery finetune velocity limit only for Stage I. Stage II and Stage III return to the recovery finetune velocity limit.
+_Avoid_: removing Stage I hard limit, applying 2x speed to Stage II
+
 ## Example Dialogue
 
 Developer: Should Stage III use the hardware velocity limit or the recovery finetune velocity limit?
@@ -41,3 +45,7 @@ Domain expert: No. The training-stage velocity hard constraint is active from St
 Developer: Should the training-stage velocity hard constraint use a curriculum multiplier?
 
 Domain expert: No. It is active at full strength from the start of Stage I.
+
+Developer: What if Stage I cannot stand up under the recovery finetune velocity limit?
+
+Domain expert: Keep Stage I hard-limited, but relax the Stage I speed table to 2x the recovery finetune velocity limit. Stage II should use the original recovery finetune velocity limit.

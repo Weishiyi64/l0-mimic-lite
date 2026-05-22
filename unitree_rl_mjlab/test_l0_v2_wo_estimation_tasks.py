@@ -30,6 +30,16 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     )
 
     registered_tasks = set(list_tasks())
+    stage_i_velocity_limit = {
+      joint_pattern: limit * 2.0
+      for joint_pattern, limit in L0_V2_ACTION_VELOCITY_LIMIT.items()
+    }
+    expected_velocity_limits = {
+      "L0_V2-Stage-I-wo_estimation": stage_i_velocity_limit,
+      "L0_V2-Stage-II-wo_estimation": L0_V2_ACTION_VELOCITY_LIMIT,
+      "L0_V2-Stage-III-wo_estimation": L0_V2_ACTION_VELOCITY_LIMIT,
+    }
+
     for task_id in expected_task_ids:
       self.assertIn(task_id, registered_tasks)
 
@@ -40,7 +50,7 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
 
       joint_pos_action = cfg.actions["joint_pos"]
       self.assertIsInstance(joint_pos_action, RateLimitedJointPositionActionCfg)
-      self.assertEqual(joint_pos_action.velocity_limit, L0_V2_ACTION_VELOCITY_LIMIT)
+      self.assertEqual(joint_pos_action.velocity_limit, expected_velocity_limits[task_id])
       self.assertIsNone(joint_pos_action.velocity_limit_curriculum_start_multiplier)
       self.assertIsNone(joint_pos_action.velocity_limit_curriculum_end_multiplier)
     for task_id in removed_task_ids:

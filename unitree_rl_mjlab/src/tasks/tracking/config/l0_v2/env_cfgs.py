@@ -120,6 +120,10 @@ STAGE_III_FINETUNE_CORE_SPIKE_CURRICULUM_START_STEP_NAME = (
 STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME = (
   "_stage_iii_finetune_global_spike_curriculum_start_step"
 )
+STAGE_I_ACTION_VELOCITY_LIMIT: dict[str, float] = {
+  joint_pattern: limit * 2.0
+  for joint_pattern, limit in L0_V2_ACTION_VELOCITY_LIMIT.items()
+}
 
 
 def _apply_common_l0_v2_overrides(
@@ -195,10 +199,11 @@ def _remove_actor_anchor_pos_and_lin_vel(
 
 def _set_training_stage_velocity_hard_constraint(
   cfg: ManagerBasedRlEnvCfg,
+  velocity_limit: dict[str, float] = L0_V2_ACTION_VELOCITY_LIMIT,
 ) -> None:
   joint_pos_action = cfg.actions["joint_pos"]
   assert isinstance(joint_pos_action, RateLimitedJointPositionActionCfg)
-  joint_pos_action.velocity_limit = L0_V2_ACTION_VELOCITY_LIMIT
+  joint_pos_action.velocity_limit = velocity_limit
   joint_pos_action.velocity_limit_curriculum_start_multiplier = None
   joint_pos_action.velocity_limit_curriculum_end_multiplier = None
 
@@ -821,7 +826,10 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_I(
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
   if enable_velocity_hard_constraint:
-    _set_training_stage_velocity_hard_constraint(cfg)
+    _set_training_stage_velocity_hard_constraint(
+      cfg,
+      velocity_limit=STAGE_I_ACTION_VELOCITY_LIMIT,
+    )
 
   if play:
     cfg.terminations.pop("tracking_failure", None)
