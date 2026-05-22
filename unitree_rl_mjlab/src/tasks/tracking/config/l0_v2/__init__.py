@@ -4,117 +4,97 @@ from src.tasks.tracking.rl import MotionDistillRunner, MotionTrackingOnPolicyRun
 from .env_cfgs import *
 from .rl_cfg import l0_v2_tracking_ppo_runner_cfg
 
-register_mjlab_task(
-  task_id="L0_V2-Tracking",
-  env_cfg=l0_v2_flat_tracking_env_cfg(),
-  play_env_cfg=l0_v2_flat_tracking_env_cfg(play=True),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Tracking-No-State-Estimation",
-  env_cfg=l0_v2_flat_tracking_env_cfg(has_state_estimation=False),
-  play_env_cfg=l0_v2_flat_tracking_env_cfg(has_state_estimation=False, play=True),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Tracking-Standing",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg(),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg(play=True),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Stage-I",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(play=True),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Stage-I-wo_estimation",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(
-    has_state_estimation=False,
+for task_id, env_cfg, play_env_cfg, runner_cls in (
+  (
+    "L0_V2-Tracking",
+    l0_v2_flat_tracking_env_cfg(),
+    l0_v2_flat_tracking_env_cfg(play=True),
+    MotionTrackingOnPolicyRunner,
   ),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(
-    has_state_estimation=False,
-    play=True,
+  (
+    "L0_V2-Tracking-No-State-Estimation",
+    l0_v2_flat_tracking_env_cfg(has_state_estimation=False),
+    l0_v2_flat_tracking_env_cfg(has_state_estimation=False, play=True),
+    MotionTrackingOnPolicyRunner,
   ),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Stage-II",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_II(),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_II(play=True),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Stage-II-wo_estimation",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_II(
-    has_state_estimation=False,
+  (
+    "L0_V2-Tracking-Standing",
+    l0_v2_flat_tracking_standing_env_cfg(),
+    l0_v2_flat_tracking_standing_env_cfg(play=True),
+    MotionTrackingOnPolicyRunner,
   ),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_II(
-    has_state_estimation=False,
-    play=True,
+  (
+    "L0_V2-Stage-I",
+    l0_v2_flat_tracking_standing_env_cfg_stage_I(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_I(play=True),
+    MotionTrackingOnPolicyRunner,
   ),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Stage-III",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III(),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III(play=True),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Stage-III-NoAnchorPosLinVelActor",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(play=True),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Stage-III-wo_estimation",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(
-    play=True,
+  (
+    "L0_V2-Stage-I-wo_estimation",
+    l0_v2_flat_tracking_standing_env_cfg_stage_I(has_state_estimation=False),
+    l0_v2_flat_tracking_standing_env_cfg_stage_I(
+      has_state_estimation=False,
+      play=True,
+    ),
+    MotionTrackingOnPolicyRunner,
   ),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Stage-III-Distill",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(play=True),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionDistillRunner,
-)
-
-register_mjlab_task(
-  task_id="L0_V2-Checkpoint",
-  env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(
-    has_state_estimation=False,
-    enable_velocity_hard_constraint=False,
+  (
+    "L0_V2-Stage-II",
+    l0_v2_flat_tracking_standing_env_cfg_stage_II(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_II(play=True),
+    MotionTrackingOnPolicyRunner,
   ),
-  play_env_cfg=l0_v2_flat_tracking_standing_env_cfg_stage_I(
-    has_state_estimation=False,
-    play=True,
-    enable_velocity_hard_constraint=False,
+  (
+    "L0_V2-Stage-II-wo_estimation",
+    l0_v2_flat_tracking_standing_env_cfg_stage_II(has_state_estimation=False),
+    l0_v2_flat_tracking_standing_env_cfg_stage_II(
+      has_state_estimation=False,
+      play=True,
+    ),
+    MotionTrackingOnPolicyRunner,
   ),
-  rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
-  runner_cls=MotionTrackingOnPolicyRunner,
-)
+  (
+    "L0_V2-Stage-III",
+    l0_v2_flat_tracking_standing_env_cfg_stage_III(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III(play=True),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
+    "L0_V2-Stage-III-NoAnchorPosLinVelActor",
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(play=True),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
+    "L0_V2-Stage-III-wo_estimation",
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(play=True),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
+    "L0_V2-Stage-III-Distill",
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(play=True),
+    MotionDistillRunner,
+  ),
+  (
+    "L0_V2-Checkpoint",
+    l0_v2_flat_tracking_standing_env_cfg_stage_I(
+      has_state_estimation=False,
+      enable_velocity_hard_constraint=False,
+    ),
+    l0_v2_flat_tracking_standing_env_cfg_stage_I(
+      has_state_estimation=False,
+      play=True,
+      enable_velocity_hard_constraint=False,
+    ),
+    MotionTrackingOnPolicyRunner,
+  ),
+):
+  register_mjlab_task(
+    task_id=task_id,
+    env_cfg=env_cfg,
+    play_env_cfg=play_env_cfg,
+    rl_cfg=l0_v2_tracking_ppo_runner_cfg(),
+    runner_cls=runner_cls,
+  )

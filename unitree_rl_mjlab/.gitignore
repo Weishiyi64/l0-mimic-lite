@@ -1,0 +1,13 @@
+# Python caches and local build outputs
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# Local runtime logs and experiment output
+logs/
+wandb/

@@ -12,7 +12,7 @@ from onnx import TensorProto, helper
 
 
 def _load_actor_module():
-  script = Path(__file__).resolve().parent / "scripts" / "sim2sim_l0_v2_actor.py"
+  script = Path(__file__).resolve().parents[1] / "scripts" / "sim2sim_l0_v2_actor.py"
   spec = importlib.util.spec_from_file_location("sim2sim_l0_v2_actor", script)
   assert spec is not None
   module = importlib.util.module_from_spec(spec)

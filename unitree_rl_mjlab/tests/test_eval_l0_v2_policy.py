@@ -8,7 +8,7 @@ import torch
 
 
 def load_eval_module():
-  script_path = Path(__file__).parent / "scripts" / "eval_l0_v2_policy.py"
+  script_path = Path(__file__).resolve().parents[1] / "scripts" / "eval_l0_v2_policy.py"
   spec = importlib.util.spec_from_file_location("eval_l0_v2_policy", script_path)
   if spec is None or spec.loader is None:
     raise RuntimeError(f"Could not load {script_path}")
