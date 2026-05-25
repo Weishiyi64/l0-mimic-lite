@@ -56,3 +56,6 @@
 - Task 1 red check: `test_l0_v2_tn_actuator.py` fails as expected because `tn_actuator` and L0_V2 TN constants do not exist yet. Normal `git add` refused the new test because `unitree_rl_mjlab/tests` is ignored, so the planned test file needs `git add -f`.
 - Implemented explicit L0_V2 TN motor actuators, removed L0_V2 action target-rate hard constraints on this branch, kept actual joint overspeed rewards with TN max-speed limits, and removed target-rate/target-jerk overspeed rewards.
 - Verification: targeted L0_V2 TN/config/distillation tests passed 17 tests; unittest discovery passed 34 tests; compileall passed.
+- Synced branch `tn-explicit-motor-config` to remote host `192.168.0.17` under `/home/luvbot/jackzhang/beyondmimc_get_up`.
+- Remote verification on `192.168.0.17`: `python -m unittest tests/test_l0_v2_tn_actuator.py tests/test_l0_v2_wo_estimation_tasks.py tests/test_l0_v2_sequential_handoff.py` passed 17 tests, and `python -m compileall -q src tests scripts` passed.
+- Launched Stage-I TN explicit motor training on `192.168.0.17`: PID `187961`, run name `tn_explicit_motor_stage1_20260525_230832`, log `logs/launch/tn_explicit_motor_stage1_20260525_230832.out`, task `L0_V2-Stage-I-wo_estimation`, motion `dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz`, 8192 envs, adaptive sampling, 30000 iterations, NaN guard enabled.
