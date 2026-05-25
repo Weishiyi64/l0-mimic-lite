@@ -1,0 +1,128 @@
+"""Explicit L0_V2 TN-curve motor actuator."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Generic, TypeVar
+
+import mujoco
+import mujoco_warp as mjwarp
+import torch
+
+from mjlab.actuator import ActuatorCmd, IdealPdActuator, IdealPdActuatorCfg
+
+if TYPE_CHECKING:
+  from mjlab.entity import Entity
+
+
+@dataclass(frozen=True)
+class TnMotorTable:
+  speed: tuple[float, ...]
+  torque: tuple[float, ...]
+  max_speed: float
+
+  def __post_init__(self) -> None:
+    if len(self.speed) != len(self.torque):
+      raise ValueError("TN speed and torque samples must have the same length")
+    if len(self.speed) < 2:
+      raise ValueError("TN table must contain at least two samples")
+    if self.speed[0] != 0.0:
+      raise ValueError("TN table speed samples must start at 0.0")
+    previous = self.speed[0]
+    for value in self.speed[1:]:
+      if value <= previous:
+        raise ValueError("TN table speed samples must be strictly increasing")
+      previous = value
+    if self.max_speed != self.speed[-1]:
+      raise ValueError("TN table max_speed must match the final speed sample")
+
+
+def interpolate_tn_torque(speed: torch.Tensor, table: TnMotorTable) -> torch.Tensor:
+  speed_abs = speed.abs()
+  result = torch.zeros_like(speed_abs)
+
+  for i in range(len(table.speed) - 1):
+    left_speed = float(table.speed[i])
+    right_speed = float(table.speed[i + 1])
+    left_torque = float(table.torque[i])
+    right_torque = float(table.torque[i + 1])
+
+    if i == len(table.speed) - 2:
+      mask = (speed_abs >= left_speed) & (speed_abs <= right_speed)
+    else:
+      mask = (speed_abs >= left_speed) & (speed_abs < right_speed)
+    if not torch.any(mask):
+      continue
+    ratio = (speed_abs - left_speed) / max(right_speed - left_speed, 1.0e-9)
+    segment_torque = left_torque + ratio * (right_torque - left_torque)
+    result = torch.where(mask, segment_torque, result)
+
+  return result.clamp_min(0.0)
+
+
+def clip_effort_by_tn_table(
+  effort: torch.Tensor,
+  joint_vel: torch.Tensor,
+  table: TnMotorTable,
+  joint_torque_limit: torch.Tensor,
+) -> torch.Tensor:
+  tn_limit = interpolate_tn_torque(joint_vel, table)
+  limit = torch.minimum(tn_limit, joint_torque_limit.abs())
+  return torch.clamp(effort, min=-limit, max=limit)
+
+
+L0V2TnMotorCfgT = TypeVar("L0V2TnMotorCfgT", bound="L0V2TnMotorActuatorCfg")
+
+
+@dataclass(kw_only=True)
+class L0V2TnMotorActuatorCfg(IdealPdActuatorCfg):
+  motor_type: str
+  tn_table: TnMotorTable
+
+  def build(
+    self, entity: Entity, target_ids: list[int], target_names: list[str]
+  ) -> L0V2TnMotorActuator:
+    return L0V2TnMotorActuator(self, entity, target_ids, target_names)
+
+
+class L0V2TnMotorActuator(
+  IdealPdActuator[L0V2TnMotorCfgT], Generic[L0V2TnMotorCfgT]
+):
+  def __init__(
+    self,
+    cfg: L0V2TnMotorCfgT,
+    entity: Entity,
+    target_ids: list[int],
+    target_names: list[str],
+  ) -> None:
+    super().__init__(cfg, entity, target_ids, target_names)
+    self._joint_vel: torch.Tensor | None = None
+
+  def initialize(
+    self,
+    mj_model: mujoco.MjModel,
+    model: mjwarp.Model,
+    data: mjwarp.Data,
+    device: str,
+  ) -> None:
+    super().initialize(mj_model, model, data, device)
+    self._joint_vel = torch.zeros(
+      (data.nworld, len(self._target_names)),
+      dtype=torch.float,
+      device=device,
+    )
+
+  def compute(self, cmd: ActuatorCmd) -> torch.Tensor:
+    assert self._joint_vel is not None
+    self._joint_vel[:] = cmd.vel
+    return super().compute(cmd)
+
+  def _clip_effort(self, effort: torch.Tensor) -> torch.Tensor:
+    assert self.force_limit is not None
+    assert self._joint_vel is not None
+    return clip_effort_by_tn_table(
+      effort,
+      self._joint_vel,
+      self.cfg.tn_table,
+      self.force_limit,
+    )
