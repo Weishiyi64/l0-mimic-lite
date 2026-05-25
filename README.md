@@ -502,6 +502,44 @@ Common sim2sim options:
 | `--start-step=<n>` | Start tracking from motion frame `n`. |
 | `--duration-s=<seconds>` | Run for a wall-clock motion duration; otherwise `--max-steps` is used. |
 | `--show-ghost` | Overlay the reference motion as a translucent ghost in viewer/recording. |
+| `--no-target-rate-limit` | Disable target joint-position rate limiting and use the policy target directly. |
+| `--plot-heatmap` | Save per-joint torque-vs-speed heatmaps after the sim2sim run. |
+| `--heatmap-output-dir=<dir>` | Output directory for heatmap PNG files. Defaults to `figures/sim2sim_heatmaps`. |
+| `--heatmap-prefix=<name>` | Prefix for generated heatmap filenames. Defaults to `sim2sim`. |
+
+The L0_V2 sim2sim controller is torque based. The policy output is converted to target joint positions, a PD controller computes actuator torques, and those torques are written to MuJoCo `<motor>` actuators. The default script keeps constant per-joint torque clipping enabled. Target-rate limiting is enabled by default to limit how fast the commanded target joint positions can move; pass `--no-target-rate-limit` to remove that target command limiter. This does not remove torque limits.
+
+Recommended recovery-state inspection command for a bundled motion-policy ONNX:
+
+```bash
+cd unitree_rl_mjlab
+
+RUN_DIR="logs/rsl_rl/l0_v2_tracking/<run_name>"
+
+python scripts/sim2sim_l0_v2.py \
+  --run-dir "$RUN_DIR" \
+  --duration-s=10 \
+  --init-mode=recovery_state \
+  --viewer \
+  --show-ghost
+```
+
+To compare behavior without target-rate limiting and save torque-vs-speed heatmaps:
+
+```bash
+python scripts/sim2sim_l0_v2.py \
+  --run-dir "$RUN_DIR" \
+  --duration-s=10 \
+  --init-mode=recovery_state \
+  --viewer \
+  --show-ghost \
+  --no-target-rate-limit \
+  --plot-heatmap \
+  --heatmap-output-dir=figures/sim2sim_heatmaps/no_target_rate_limit \
+  --heatmap-prefix=no_target_rate_limit
+```
+
+Heatmaps are generated after the sim2sim loop exits. If `--viewer` is enabled, close the viewer or wait until `--duration-s` completes, then the PNG files are written.
 
 <table>
 <tr>

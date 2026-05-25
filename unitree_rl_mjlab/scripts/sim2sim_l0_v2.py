@@ -93,6 +93,11 @@ class PolicyBundle:
     action_scale: np.ndarray
     layout: ObsLayout
 
+@dataclass
+class HeatmapLogs:
+    torques: np.ndarray
+    velocities: np.ndarray
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def _resolve(path: Path) -> Path:
@@ -183,6 +188,49 @@ def _rate_limit_target_position(
 ) -> np.ndarray:
     max_delta = velocity_limits * dt
     return previous + np.clip(desired - previous, -max_delta, max_delta)
+
+def _select_target_position(
+    desired: np.ndarray,
+    previous: np.ndarray,
+    velocity_limits: np.ndarray,
+    dt: float,
+    *,
+    target_rate_limit: bool,
+) -> np.ndarray:
+    if not target_rate_limit:
+        return desired.copy()
+    return _rate_limit_target_position(desired, previous, velocity_limits, dt)
+
+def _create_heatmap_logs(enabled: bool, max_steps: int) -> HeatmapLogs | None:
+    if not enabled:
+        return None
+    return HeatmapLogs(
+        torques=np.zeros((max_steps, NUM_ACTIONS), dtype=np.float64),
+        velocities=np.zeros((max_steps, NUM_ACTIONS), dtype=np.float64),
+    )
+
+def _write_heatmap_sample(logs: HeatmapLogs | None, step: int,
+                          torques: np.ndarray, velocities: np.ndarray) -> None:
+    if logs is None:
+        return
+    logs.torques[step] = torques
+    logs.velocities[step] = velocities
+
+def _plot_heatmap_logs(logs: HeatmapLogs | None, steps: int,
+                       output_dir: Path, prefix: str) -> None:
+    if logs is None or steps <= 0:
+        return
+    from plot_sim2sim_heatmap import plot_joint_heatmaps
+
+    print("\nGenerating heatmaps...")
+    plot_joint_heatmaps(
+        logs.torques[:steps],
+        logs.velocities[:steps],
+        JOINT_NAMES_MJ,
+        _resolve(output_dir),
+        prefix,
+    )
+    print(f"\nHeatmaps saved to {_resolve(output_dir)}")
 
 def _sensor(model, data, name: str) -> np.ndarray:
     sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
@@ -326,6 +374,8 @@ def run(args):
 
     max_steps = int(args.duration_s / CONTROL_DT) if args.duration_s else args.max_steps
     max_steps = max(1, max_steps)
+    heatmap_logs = _create_heatmap_logs(args.plot_heatmap, max_steps)
+    heatmap_steps = 0
 
     out = _resolve(args.out_root)
     rname = pol_path.parent.name
@@ -370,6 +420,8 @@ def run(args):
                 tau = _pd(tgt, d.qpos[7:], kp, np.zeros(NUM_ACTIONS), d.qvel[6:], kd)
                 d.ctrl[:] = np.clip(tau, -tl, tl)
                 mujoco.mj_step(mj, d)
+            _write_heatmap_sample(heatmap_logs, t, d.ctrl, d.qvel[6:])
+            heatmap_steps = t + 1
 
             ref = b.session.run(
                 ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
@@ -403,7 +455,13 @@ def run(args):
             })[0].reshape(-1).astype(np.float32)
             desired_tgt = _isaac_to_mj(act * b.action_scale + b.default_pos,
                                        b.joint_names, JOINT_NAMES_MJ)
-            tgt = _rate_limit_target_position(desired_tgt, tgt, vl, CONTROL_DT)
+            tgt = _select_target_position(
+                desired_tgt,
+                tgt,
+                vl,
+                CONTROL_DT,
+                target_rate_limit=args.target_rate_limit,
+            )
 
             # Update ghost to reference pose
             if ghost_data is not None:
@@ -455,6 +513,12 @@ def run(args):
 
     if args.record:
         print(f"Video saved: {vpath}")
+    _plot_heatmap_logs(
+        heatmap_logs,
+        heatmap_steps,
+        args.heatmap_output_dir,
+        args.heatmap_prefix,
+    )
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
@@ -481,6 +545,16 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--recovery-state-id", type=int)
     p.add_argument("--show-ghost", action="store_true",
                    help="Overlay translucent reference-motion ghost")
+    p.add_argument("--no-target-rate-limit", dest="target_rate_limit",
+                   action="store_false",
+                   help="Use policy target joint positions directly without motor speed target-rate limiting")
+    p.set_defaults(target_rate_limit=True)
+    p.add_argument("--plot-heatmap", action="store_true",
+                   help="Save torque-vs-speed heatmaps after the sim2sim run")
+    p.add_argument("--heatmap-output-dir", type=Path,
+                   default=Path("figures/sim2sim_heatmaps"))
+    p.add_argument("--heatmap-prefix", type=str, default="sim2sim",
+                   help="Prefix for generated heatmap filenames")
     p.add_argument("--noise-pos", type=float, default=0.05)
     p.add_argument("--noise", type=float, default=0.1)
     return p
