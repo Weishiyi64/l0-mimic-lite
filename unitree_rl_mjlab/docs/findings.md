@@ -38,3 +38,18 @@
 - A May 18 run showed recovery-biased sampling (`tracking_standing_weight=(0.1, 0.9)`, initial `(0.4, 0.6)`), which can amplify tracking forgetting once rate limits make tracking harder.
 - The first fix should keep existing task ids stable, add a new sequential Stage-II task for experiments, and add an explicit motion feasibility check before launching long training.
 - The default L0_V2 dance motion is mostly motor-speed feasible, but has short spikes: max reference target-rate ratio is `2.482823` on `right_hip_roll_joint`; overall at/over-limit samples are `0.072446%`. This argues for smoothing or a velocity-limit curriculum rather than assuming every frame is feasible at 1x limits from the start.
+
+## 2026-05-25 Explicit TN Motor Config Planning
+
+- The current L0_V2 robot asset uses `BuiltinPositionActuatorCfg`, which creates MuJoCo builtin position actuators rather than an explicit Python-side motor torque path.
+- `mjlab` provides `IdealPdActuatorCfg`, which creates MuJoCo `<motor>` actuators and computes PD torque explicitly in Python before clipping.
+- `mjlab` also provides `DcMotorActuatorCfg`, but its built-in torque-speed model is a simple linear DC motor curve. It cannot exactly encode the provided multi-point TN tables, especially the EC2806 table with multiple decreasing torque points.
+- The user clarified that the desired TN curve behavior belongs in the motor/actuator configuration path, not in an added reward penalty.
+- The direct design direction is an L0_V2-specific explicit TN actuator that reuses the `IdealPdActuator` motor route and replaces only torque clipping with per-joint piecewise-linear interpolation from the provided TN tables.
+- The user confirmed the implementation should preserve the exact multi-point TN tables rather than approximate them with `mjlab.DcMotorActuatorCfg`.
+- The user chose symmetric TN torque limiting: compute available torque from `TN(abs(joint_vel))` and clip both positive and negative requested torque to that same magnitude, without a separate braking-side curve.
+- The user chose branch-level direct replacement: on `tn-explicit-motor-config`, existing L0_V2 task ids should use explicit TN motor actuators by default rather than adding separate `*-TN` task ids.
+- The user chose to remove the training action target velocity hard constraint when explicit TN motor actuators are active, so feasibility is governed by the motor torque envelope rather than target-rate clipping.
+- The user chose to keep actual joint overspeed rewards but remove target-rate and target-jerk overspeed rewards. Kept overspeed rewards should use TN table `max_speed` values rather than the recovery finetune velocity-limit table.
+- The final explicit TN motor implementation uses symmetric torque clipping from `TN(abs(joint_vel))` through an L0_V2-specific actuator and leaves actual joint overspeed rewards in place.
+- L0_V2 training configs on `tn-explicit-motor-config` no longer hard-clip action target-rate and no longer add target-rate or target-jerk overspeed rewards.

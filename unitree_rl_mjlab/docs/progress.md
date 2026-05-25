@@ -43,3 +43,16 @@
 - Launched a fresh remote training chain per request: `L0_V2-Stage-I-wo_estimation` for 30k iterations from scratch, then `L0_V2-Stage-II-Sequential-wo_estimation` for 30k iterations resumed from the Stage-I checkpoint.
 - First launch attempt failed with CUDA error 803 because the launch script injected an old NVIDIA `580.126.09` user-space library path while the system driver is `580.159.03`. Removed that override and confirmed PyTorch sees the RTX 4080 without `LD_LIBRARY_PATH`.
 - Active launch: PID `1768079`, log `logs/launch/l0v2_stage1_stage2_seq_20260525_205700.log`, Stage-I run name `stage1_scratch_wo_estimation_30k_2x_limit_20260525_205700`. Early check showed Stage-I at iteration `13/30000` and GPU compute process `1768083`.
+- Created branch `tn-explicit-motor-config` from clean `devel_zsj` after committing and pushing `dd42950`.
+- Read `docs/AGENTS.md` for this branch and kept the planned actuator change direct: no reward-only substitute, no generic motor framework, no broad refactor.
+- Confirmed `mjlab` has explicit `<motor>` actuator support through `IdealPdActuatorCfg` and a simple `DcMotorActuatorCfg`; the built-in DC motor curve is not enough to exactly represent the user-provided multi-point TN tables.
+- Added Phase 11 to `docs/task_plan.md` and recorded explicit TN motor planning findings.
+- Resolved the first grill question: explicit TN motor should use exact multi-point piecewise-linear curves, not the built-in single-line DC motor approximation.
+- Resolved the second grill question: TN torque clipping should be symmetric on torque sign and use `TN(abs(joint_vel))`.
+- Resolved the third grill question: because this work is isolated on `tn-explicit-motor-config`, replace the existing L0_V2 actuator config directly instead of registering additional TN-specific task ids.
+- Resolved the fourth grill question: remove the existing L0_V2 training-stage action target velocity hard constraint on this branch; explicit TN motor torque limits should govern actuator feasibility.
+- Resolved the fifth grill question: keep actual joint overspeed rewards using TN max-speed limits, but remove action target-rate and target-jerk overspeed rewards from L0_V2 configs on this branch.
+- Wrote implementation plan `docs/superpowers/plans/2026-05-25-explicit-tn-motor.md` with TDD tasks for the L0_V2 explicit TN actuator, config changes, tests, and verification.
+- Task 1 red check: `test_l0_v2_tn_actuator.py` fails as expected because `tn_actuator` and L0_V2 TN constants do not exist yet. Normal `git add` refused the new test because `unitree_rl_mjlab/tests` is ignored, so the planned test file needs `git add -f`.
+- Implemented explicit L0_V2 TN motor actuators, removed L0_V2 action target-rate hard constraints on this branch, kept actual joint overspeed rewards with TN max-speed limits, and removed target-rate/target-jerk overspeed rewards.
+- Verification: targeted L0_V2 TN/config/distillation tests passed 17 tests; unittest discovery passed 34 tests; compileall passed.

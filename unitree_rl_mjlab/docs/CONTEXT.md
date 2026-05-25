@@ -23,3 +23,13 @@
 **Sim2sim check** — A MuJoCo-side policy playback or evaluation script used to verify exported policies and motion/reference handling outside the training environment.
 
 **Motion asset** — A local `.npz`, `.pth`, video, image, or CSV file used as a reference motion, initial state set, or diagnostic artifact.
+
+**Explicit TN motor** — An L0_V2 actuator model where Python-side PD control outputs torque through a MuJoCo `<motor>` actuator and clips available torque by the motor's torque-speed curve. It is distinct from reward penalties that merely discourage overspeed after the actuator has already produced torque.
+
+**TN table** — A per-motor torque-speed envelope represented as ordered speed and torque samples, interpreted with exact piecewise-linear interpolation over absolute joint speed. It defines available motor torque, not action target speed, and should not be approximated by a single-line DC motor model when the table has multiple segments.
+
+**Symmetric TN torque limit** — The L0_V2 explicit TN motor interpretation where the same available torque from `TN(abs(joint_velocity))` clips positive and negative actuator torque. It does not treat motoring and braking directions differently.
+
+**TN-governed target motion** — A branch-specific L0_V2 training interpretation where position targets are not hard-clipped by action target-rate limits; the explicit TN motor torque envelope is the primary actuator feasibility constraint.
+
+**Actual motor overspeed reward** — A soft L0_V2 reward that looks at measured joint velocity and actuator work relative to motor speed limits. In the explicit TN motor branch, it remains useful as a real joint-speed diagnostic and should use TN table `max_speed` values.
