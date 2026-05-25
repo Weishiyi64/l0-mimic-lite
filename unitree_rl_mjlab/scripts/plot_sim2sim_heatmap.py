@@ -156,6 +156,15 @@ def _rate_limit_target_position(desired, previous, velocity_limits, dt):
     max_delta = velocity_limits * dt
     return previous + np.clip(desired - previous, -max_delta, max_delta)
 
+def _apply_joint_velocity_hard_limit(qvel, velocity_limits):
+    joint_vel = qvel[6:]
+    if joint_vel.shape != velocity_limits.shape:
+        raise ValueError(
+            f"joint velocity shape {joint_vel.shape} does not match "
+            f"limit shape {velocity_limits.shape}"
+        )
+    np.clip(joint_vel, -velocity_limits, velocity_limits, out=joint_vel)
+
 def _sensor(model, data, name: str) -> np.ndarray:
     sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
     s = int(model.sensor_adr[sid])
@@ -326,6 +335,9 @@ def run_sim2sim_with_logging(args):
             tau = _pd(tgt, d.qpos[7:], kp, np.zeros(NUM_ACTIONS), d.qvel[6:], kd)
             d.ctrl[:] = np.clip(tau, -tl, tl)
             mujoco.mj_step(mj, d)
+            if args.hard_joint_velocity_limit:
+                _apply_joint_velocity_hard_limit(d.qvel, vl)
+                mujoco.mj_forward(mj, d)
 
         # Log torque and velocity
         log_torques[t] = d.ctrl.copy()
@@ -502,6 +514,8 @@ def main():
     parser.add_argument("--duration-s", type=float)
     parser.add_argument("--start-step", type=int, default=0)
     parser.add_argument("--seed", type=int, default=41)
+    parser.add_argument("--hard-joint-velocity-limit", action="store_true",
+                        help="Clamp MuJoCo actual joint velocities to per-joint motor velocity limits after every simulation step")
     parser.add_argument("--init-mode", choices=("motion_start", "recovery_state"),
                        default="recovery_state")
     parser.add_argument("--recovery-init-file", type=Path, default=DEFAULT_RECOVERY_FILE)

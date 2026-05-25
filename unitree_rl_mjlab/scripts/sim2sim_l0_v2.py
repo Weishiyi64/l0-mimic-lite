@@ -201,6 +201,18 @@ def _select_target_position(
         return desired.copy()
     return _rate_limit_target_position(desired, previous, velocity_limits, dt)
 
+def _apply_joint_velocity_hard_limit(
+    qvel: np.ndarray,
+    velocity_limits: np.ndarray,
+) -> None:
+    joint_vel = qvel[6:]
+    if joint_vel.shape != velocity_limits.shape:
+        raise ValueError(
+            f"joint velocity shape {joint_vel.shape} does not match "
+            f"limit shape {velocity_limits.shape}"
+        )
+    np.clip(joint_vel, -velocity_limits, velocity_limits, out=joint_vel)
+
 def _create_heatmap_logs(enabled: bool, max_steps: int) -> HeatmapLogs | None:
     if not enabled:
         return None
@@ -420,6 +432,9 @@ def run(args):
                 tau = _pd(tgt, d.qpos[7:], kp, np.zeros(NUM_ACTIONS), d.qvel[6:], kd)
                 d.ctrl[:] = np.clip(tau, -tl, tl)
                 mujoco.mj_step(mj, d)
+                if args.hard_joint_velocity_limit:
+                    _apply_joint_velocity_hard_limit(d.qvel, vl)
+                    mujoco.mj_forward(mj, d)
             _write_heatmap_sample(heatmap_logs, t, d.ctrl, d.qvel[6:])
             heatmap_steps = t + 1
 
@@ -549,6 +564,8 @@ def _parser() -> argparse.ArgumentParser:
                    action="store_false",
                    help="Use policy target joint positions directly without motor speed target-rate limiting")
     p.set_defaults(target_rate_limit=True)
+    p.add_argument("--hard-joint-velocity-limit", action="store_true",
+                   help="Clamp MuJoCo actual joint velocities to per-joint motor velocity limits after every simulation step")
     p.add_argument("--plot-heatmap", action="store_true",
                    help="Save torque-vs-speed heatmaps after the sim2sim run")
     p.add_argument("--heatmap-output-dir", type=Path,

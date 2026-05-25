@@ -27,3 +27,19 @@
 - Ran `python -m unittest discover -s tests -p 'test_*.py'`; 27 unittest tests passed. Pytest-style function tests still require `pytest`, which is not installed in the active environment.
 - Ran `python -m compileall -q src tests scripts`; compilation completed with exit code 0.
 - Rechecked `python -m pytest --collect-only -q`; it still cannot run because the active Python environment does not have `pytest` installed.
+
+## 2026-05-25
+
+- Read `docs/AGENTS.md` and kept the implementation direction small and direct: no new framework, no broad refactor.
+- Diagnosed the L0_V2 rate-limited tracking regression as a combination of motor-speed target limiting, recovery-biased sampling, and absence of training-side recovery-to-tracking handoff.
+- Started Phase 9 to add a motion feasibility audit script, training-side sequential handoff support, and a new conservative Stage-II sequential task while preserving existing task ids.
+- Added `scripts/check_l0_v2_motion_feasibility.py`, `MotionStandingCommand` sequential handoff support, and new task ids `L0_V2-Stage-II-Sequential` / `L0_V2-Stage-II-Sequential-wo_estimation`.
+- Added `tests/test_l0_v2_sequential_handoff.py` covering the handoff counter, new task config facts, and motion feasibility summaries. Verified the test failed before implementation and passed after implementation.
+- Ran the feasibility audit on `src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz`; output was written under ignored `logs/l0_v2_motion_feasibility/`.
+- Verification: `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest tests/test_l0_v2_sequential_handoff.py` passed 3 tests; related config/action tests passed 11 tests; unittest discovery passed 30 tests; compileall passed.
+- Verification gap: `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m pytest -q tests` cannot run because `pytest` is not installed.
+- Synced the sequential handoff code, tests, docs, feasibility script, and existing warm-start checkpoint to remote host `192.168.1.70` under `/home/luvbot/jackzhang/beyondmimc_get_up`.
+- Verified the new sequential handoff unittest on the remote conda environment: `/home/luvbot/miniconda3/envs/unitree_rl_mjlab/bin/python -m unittest tests/test_l0_v2_sequential_handoff.py` passed 3 tests.
+- Launched a fresh remote training chain per request: `L0_V2-Stage-I-wo_estimation` for 30k iterations from scratch, then `L0_V2-Stage-II-Sequential-wo_estimation` for 30k iterations resumed from the Stage-I checkpoint.
+- First launch attempt failed with CUDA error 803 because the launch script injected an old NVIDIA `580.126.09` user-space library path while the system driver is `580.159.03`. Removed that override and confirmed PyTorch sees the RTX 4080 without `LD_LIBRARY_PATH`.
+- Active launch: PID `1768079`, log `logs/launch/l0v2_stage1_stage2_seq_20260525_205700.log`, Stage-I run name `stage1_scratch_wo_estimation_30k_2x_limit_20260525_205700`. Early check showed Stage-I at iteration `13/30000` and GPU compute process `1768083`.

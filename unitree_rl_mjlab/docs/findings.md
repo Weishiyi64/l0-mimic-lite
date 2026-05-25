@@ -28,3 +28,13 @@
 - The project should favor direct, simple interfaces and concrete data flow.
 - New abstractions must prove they reduce total complexity.
 - Avoid speculative layers, Base* classes, manager/factory/coordinator naming, silent fallback, implicit synchronization, and adapter wrappers added only to avoid changing old code.
+
+## 2026-05-25 L0_V2 Rate-Limited Tracking Diagnosis
+
+- The problematic exported ONNX uses a 114d actor observation layout: `command,motion_anchor_ori_b,base_ang_vel,joint_pos,joint_vel,actions`; it lacks `motion_anchor_pos_b` and `base_lin_vel`, which weakens closed-loop tracking correction.
+- Existing training-side `MotionStandingCommand` samples each environment as tracking or recovery at reset and does not switch a successful recovery environment back to tracking during the episode.
+- Sequential recovery-to-tracking handoff exists only in `scripts/eval_l0_v2_policy.py`, where the eval script mutates `command.is_standing_task[handoff_mask] = False`; this is not currently trained.
+- Earlier no-speed-limit policies could track well because large joint target jumps were allowed. Adding `RateLimitedJointPositionAction` makes the same reference harder or impossible to follow if the motion exceeds motor-speed limits.
+- A May 18 run showed recovery-biased sampling (`tracking_standing_weight=(0.1, 0.9)`, initial `(0.4, 0.6)`), which can amplify tracking forgetting once rate limits make tracking harder.
+- The first fix should keep existing task ids stable, add a new sequential Stage-II task for experiments, and add an explicit motion feasibility check before launching long training.
+- The default L0_V2 dance motion is mostly motor-speed feasible, but has short spikes: max reference target-rate ratio is `2.482823` on `right_hip_roll_joint`; overall at/over-limit samples are `0.072446%`. This argues for smoothing or a velocity-limit curriculum rather than assuming every frame is feasible at 1x limits from the start.

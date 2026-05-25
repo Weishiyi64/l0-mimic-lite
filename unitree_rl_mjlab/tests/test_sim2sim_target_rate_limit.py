@@ -32,6 +32,17 @@ def test_target_rate_limit_can_be_disabled_from_cli() -> None:
     assert unlimited_args.target_rate_limit is False
 
 
+def test_actual_joint_velocity_hard_limit_is_opt_in_from_cli() -> None:
+    module = _load_module()
+    parser = module._parser()
+
+    default_args = parser.parse_args([])
+    hard_limited_args = parser.parse_args(["--hard-joint-velocity-limit"])
+
+    assert default_args.hard_joint_velocity_limit is False
+    assert hard_limited_args.hard_joint_velocity_limit is True
+
+
 def test_disabled_target_rate_limit_uses_policy_target_directly() -> None:
     module = _load_module()
     desired = np.array([10.0, -10.0], dtype=np.float64)
@@ -55,3 +66,14 @@ def test_disabled_target_rate_limit_uses_policy_target_directly() -> None:
 
     np.testing.assert_allclose(limited, [0.02, -0.02])
     np.testing.assert_allclose(unlimited, desired)
+
+
+def test_actual_joint_velocity_hard_limit_clamps_only_actuated_joints() -> None:
+    module = _load_module()
+    qvel = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 10.0, -10.0, 0.5])
+    velocity_limits = np.array([3.0, 4.0, 1.0])
+
+    module._apply_joint_velocity_hard_limit(qvel, velocity_limits)
+
+    np.testing.assert_allclose(qvel[:6], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    np.testing.assert_allclose(qvel[6:], [3.0, -4.0, 0.5])

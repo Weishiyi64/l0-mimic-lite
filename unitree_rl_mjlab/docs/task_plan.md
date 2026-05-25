@@ -27,6 +27,9 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | 5. Grill one decision | complete | Ask the next highest-leverage question and update docs when a term or decision resolves. |
 | 6. Consolidate root unittest files | complete | Move root-level tests into `tests/` without changing production behavior. |
 | 7. Make task registration explicit | complete | Replace repeated registry calls with compact task tables while preserving task ids and configs. |
+| 8. Diagnose rate-limited L0_V2 tracking loss | complete | Identify why stg1/stg2 recovery survives while tracking degrades under motor-speed constraints. |
+| 9. Add training guardrails for rate-limited tracking | complete | Add motion feasibility audit, training-side recovery-to-tracking handoff, and a conservative Stage-II sequential task. |
+| 10. Run fresh L0_V2 Stage-I then Stage-II sequential training | in_progress | Train `L0_V2-Stage-I-wo_estimation` for 30k iterations from scratch, then resume `L0_V2-Stage-II-Sequential-wo_estimation` for 30k iterations from the Stage-I checkpoint. |
 
 ## Decisions
 
@@ -36,6 +39,8 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 - Root generated artifacts should be ignored before any source refactor so the first repository view is stable.
 - Top-level `models/` and `motion/` need an explicit durability decision before changing ignore or storage policy.
 - Durable assets required for tests/examples/reproducible workflows should live in explicit checked-in asset locations such as `src/assets/...` or `examples/...`; generated training/eval outputs should live in ignored output directories.
+- Rate-limited L0_V2 training should expose feasibility and handoff explicitly rather than hiding them behind a broader training framework.
+- The first implementation cut should add a new Stage-II sequential task instead of changing existing task ids, preserving prior experiments and making A/B runs direct.
 
 ## Errors Encountered
 
@@ -44,3 +49,6 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | `using-superpowers` path under `.codex/skills` did not exist | Read skill file from wrong skill root | Re-read from `/home/shibo/.codex/superpowers/skills/using-superpowers/SKILL.md`. |
 | `python -m pytest --collect-only -q` failed because `pytest` is missing | Tried lightweight test discovery | Recorded as verification gap; no source code was changed. |
 | `git status` shows deletions under `../docs` and `../retarget` | Checked worktree after test move | Treated as unrelated external changes outside this subproject; not reverted. |
+| `python -m unittest tests/test_l0_v2_sequential_handoff.py` failed because `python` is not in PATH | Tried active shell default Python | Used `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python`. |
+| `python -m pytest -q tests` failed because `pytest` is missing in the conda env | Tried to run pytest-style function tests | Recorded as a verification gap; unittest and compile checks passed. |
+| Remote launch failed with CUDA error 803 | Prepended `/home/luvbot/.cache/nvidia-580.126.09/...` to `LD_LIBRARY_PATH` | Removed the stale user-space NVIDIA library path; remote system driver is `580.159.03` and PyTorch CUDA works without the override. |
