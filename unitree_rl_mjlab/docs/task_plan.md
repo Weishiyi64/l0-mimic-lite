@@ -31,6 +31,7 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | 9. Add training guardrails for rate-limited tracking | complete | Add motion feasibility audit, training-side recovery-to-tracking handoff, and a conservative Stage-II sequential task. |
 | 10. Run fresh L0_V2 Stage-I then Stage-II sequential training | in_progress | Train `L0_V2-Stage-I-wo_estimation` for 30k iterations from scratch, then resume `L0_V2-Stage-II-Sequential-wo_estimation` for 30k iterations from the Stage-I checkpoint. |
 | 11. Implement explicit TN motor actuator config | complete | Replaced the L0_V2 implicit/builtin position actuator route with explicit motor torque computation configured from the provided per-motor TN curves on this branch. |
+| 12. Stabilize TN motor policy targets | complete | Kept explicit TN motor torque limits and no hard target-rate clipping, but added soft target-rate and target-jerk penalties plus stronger action-rate smoothing after final Stage-I eval showed coarse tracking and post-getup foot jitter. |
 
 ## Decisions
 
@@ -45,7 +46,8 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 - Explicit TN motor work should model actuator torque limits inside the motor/actuator path, not as a reward-only penalty.
 - On branch `tn-explicit-motor-config`, the branch is the experiment boundary; existing L0_V2 task ids can be changed directly to use explicit TN motor actuators.
 - On branch `tn-explicit-motor-config`, remove L0_V2 training-stage action target velocity hard constraints so target motion is governed by explicit TN motor torque limits rather than target-rate clipping.
-- On branch `tn-explicit-motor-config`, keep actual joint overspeed rewards using TN table `max_speed`, but remove target-rate and target-jerk overspeed rewards.
+- On branch `tn-explicit-motor-config`, keep actual joint overspeed rewards using TN table `max_speed`.
+- Initial explicit TN motor training removed target-rate and target-jerk rewards to avoid reward-only substitutes for actuator physics. After evaluating `model_22000.pt` and `model_29999.pt`, the observed failure mode was policy target jitter under the physical TN actuator, so Stage-I/II/III now add soft target-rate and target-jerk penalties without restoring hard action velocity limits.
 
 ## Errors Encountered
 

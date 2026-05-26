@@ -53,3 +53,10 @@
 - The user chose to keep actual joint overspeed rewards but remove target-rate and target-jerk overspeed rewards. Kept overspeed rewards should use TN table `max_speed` values rather than the recovery finetune velocity-limit table.
 - The final explicit TN motor implementation uses symmetric torque clipping from `TN(abs(joint_vel))` through an L0_V2-specific actuator and leaves actual joint overspeed rewards in place.
 - L0_V2 training configs on `tn-explicit-motor-config` no longer hard-clip action target-rate and no longer add target-rate or target-jerk overspeed rewards.
+
+## 2026-05-26 TN Motor Smooth-Action Follow-Up
+
+- Final Stage-I TN checkpoint `model_29999.pt` still reached 100% recovery standing success, but tracking stayed coarse: pure tracking body position error mean `0.115422`, joint position error mean `3.546108`, and sequential handoff remained 100% with mean handoff time `0.719844s`.
+- The eval summaries showed torque limiting itself was not being violated (`torque_over_limit_pct=0.0`), while target-rate over-limit stayed high around `8%` across recovery/tracking/sequential. This points to policy command jitter rather than a missing TN torque clamp.
+- The corrective config direction is to keep explicit TN torque-speed clipping and keep hard action target-rate limits disabled, but add soft target-rate and top-k target-jerk penalties so the policy learns smoother motor-feasible targets instead of relying on ideal actuator authority.
+- L0_V2 Stage-I/II/III configs on `tn-explicit-motor-config` now include `soft_target_rate_overspeed`, top-k `soft_target_jerk_overspeed`, and stronger `action_rate_l2` (`-0.12`, recovery scale `1.0`). This supersedes the earlier "remove all target-rate/target-jerk rewards" finding for continued training after `model_29999.pt`.

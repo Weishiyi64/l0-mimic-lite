@@ -844,3 +844,17 @@ git commit -m "docs: plan explicit L0_V2 TN motor config"
 **Placeholder scan:** No task uses placeholder language. Every task lists exact files, commands, and concrete code snippets.
 
 **Type consistency:** `TnMotorTable`, `L0V2TnMotorActuatorCfg`, `interpolate_tn_torque`, and `clip_effort_by_tn_table` are introduced before tests/config references depend on them.
+
+---
+
+## Post-Plan Update: Smooth TN Policy Targets
+
+The original plan intentionally removed target-rate and target-jerk overspeed rewards so the first TN experiment would be governed by explicit actuator torque-speed clipping rather than reward-only substitutes for motor physics. That implementation was completed and used for the first Stage-I run.
+
+After evaluating `model_22000.pt` and final `model_29999.pt`, the observed problem was different: recovery and sequential handoff succeeded, torque limits were respected, but tracking stayed coarse and target-rate over-limit remained high. The follow-up change therefore keeps the original actuator decision intact, keeps hard action target-rate clipping disabled, and adds soft policy-target smoothing rewards:
+
+- `soft_target_rate_overspeed`
+- `soft_target_jerk_overspeed` with `aggregation="topk_mean"` and `top_k=3`
+- stronger `action_rate_l2` (`weight=-0.12`, `recovery_scale=1.0`)
+
+This supersedes the plan's final statement that target-rate and target-jerk overspeed rewards should remain absent for all subsequent TN training. They are now present as soft smoothness penalties, not as hard action limits.
