@@ -120,6 +120,10 @@ STAGE_III_FINETUNE_CORE_SPIKE_CURRICULUM_START_STEP_NAME = (
 STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME = (
   "_stage_iii_finetune_global_spike_curriculum_start_step"
 )
+L0_V2_SMOOTH_ACTION_RATE_WEIGHT = -1.2e-1
+L0_V2_SOFT_TARGET_RATE_WEIGHT = -5.0e-2
+L0_V2_SOFT_TARGET_JERK_WEIGHT = -8.0e-2
+L0_V2_SOFT_TARGET_EXCESS_CAP = 4.0
 STAGE_I_ACTION_VELOCITY_LIMIT: dict[str, float] = {
   joint_pattern: limit * 2.0
   for joint_pattern, limit in L0_V2_ACTION_VELOCITY_LIMIT.items()
@@ -264,6 +268,51 @@ def _add_soft_motor_speed_penalty(cfg: ManagerBasedRlEnvCfg) -> None:
       "end_scale": 1.0,
       "success_threshold": 0.8,
       "ema_alpha": 0.02,
+    },
+  )
+
+
+def _add_smooth_target_penalties(cfg: ManagerBasedRlEnvCfg) -> None:
+  """Keep TN motor training physical without hard clipping action targets."""
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+
+  if "action_rate_l2" in cfg.rewards:
+    action_rate = cfg.rewards["action_rate_l2"]
+    action_rate.weight = L0_V2_SMOOTH_ACTION_RATE_WEIGHT
+    action_rate.params["recovery_scale"] = 1.0
+
+  common_params = {
+    "action_name": "joint_pos",
+    "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+    "joint_names": (".*",),
+    "command_name": "motion",
+    "body_names": motion_cmd.upper_body_height_body_names,
+    "excess_cap": L0_V2_SOFT_TARGET_EXCESS_CAP,
+    "start_scale": 0.25,
+    "end_scale": 1.0,
+    "success_threshold": 0.8,
+    "ema_alpha": 0.01,
+    "warmup_steps": 0,
+  }
+  cfg.rewards["soft_target_rate_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_rate_overspeed,
+    weight=L0_V2_SOFT_TARGET_RATE_WEIGHT,
+    params={
+      **common_params,
+      "velocity_margin": 1.0,
+      "log_prefix": "soft_target_rate_overspeed",
+    },
+  )
+  cfg.rewards["soft_target_jerk_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_jerk_overspeed,
+    weight=L0_V2_SOFT_TARGET_JERK_WEIGHT,
+    params={
+      **common_params,
+      "jerk_margin": 1.0,
+      "aggregation": "topk_mean",
+      "top_k": 3,
+      "log_prefix": "soft_target_jerk_overspeed",
     },
   )
 
@@ -685,6 +734,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_I(
       cfg,
       velocity_limit=STAGE_I_ACTION_VELOCITY_LIMIT,
     )
+  _add_smooth_target_penalties(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)
@@ -707,6 +757,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II(
   _set_training_stage_velocity_hard_constraint(cfg)
   _add_simple_getup_support_rewards(cfg)
   _add_soft_motor_speed_penalty(cfg)
+  _add_smooth_target_penalties(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)
@@ -764,6 +815,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   _add_stage_iii_finetune_core_spike_rewards(cfg)
   _add_stage_iii_finetune_global_spike_rewards(cfg)
   _add_stage_iii_finetune_velocity_polish_rewards(cfg)
+  _add_smooth_target_penalties(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)

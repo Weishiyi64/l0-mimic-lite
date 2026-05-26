@@ -136,6 +136,19 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     self.assertEqual(reward.params["end_scale"], 1.0)
     self.assertEqual(reward.params["success_threshold"], 0.8)
 
+    target_rate = cfg.rewards["soft_target_rate_overspeed"]
+    self.assertIs(target_rate.func, mdp.penalty_action_target_rate_overspeed)
+    self.assertEqual(target_rate.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
+    self.assertEqual(target_rate.params["velocity_margin"], 1.0)
+    self.assertEqual(target_rate.params["excess_cap"], 4.0)
+
+    target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
+    self.assertIs(target_jerk.func, mdp.penalty_action_target_jerk_overspeed)
+    self.assertEqual(target_jerk.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
+    self.assertEqual(target_jerk.params["jerk_margin"], 1.0)
+    self.assertEqual(target_jerk.params["aggregation"], "topk_mean")
+    self.assertEqual(target_jerk.params["top_k"], 3)
+
     motion_cmd = cfg.commands["motion"]
     self.assertEqual(
       motion_cmd.upper_body_height_body_names,
@@ -226,13 +239,17 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     self.assertLess(shoulder_motor.weight, 0.0)
     self.assertGreater(shoulder_motor.weight, leg_motor.weight)
 
-    for reward_name in (
-      "soft_target_rate_overspeed",
-      "soft_leg_target_rate_overspeed",
-      "soft_shoulder_target_rate_overspeed",
-      "soft_critical_target_rate_overspeed",
-    ):
-      self.assertNotIn(reward_name, cfg.rewards)
+    target_rate = cfg.rewards["soft_target_rate_overspeed"]
+    self.assertIs(target_rate.func, mdp.penalty_action_target_rate_overspeed)
+    self.assertEqual(target_rate.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
+    self.assertEqual(target_rate.params["velocity_margin"], 1.0)
+    self.assertLess(target_rate.weight, 0.0)
+
+    target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
+    self.assertIs(target_jerk.func, mdp.penalty_action_target_jerk_overspeed)
+    self.assertEqual(target_jerk.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
+    self.assertEqual(target_jerk.params["jerk_margin"], 1.0)
+    self.assertLess(target_jerk.weight, target_rate.weight)
 
     self.assertIn("reward_recovery_standing_success", cfg.rewards)
     self.assertIn("reward_recovery_upper_body_height_progress", cfg.rewards)
@@ -348,8 +365,20 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     self.assertEqual(termination.bad_tracking_time_threshold_s, 4.0)
 
     action_rate = cfg.rewards["action_rate_l2"]
-    self.assertAlmostEqual(action_rate.weight, -8.0e-2)
-    self.assertAlmostEqual(action_rate.params["recovery_scale"], 0.75)
+    self.assertAlmostEqual(action_rate.weight, -1.2e-1)
+    self.assertAlmostEqual(action_rate.params["recovery_scale"], 1.0)
+
+    target_rate = cfg.rewards["soft_target_rate_overspeed"]
+    self.assertAlmostEqual(target_rate.weight, -5.0e-2)
+    self.assertEqual(target_rate.params["velocity_margin"], 1.0)
+    self.assertEqual(target_rate.params["excess_cap"], 4.0)
+
+    target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
+    self.assertAlmostEqual(target_jerk.weight, -8.0e-2)
+    self.assertEqual(target_jerk.params["jerk_margin"], 1.0)
+    self.assertEqual(target_jerk.params["excess_cap"], 4.0)
+    self.assertEqual(target_jerk.params["aggregation"], "topk_mean")
+    self.assertEqual(target_jerk.params["top_k"], 3)
 
     power = cfg.rewards["electrical_power_cost"]
     self.assertAlmostEqual(power.weight, -4.0)
