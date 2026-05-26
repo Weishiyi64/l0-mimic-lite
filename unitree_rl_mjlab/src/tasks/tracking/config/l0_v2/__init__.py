@@ -54,6 +54,40 @@ for task_id, env_cfg, play_env_cfg, runner_cls in (
     MotionTrackingOnPolicyRunner,
   ),
   (
+    "L0_V2-Stage-I-NoSpeedLimit",
+    l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(play=True),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
+    "L0_V2-Stage-I-NoSpeedLimit-wo_estimation",
+    l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(
+      has_state_estimation=False,
+    ),
+    l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(
+      has_state_estimation=False,
+      play=True,
+    ),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
+    "L0_V2-Stage-II-NoSpeedLimit",
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(play=True),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
+    "L0_V2-Stage-II-NoSpeedLimit-wo_estimation",
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(
+      has_state_estimation=False,
+    ),
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(
+      has_state_estimation=False,
+      play=True,
+    ),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
     "L0_V2-Stage-III",
     l0_v2_flat_tracking_standing_env_cfg_stage_III(),
     l0_v2_flat_tracking_standing_env_cfg_stage_III(play=True),

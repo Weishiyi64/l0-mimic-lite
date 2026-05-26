@@ -863,6 +863,34 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II(
   return cfg
 
 
+def l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  return l0_v2_flat_tracking_standing_env_cfg_stage_I(
+    has_state_estimation=has_state_estimation,
+    play=play,
+    enable_velocity_hard_constraint=False,
+  )
+
+
+def l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  cfg = l0_v2_flat_tracking_standing_env_cfg_stage_II(
+    has_state_estimation=has_state_estimation,
+    play=play,
+  )
+  action = cfg.actions["joint_pos"]
+  assert isinstance(action, RateLimitedJointPositionActionCfg)
+  action.velocity_limit = None
+  action.velocity_limit_curriculum_start_multiplier = None
+  action.velocity_limit_curriculum_end_multiplier = None
+  cfg.rewards.pop("soft_active_motor_overspeed", None)
+  return cfg
+
+
 def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   has_state_estimation: bool = True,
   play: bool = False,

@@ -173,6 +173,40 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
       motion_cmd.upper_body_height_body_names,
     )
 
+  def test_no_speedlimit_tasks_use_implicit_motor_without_speed_limits(self):
+    import src.tasks  # noqa: F401
+    from mjlab.actuator import BuiltinPositionActuatorCfg
+    from mjlab.tasks.registry import list_tasks, load_env_cfg
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_ARTICULATION
+    from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
+
+    registered_tasks = set(list_tasks())
+    expected_task_ids = (
+      "L0_V2-Stage-I-NoSpeedLimit",
+      "L0_V2-Stage-I-NoSpeedLimit-wo_estimation",
+      "L0_V2-Stage-II-NoSpeedLimit",
+      "L0_V2-Stage-II-NoSpeedLimit-wo_estimation",
+    )
+    for task_id in expected_task_ids:
+      self.assertIn(task_id, registered_tasks)
+      cfg = load_env_cfg(task_id)
+      action = cfg.actions["joint_pos"]
+      self.assertIsInstance(action, RateLimitedJointPositionActionCfg)
+      self.assertIsNone(action.velocity_limit)
+      self.assertIsNone(action.velocity_limit_curriculum_start_multiplier)
+      self.assertIsNone(action.velocity_limit_curriculum_end_multiplier)
+
+    stage_ii = load_env_cfg("L0_V2-Stage-II-NoSpeedLimit-wo_estimation")
+    self.assertNotIn("soft_active_motor_overspeed", stage_ii.rewards)
+    self.assertNotIn("motion_anchor_pos_b", stage_ii.observations["actor"].terms)
+    self.assertNotIn("base_lin_vel", stage_ii.observations["actor"].terms)
+    self.assertTrue(
+      all(
+        isinstance(actuator, BuiltinPositionActuatorCfg)
+        for actuator in L0_V2_ARTICULATION.actuators
+      )
+    )
+
   def test_stage_iii_adds_soft_speed_refinement_without_hard_limits(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import load_env_cfg
