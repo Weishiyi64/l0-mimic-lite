@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import unittest
 
 
@@ -365,7 +366,10 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     self.assertEqual(termination.bad_tracking_time_threshold_s, 4.0)
 
     action_rate = cfg.rewards["action_rate_l2"]
+    from src.tasks.tracking import mdp
+    self.assertIs(action_rate.func, mdp.action_rate_l2_with_recovery_scale)
     self.assertAlmostEqual(action_rate.weight, -1.2e-1)
+    self.assertEqual(action_rate.params["command_name"], "motion")
     self.assertAlmostEqual(action_rate.params["recovery_scale"], 1.0)
 
     target_rate = cfg.rewards["soft_target_rate_overspeed"]
@@ -403,6 +407,31 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     ):
       cfg = load_rl_cfg(task_id)
       self.assertEqual(cfg.logger, "tensorboard")
+
+  def test_l0_v2_stage_reward_params_match_reward_signatures(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+
+    for task_id in (
+      "L0_V2-Stage-I-wo_estimation",
+      "L0_V2-Stage-II-wo_estimation",
+      "L0_V2-Stage-III-wo_estimation",
+    ):
+      cfg = load_env_cfg(task_id)
+      for reward_name, reward in cfg.rewards.items():
+        signature = inspect.signature(reward.func)
+        if any(
+          param.kind is inspect.Parameter.VAR_KEYWORD
+          for param in signature.parameters.values()
+        ):
+          continue
+        unexpected_params = set(reward.params) - set(signature.parameters)
+        self.assertEqual(
+          unexpected_params,
+          set(),
+          f"{task_id}.{reward_name} has params not accepted by "
+          f"{reward.func.__module__}.{reward.func.__name__}",
+        )
 
 
 if __name__ == "__main__":

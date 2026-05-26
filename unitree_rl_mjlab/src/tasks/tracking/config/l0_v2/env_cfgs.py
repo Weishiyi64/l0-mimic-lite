@@ -279,8 +279,9 @@ def _add_smooth_target_penalties(cfg: ManagerBasedRlEnvCfg) -> None:
 
   if "action_rate_l2" in cfg.rewards:
     action_rate = cfg.rewards["action_rate_l2"]
+    action_rate.func = mdp.action_rate_l2_with_recovery_scale
     action_rate.weight = L0_V2_SMOOTH_ACTION_RATE_WEIGHT
-    action_rate.params["recovery_scale"] = 1.0
+    action_rate.params = {"command_name": "motion", "recovery_scale": 1.0}
 
   common_params = {
     "action_name": "joint_pos",
