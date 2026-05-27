@@ -33,7 +33,7 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | 11. Implement explicit TN motor actuator config | complete | Replaced the L0_V2 implicit/builtin position actuator route with explicit motor torque computation configured from the provided per-motor TN curves on this branch. |
 | 12. Stabilize TN motor policy targets | complete | Kept explicit TN motor torque limits and no hard target-rate clipping, but added soft target-rate and target-jerk penalties plus stronger action-rate smoothing after final Stage-I eval showed coarse tracking and post-getup foot jitter. |
 | 13. Fix Stage-II post-getup tracking collapse | in_progress | Diagnose why Stage-II can stand but jumps or loses tracking after handoff, then choose the next training config: plain mixed Stage-II, sequential handoff Stage-II, or a tracking-biased handoff variant. |
-| 14. Train tracking-compatible Stage-II handoff | pending | Resume from `model_59998.pt` or `model_29999.pt` with a Stage-II task that actually trains recovery-to-tracking handoff and enough tracking timesteps, then eval sequential play before any Stage-III continuation. |
+| 14. Train tracking-compatible Stage-II handoff | in_progress | Resume from `model_29999.pt` with a Stage-II task that actually trains recovery-to-tracking handoff and enough tracking timesteps, then eval sequential play before any Stage-III continuation. |
 
 ## Decisions
 
