@@ -72,3 +72,12 @@
 - Monitoring at `32770/59999` after about 1h27m runtime: process `595418` was still running on the RTX 4090 with about `10983 MiB` GPU memory and `75%` utilization. Recent training metrics showed mean reward around `47.86`, mean episode length `388.58`, tracking body position error around `0.0662`, tracking joint position error around `2.0494`, tracking joint velocity error around `15.5564`, soft target-rate overspeed metric around `0.1220`, and soft target-jerk overspeed around `2.9775`. Latest checkpoint observed: `model_32500.pt`.
 - Stage-II resume `tn_smooth_stage2_from_model29999_30k_20260526_152220` completed on `192.168.0.17`; process `595418` exited and the RTX 4090 returned to idle. Final observed checkpoint is `model_59998.pt`. The final log block at `59998/59999` showed mean reward `51.41`, mean episode length `385.01`, tracking body position error `0.0656`, tracking joint position error `2.2044`, tracking joint velocity error `18.0011`, soft target-rate overspeed `0.1714`, soft target-jerk overspeed `3.0177`, and no Traceback/CUDA/NaN guard errors.
 - Played `model_59998.pt` in a 12s sequential recovery-to-tracking rollout on `192.168.0.17` with EGL video recording. Handoff happened at step `25` (about `0.5s`). Pulled the 1280x720, 50fps, 600-frame video to local `logs/remote_artifacts/tn_smooth_stage2_model59998_play_20260527/tn-smooth-stage2-model59998-sequential.mp4`.
+
+## 2026-05-27
+
+- Investigated the user's Stage-II question about recovery/tracking ratio and post-getup tracking collapse.
+- Confirmed the May 14 Stage-II checkpoint saved `tracking_standing_weight=(1.0, 1.0)`, i.e. 50/50 reset sampling with no curriculum.
+- Confirmed current source `L0_V2-Stage-II-wo_estimation` starts Stage II at 50/50 reset sampling and targets 20/80 tracking/recovery after the tracking-error curriculum becomes ready.
+- Confirmed plain Stage II does not hand off a recovery episode to tracking after standing; the separate `L0_V2-Stage-II-Sequential-wo_estimation` task is the config that trains in-episode recovery-to-tracking handoff.
+- Added Phase 13 to `docs/task_plan.md` and recorded the Stage-II post-getup tracking diagnosis in `docs/findings.md`.
+- Updated the planning docs with the next recommended experiment: stop extending plain Stage-II, train the behavior being evaluated by using or adding a tracking-compatible sequential Stage-II handoff config, and keep TN actuator plus soft target smoothing fixed for the next controlled comparison.

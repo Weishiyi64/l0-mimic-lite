@@ -33,3 +33,7 @@
 **TN-governed target motion** — A branch-specific L0_V2 training interpretation where position targets are not hard-clipped by action target-rate limits; the explicit TN motor torque envelope is the primary actuator feasibility constraint.
 
 **Actual motor overspeed reward** — A soft L0_V2 reward that looks at measured joint velocity and actuator work relative to motor speed limits. In the explicit TN motor branch, it remains useful as a real joint-speed diagnostic and should use TN table `max_speed` values.
+
+**Tracking/recovery reset-sampling ratio** — The probability split used when a standing motion command resets environments as motion-tracking tasks or fall-recovery tasks. It is not the same as the actual timestep ratio when a task can hand off from recovery into tracking during an episode.
+
+**Sequential recovery-to-tracking handoff** — A training or evaluation behavior where an environment starts as fall recovery, reaches a stable standing criterion, and then continues the same episode as a motion-tracking task.

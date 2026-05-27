@@ -32,6 +32,8 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | 10. Run fresh L0_V2 Stage-I then Stage-II sequential training | in_progress | Train `L0_V2-Stage-I-wo_estimation` for 30k iterations from scratch, then resume `L0_V2-Stage-II-Sequential-wo_estimation` for 30k iterations from the Stage-I checkpoint. |
 | 11. Implement explicit TN motor actuator config | complete | Replaced the L0_V2 implicit/builtin position actuator route with explicit motor torque computation configured from the provided per-motor TN curves on this branch. |
 | 12. Stabilize TN motor policy targets | complete | Kept explicit TN motor torque limits and no hard target-rate clipping, but added soft target-rate and target-jerk penalties plus stronger action-rate smoothing after final Stage-I eval showed coarse tracking and post-getup foot jitter. |
+| 13. Fix Stage-II post-getup tracking collapse | in_progress | Diagnose why Stage-II can stand but jumps or loses tracking after handoff, then choose the next training config: plain mixed Stage-II, sequential handoff Stage-II, or a tracking-biased handoff variant. |
+| 14. Train tracking-compatible Stage-II handoff | pending | Resume from `model_59998.pt` or `model_29999.pt` with a Stage-II task that actually trains recovery-to-tracking handoff and enough tracking timesteps, then eval sequential play before any Stage-III continuation. |
 
 ## Decisions
 
@@ -48,6 +50,10 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 - On branch `tn-explicit-motor-config`, remove L0_V2 training-stage action target velocity hard constraints so target motion is governed by explicit TN motor torque limits rather than target-rate clipping.
 - On branch `tn-explicit-motor-config`, keep actual joint overspeed rewards using TN table `max_speed`.
 - Initial explicit TN motor training removed target-rate and target-jerk rewards to avoid reward-only substitutes for actuator physics. After evaluating `model_22000.pt` and `model_29999.pt`, the observed failure mode was policy target jitter under the physical TN actuator, so Stage-I/II/III now add soft target-rate and target-jerk penalties without restoring hard action velocity limits.
+- Current source `L0_V2-Stage-II-wo_estimation` samples recovery/tracking independently at reset and uses a curriculum from initial 50/50 toward target 20/80 tracking/recovery; it does not train successful recovery episodes to hand off into tracking. The separate `L0_V2-Stage-II-Sequential-wo_estimation` task uses 50/50 reset sampling plus recovery-to-tracking handoff.
+- Next Stage-II attempt should not continue plain `L0_V2-Stage-II-wo_estimation` for more iterations. The policy was evaluated with sequential recovery-to-tracking, but trained on reset-only recovery/tracking modes. The next run should train the same behavior being evaluated: use a sequential handoff task and bias enough timesteps toward tracking after handoff.
+- Preferred next experiment: add or use a tracking-biased sequential Stage-II config with reset sampling around 50/50, sequential handoff enabled, handoff stable steps around 10-25, and post-handoff tracking retained in the same episode. Keep explicit TN motor and soft target-rate/jerk penalties unchanged for the first controlled comparison.
+- Fallback if sequential Stage-II still jumps: split the problem into two short probes before more long runs: tracking-only TN smooth fine-tune to recover pure tracking quality, and recovery-only handoff probe to measure whether the jump is caused by the handoff reset-to-frame-0 transition or by insufficient tracking policy skill.
 
 ## Errors Encountered
 
