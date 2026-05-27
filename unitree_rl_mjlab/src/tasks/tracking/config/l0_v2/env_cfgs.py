@@ -774,7 +774,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II_sequential(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  """Stage-II variant that trains recovery episodes to hand off into tracking."""
+  """Stage-II variant that samples get-up and tracking resets evenly."""
   cfg = l0_v2_flat_tracking_standing_env_cfg_stage_II(
     has_state_estimation=has_state_estimation,
     play=play,
@@ -788,10 +788,6 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II_sequential(
   motion_cmd.tracking_standing_weight_initial = None
   motion_cmd.tracking_curriculum_body_pos_threshold = None
   motion_cmd.tracking_curriculum_anchor_pos_threshold = None
-  motion_cmd.sequential_handoff_enabled = True
-  motion_cmd.sequential_handoff_height_ratio_threshold = 0.8
-  motion_cmd.sequential_handoff_stable_steps = 25
-  motion_cmd.sequential_handoff_reset_time_steps = True
   _set_training_stage_velocity_hard_constraint(
     cfg,
     velocity_limit=STAGE_I_ACTION_VELOCITY_LIMIT,

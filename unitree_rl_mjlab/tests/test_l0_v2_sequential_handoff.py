@@ -37,7 +37,7 @@ class L0V2SequentialHandoffTest(unittest.TestCase):
       atol=0,
     )
 
-  def test_stage_ii_sequential_tasks_are_conservative_and_explicit(self):
+  def test_stage_ii_sequential_tasks_use_g1_style_mixed_resets(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import list_tasks, load_env_cfg
 
@@ -55,10 +55,7 @@ class L0V2SequentialHandoffTest(unittest.TestCase):
       self.assertIsNone(action.velocity_limit)
       self.assertEqual(motion_cmd.tracking_standing_weight, (0.5, 0.5))
       self.assertIsNone(motion_cmd.tracking_standing_weight_initial)
-      self.assertTrue(motion_cmd.sequential_handoff_enabled)
-      self.assertEqual(motion_cmd.sequential_handoff_height_ratio_threshold, 0.8)
-      self.assertEqual(motion_cmd.sequential_handoff_stable_steps, 25)
-      self.assertTrue(motion_cmd.sequential_handoff_reset_time_steps)
+      self.assertFalse(motion_cmd.sequential_handoff_enabled)
 
     wo_cfg = load_env_cfg("L0_V2-Stage-II-Sequential-wo_estimation")
     self.assertNotIn("motion_anchor_pos_b", wo_cfg.observations["actor"].terms)
