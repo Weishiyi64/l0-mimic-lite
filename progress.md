@@ -1,0 +1,63 @@
+# Recovery-To-Tracking Handoff Progress
+
+## 2026-05-28
+- Initialized file-based planning for the recovery-to-tracking handoff investigation.
+- User requested use of `planning-with-files`, `writing-plans`, and `grill-with-docs`.
+- Starting with documentation and code exploration before proposing fixes.
+- Read root and nested `CONTEXT.md`, Stage-I recovery design summary, and searched for handoff-related code paths.
+- Found that the domain has a canonical term: "Sequential recovery-to-tracking handoff".
+- Inspected `MotionStandingCommand._update_sequential_handoff`, eval sequential handoff logic, Stage-II-Sequential config, and tests.
+- Important finding: Stage-II-Sequential currently does not enable in-env sequential handoff during training; it is a mixed-reset task despite the name.
+- User added a domain requirement: recovery environments must wait at least 4 seconds before tracking handoff, even if standing height already passes.
+- Updated glossary with "Handoff readiness".
+- Implemented the minimum executable handoff gate:
+  - Added a separate recovery elapsed counter on `MotionStandingCommand`.
+  - Added `compute_handoff_readiness`, requiring elapsed time, height, and optional root velocity gates before stable counts can increment.
+  - Added `L0_V2-Stage-II-Handoff-wo_estimation` as the explicit same-episode handoff task.
+  - Added small stabilization penalties for post-getup settling before handoff.
+- Synced the changed code/test files to the remote repo at `192.168.0.17:/home/luvbot/jackzhang/beyondmimc_get_up/unitree_rl_mjlab`.
+- Remote validation:
+  - `python -m py_compile` passed for changed code and test files in the `beyondmimc_mjlab` conda env.
+  - `PYTHONPATH=. python -m unittest tests.test_l0_v2_sequential_handoff` passed: 5 tests.
+- Checked remote training state before handoff finetune:
+  - No active old `scripts/train.py` process was found, so there was nothing to kill.
+  - The previous mixed-reset run had finished at `model_59998.pt`.
+- Launched handoff finetune from `model_59998.pt`:
+  - Task: `L0_V2-Stage-II-Handoff-wo_estimation`
+  - Run: `tn_handoff_stage2_from_model59998_20260528_121717`
+  - PID: `689251`
+  - Log: `logs/launch/tn_handoff_stage2_from_model59998_20260528_121717.out`
+  - Train dir: `logs/rsl_rl/l0_v2_tracking/2026-05-28_12-17-20_tn_handoff_stage2_from_model59998_20260528_121717`
+  - Confirmed checkpoint load from `logs/rsl_rl/l0_v2_tracking/2026-05-27_20-34-37_tn_mixed_stage2_from_stage1_model29999_20260527_203434/model_59998.pt`.
+- User corrected the experiment direction: remove extra logic not present in the older successful Stage-II config, including 4s dwell, velocity gates, and recovery-only objectives. Keep only `wo_estimation` and the current TN motor/smooth-target changes as intentional differences.
+- Killed the wrong handoff finetune PID `689251`.
+- Reverted the explicit handoff/dwell implementation in code:
+  - Removed `compute_handoff_readiness`, `recovery_elapsed_steps`, `sequential_handoff_min_recovery_time_s`, root velocity handoff gates, and recovery-settling penalty helpers.
+  - Restored `MotionStandingCommand` sequential handoff behavior to the original height/stable-count logic for any tasks that still explicitly enable it.
+  - Configured `L0_V2-Stage-II-Handoff-wo_estimation` to call the old Stage-II-style mixed-reset path with `has_state_estimation=False`.
+- Current aligned training config facts:
+  - `tracking_standing_weight=(1.0, 1.0)`
+  - `tracking_standing_weight_initial=None`
+  - `sequential_handoff_enabled=False`
+  - no recovery-only height/success rewards
+  - no action target hard velocity limit
+  - `wo_estimation` actor layout is preserved
+  - explicit TN motor plus `soft_active_motor_overspeed`, `soft_target_rate_overspeed`, and `soft_target_jerk_overspeed` are preserved.
+- Remote verification after the final alignment:
+  - `py_compile` passed for changed command, reward, config, registry, and test files.
+  - `PYTHONPATH=. python -m unittest tests.test_l0_v2_sequential_handoff` passed: 4 tests.
+  - Config print confirmed the removed gates/rewards are absent and the intended `wo_estimation`/TN settings are present.
+- User corrected the resume source again: start from the latest remote Stage-I checkpoint, not an older local/May 11 checkpoint and not the Stage-II `model_59998.pt`.
+- Launched the current active finetune from latest remote Stage-I:
+  - Task: `L0_V2-Stage-II-Handoff-wo_estimation`
+  - Run: `tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014`
+  - PID: `693659`
+  - Log: `logs/launch/tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014.out`
+  - Train dir: `logs/rsl_rl/l0_v2_tracking/2026-05-28_16-20-18_tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014`
+  - Source checkpoint: `logs/rsl_rl/l0_v2_tracking/2026-05-25_23-08-36_tn_explicit_motor_stage1_20260525_230832/model_29999.pt`
+  - Early status check showed PID `693659` alive, `Learning iteration 30196/59999`, and latest checkpoint `model_30000.pt`.
+- Updated the relevant docs so they describe the current active config and mark the 4s dwell / velocity-gate handoff attempt as superseded:
+  - root `task_plan.md`, `findings.md`, and `progress.md`,
+  - `docs/superpowers/plans/2026-05-28-recovery-to-tracking-handoff.md`,
+  - `unitree_rl_mjlab/docs/CONTEXT.md`, `task_plan.md`, `findings.md`, and `progress.md`.
+- Synced the updated `unitree_rl_mjlab/docs/` files to the remote training repo on `192.168.0.17` and verified the active run name appears in the remote docs.

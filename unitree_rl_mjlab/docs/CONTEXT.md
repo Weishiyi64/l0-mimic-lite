@@ -36,4 +36,8 @@
 
 **Tracking/recovery reset-sampling ratio** — The probability split used when a standing motion command resets environments as motion-tracking tasks or fall-recovery tasks. It is not the same as the actual timestep ratio when a task can hand off from recovery into tracking during an episode.
 
+**Mixed recovery/tracking resets** — A standing-command training setup where each reset samples either a fall-recovery initial state or a motion-tracking initial state, but the selected task type remains fixed for that episode. This is different from same-episode recovery-to-tracking handoff even if a task name contains "Sequential".
+
 **Sequential recovery-to-tracking handoff** — A training or evaluation behavior where an environment starts as fall recovery, reaches a stable standing criterion, and then continues the same episode as a motion-tracking task.
+
+**Handoff readiness** — The conditions required before a fall-recovery environment may switch to motion tracking in a same-episode handoff setup. A given experiment may define these conditions narrowly, such as height plus stable counts, or more conservatively, such as adding dwell time or velocity gates.

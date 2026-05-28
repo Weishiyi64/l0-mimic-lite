@@ -71,6 +71,17 @@ for task_id, env_cfg, play_env_cfg, runner_cls in (
     MotionTrackingOnPolicyRunner,
   ),
   (
+    "L0_V2-Stage-II-Handoff-wo_estimation",
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_handoff(
+      has_state_estimation=False,
+    ),
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_handoff(
+      has_state_estimation=False,
+      play=True,
+    ),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
     "L0_V2-Stage-III",
     l0_v2_flat_tracking_standing_env_cfg_stage_III(),
     l0_v2_flat_tracking_standing_env_cfg_stage_III(play=True),

@@ -93,3 +93,37 @@
 - Changed the next Stage-II config direction per user request: do not switch a get-up episode into tracking. Updated `L0_V2-Stage-II-Sequential*` on this branch to follow the G1-style mixed-reset pattern: `tracking_standing_weight=(0.5, 0.5)`, no initial curriculum override, and `sequential_handoff_enabled=False`. Verified the config change with a red/green update to `tests/test_l0_v2_sequential_handoff.py`, then ran related L0_V2 config tests and compile checks locally.
 - Synced the G1-style mixed-reset Stage-II config to `192.168.0.17`, verified the same 14 L0_V2 tests remotely, and launched a new Stage-II resume from Stage-I `model_29999.pt`: PID `676499`, task `L0_V2-Stage-II-Sequential-wo_estimation`, run name `tn_mixed_stage2_from_stage1_model29999_20260527_203434`, launch log `logs/launch/tn_mixed_stage2_from_stage1_model29999_20260527_203434.out`, `--agent.max-iterations=30000`. Early check showed `Learning iteration 30008/59999`, RTX 4090 memory about `10978 MiB`, and the expected fixed curriculum weights tracking/recovery `0.5/0.5` with `sequential_handoff_enabled=False`.
 - Monitoring at `35300/59999` after about 2h45m runtime: process `676499` was still running on the RTX 4090 with about `10979 MiB` GPU memory and `75%` utilization. The latest checkpoint observed was `model_35000.pt`. Recent metrics showed tracking/recovery timestep fractions about `0.5135/0.4865`, fixed curriculum weights tracking/recovery `0.5/0.5`, tracking body position error `0.0485`, tracking joint position error `2.4097`, tracking joint velocity error `15.7692`, recovery body position error `0.0830`, recovery joint position error `4.0549`, mean reward `31.49`, mean episode length `310.11`, `tracking_failure` termination around `13.6667`, `time_out` around `13.0000`, soft target-rate overspeed `0.1016`, and soft target-jerk overspeed `2.5999`. No Traceback, CUDA error, runtime error, or NaN guard dump was observed in the launch log.
+
+## 2026-05-28
+
+- User chose to align the current Stage-II-like run with the earliest successful Stage-II setup and remove newer logic that was not present there.
+- Stopped the wrong handoff/dwell direction:
+  - explicit 4s dwell before stable counts,
+  - root linear/angular velocity handoff gates,
+  - `compute_handoff_readiness`,
+  - separate `recovery_elapsed_steps`,
+  - recovery-only settle penalties,
+  - recovery-only upper-body height progress and standing-success rewards.
+- Updated `L0_V2-Stage-II-Handoff-wo_estimation` to be a compatibility task id for old Stage-II-like mixed resets, not an explicit in-episode handoff task.
+- Current active config facts:
+  - `tracking_standing_weight=(1.0, 1.0)`,
+  - `tracking_standing_weight_initial=None`,
+  - `sequential_handoff_enabled=False`,
+  - `has_state_estimation=False`,
+  - no actor `motion_anchor_pos_b` or `base_lin_vel`,
+  - no hard action target velocity limit,
+  - explicit TN motor plus soft actual-motor, target-rate, and target-jerk overspeed penalties still enabled.
+- Remote verification on `192.168.0.17` after the final alignment:
+  - `py_compile` passed for changed command, reward, config, registry, and test files.
+  - `PYTHONPATH=. python -m unittest tests.test_l0_v2_sequential_handoff` passed 4 tests.
+  - A config print confirmed removed dwell/velocity gate fields and recovery-only rewards are absent.
+- Killed the wrong finetune that had launched from Stage-II `model_59998.pt` with PID `689251`.
+- Launched the active finetune from the latest remote Stage-I checkpoint:
+  - Task: `L0_V2-Stage-II-Handoff-wo_estimation`
+  - Run: `tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014`
+  - PID: `693659`
+  - Log: `logs/launch/tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014.out`
+  - Train dir: `logs/rsl_rl/l0_v2_tracking/2026-05-28_16-20-18_tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014`
+  - Source checkpoint: `logs/rsl_rl/l0_v2_tracking/2026-05-25_23-08-36_tn_explicit_motor_stage1_20260525_230832/model_29999.pt`
+  - Early status check showed PID `693659` alive, `Learning iteration 30196/59999`, and latest checkpoint `model_30000.pt`.
+- Updated local docs to reflect the final active configuration and the superseded handoff/dwell attempt, then synced `docs/CONTEXT.md`, `docs/task_plan.md`, `docs/findings.md`, and `docs/progress.md` to the remote training repo on `192.168.0.17`.

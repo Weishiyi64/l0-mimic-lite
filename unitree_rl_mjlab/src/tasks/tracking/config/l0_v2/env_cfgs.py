@@ -795,6 +795,29 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II_sequential(
   return cfg
 
 
+def l0_v2_flat_tracking_standing_env_cfg_stage_II_handoff(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  cfg = l0_v2_flat_tracking_standing_env_cfg_stage_II(
+    has_state_estimation=has_state_estimation,
+    play=play,
+  )
+  if play:
+    return cfg
+
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  motion_cmd.tracking_standing_weight = (1.0, 1.0)
+  motion_cmd.tracking_standing_weight_initial = None
+  motion_cmd.tracking_curriculum_body_pos_threshold = None
+  motion_cmd.tracking_curriculum_anchor_pos_threshold = None
+  motion_cmd.sequential_handoff_enabled = False
+  cfg.rewards.pop("reward_recovery_upper_body_height_progress", None)
+  cfg.rewards.pop("reward_recovery_standing_success", None)
+  return cfg
+
+
 def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   has_state_estimation: bool = True,
   play: bool = False,

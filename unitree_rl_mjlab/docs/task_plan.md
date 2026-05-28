@@ -34,7 +34,8 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | 12. Stabilize TN motor policy targets | complete | Kept explicit TN motor torque limits and no hard target-rate clipping, but added soft target-rate and target-jerk penalties plus stronger action-rate smoothing after final Stage-I eval showed coarse tracking and post-getup foot jitter. |
 | 13. Fix Stage-II post-getup tracking collapse | in_progress | Diagnose why Stage-II can stand but jumps or loses tracking after handoff, then choose the next training config: plain mixed Stage-II, sequential handoff Stage-II, or a tracking-biased handoff variant. |
 | 14. Train tracking-compatible Stage-II handoff | stopped | Stopped after `model_40000.pt` play showed the in-episode handoff itself was the jump source. |
-| 15. Switch Stage-II to G1-style mixed resets | in_progress | Disable L0_V2 in-episode handoff and train/evaluate with 50/50 get-up/tracking reset sampling, matching the G1 Stage-II pattern. |
+| 15. Switch Stage-II to G1-style mixed resets | superseded | Disabled L0_V2 in-episode handoff and trained/evaluated with 50/50 get-up/tracking reset sampling. The user later asked to align more closely with the earliest successful Stage-II settings. |
+| 16. Align current Stage-II-like run to the earliest successful Stage-II | in_progress | Use old Stage-II-style `tracking_standing_weight=(1.0, 1.0)` and no explicit handoff/dwell/recovery-only objectives, while keeping `wo_estimation` and TN motor/smooth-target changes. |
 
 ## Decisions
 
@@ -53,7 +54,11 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 - Initial explicit TN motor training removed target-rate and target-jerk rewards to avoid reward-only substitutes for actuator physics. After evaluating `model_22000.pt` and `model_29999.pt`, the observed failure mode was policy target jitter under the physical TN actuator, so Stage-I/II/III now add soft target-rate and target-jerk penalties without restoring hard action velocity limits.
 - Current source `L0_V2-Stage-II-wo_estimation` samples recovery/tracking independently at reset and uses a curriculum from initial 50/50 toward target 20/80 tracking/recovery; it does not train successful recovery episodes to hand off into tracking.
 - The sequential handoff experiment was stopped after `model_40000.pt` showed that in-episode recovery-to-tracking switching creates the jump/low-stance failure mode under explicit TN motor limits.
-- Current decision: do not switch modes inside the episode. Make the L0_V2 Stage-II sequential task ids act as G1-style mixed reset configs: 50% get-up resets, 50% tracking resets, no recovery-to-tracking handoff.
+- The G1-style 50/50 mixed-reset experiment was an intermediate correction. It was superseded by the user's later request to align the current run with the earliest successful Stage-II setup rather than the G1 reset ratio.
+- Current decision: do not switch modes inside the episode and do not add 4s dwell, velocity gates, or recovery-only stabilization objectives for the active run.
+- Current `L0_V2-Stage-II-Handoff-wo_estimation` task id is a compatibility name. Its active semantics are old Stage-II-like mixed resets with `tracking_standing_weight=(1.0, 1.0)`, `tracking_standing_weight_initial=None`, and `sequential_handoff_enabled=False`.
+- The intentional differences from the earliest successful Stage-II run are `wo_estimation`, explicit TN motor torque-speed clipping, disabled hard action target velocity clipping, and soft target-rate / target-jerk / actual motor overspeed penalties.
+- The active remote run was launched from latest remote Stage-I `model_29999.pt`: `tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014`, PID `693659`.
 
 ## Errors Encountered
 
@@ -68,3 +73,5 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | `git add unitree_rl_mjlab/tests/test_l0_v2_tn_actuator.py` refused because `unitree_rl_mjlab/tests` is ignored | Tried normal add for a new planned test file | Used `git add -f` for the intentional test file only. |
 | New Stage-II smooth-action resume crashed with `action_rate_l2() got an unexpected keyword argument 'recovery_scale'` | Launched `L0_V2-Stage-II-wo_estimation` from `model_29999.pt` | Added reward-param signature coverage and switched L0_V2 smooth-action stages to `mdp.action_rate_l2_with_recovery_scale`. |
 | Resume launch with `--agent.max-iterations=60000` displayed `30018/89999` | Assumed `max_iterations=60000` meant target total iteration 60000 | Stopped the run and relaunched with `--agent.max-iterations=30000`, which displayed `30005/59999` and matches 30000 new Stage-II iterations from `model_29999.pt`. |
+| Handoff/dwell task diverged from the old successful Stage-II setup | Added explicit 4s dwell, velocity gates, and recovery-only settling objectives | Removed those extras and aligned the active task with old Stage-II-like mixed resets while preserving `wo_estimation` and TN motor changes. |
+| Finetune source checkpoint was wrong for the user's requested restart | Launched from Stage-II `model_59998.pt` during the handoff experiment | Killed that run and relaunched from the latest remote Stage-I `model_29999.pt`. |

@@ -61,6 +61,45 @@ class L0V2SequentialHandoffTest(unittest.TestCase):
     self.assertNotIn("motion_anchor_pos_b", wo_cfg.observations["actor"].terms)
     self.assertNotIn("base_lin_vel", wo_cfg.observations["actor"].terms)
 
+  def test_stage_ii_handoff_task_matches_old_stage_ii_except_wo_estimation_and_tn_motors(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import list_tasks, load_env_cfg
+    from src.assets.robots import L0_V2_ACTION_EFFORT_LIMIT, L0_V2_ACTION_VELOCITY_LIMIT
+
+    self.assertIn("L0_V2-Stage-II-Handoff-wo_estimation", set(list_tasks()))
+
+    cfg = load_env_cfg("L0_V2-Stage-II-Handoff-wo_estimation")
+    motion_cmd = cfg.commands["motion"]
+    actor_terms = cfg.observations["actor"].terms
+    action = cfg.actions["joint_pos"]
+
+    self.assertEqual(motion_cmd.tracking_standing_weight, (1.0, 1.0))
+    self.assertIsNone(motion_cmd.tracking_standing_weight_initial)
+    self.assertFalse(motion_cmd.sequential_handoff_enabled)
+    self.assertFalse(hasattr(motion_cmd, "sequential_handoff_min_recovery_time_s"))
+    self.assertFalse(hasattr(motion_cmd, "sequential_handoff_max_root_lin_vel"))
+    self.assertFalse(hasattr(motion_cmd, "sequential_handoff_max_root_ang_vel"))
+    self.assertNotIn("motion_anchor_pos_b", actor_terms)
+    self.assertNotIn("base_lin_vel", actor_terms)
+    self.assertIsNone(action.velocity_limit)
+
+    self.assertIn("soft_active_motor_overspeed", cfg.rewards)
+    motor_reward = cfg.rewards["soft_active_motor_overspeed"]
+    self.assertEqual(motor_reward.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
+    self.assertEqual(motor_reward.params["effort_limit"], L0_V2_ACTION_EFFORT_LIMIT)
+    self.assertIn("soft_target_rate_overspeed", cfg.rewards)
+    self.assertIn("soft_target_jerk_overspeed", cfg.rewards)
+
+    for reward_name in (
+      "reward_recovery_upper_body_height_progress",
+      "reward_recovery_standing_success",
+      "penalty_recovery_settle_action_rate",
+      "penalty_recovery_settle_joint_vel",
+      "penalty_recovery_settle_root_lin_vel",
+      "penalty_recovery_settle_root_ang_vel",
+    ):
+      self.assertNotIn(reward_name, cfg.rewards)
+
 
 class L0V2MotionFeasibilityTest(unittest.TestCase):
   def _load_script(self):

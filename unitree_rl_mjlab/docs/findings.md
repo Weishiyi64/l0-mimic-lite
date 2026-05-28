@@ -81,3 +81,13 @@
 - Continuing the same run is unlikely to directly fix the jump because the objective still rewards recovery success and tracking separately more strongly than the short post-handoff settling behavior. The next config should explicitly shape the handoff window: delay handoff until stance is not just tall but dynamically quiet, ramp tracking targets/weights after handoff, and add a direct post-handoff stability or target-delta penalty.
 - The user chose to drop in-episode handoff instead of shaping it further: match the G1 Stage-II pattern by training half get-up resets and half tracking resets, with no mode switch after an episode starts.
 - The L0_V2 `L0_V2-Stage-II-Sequential*` task ids are retained for compatibility, but on this branch they now mean explicit 50/50 mixed reset sampling with `sequential_handoff_enabled=False`.
+
+## 2026-05-28 Stage-II Alignment To Earliest Successful Run
+
+- The earliest successful Stage-II reference the user pointed to used `tracking_standing_weight=(1.0, 1.0)` and `tracking_standing_weight_initial=None`, which means 50/50 reset sampling without the current recovery-heavy curriculum.
+- That older Stage-II setup did not use explicit same-episode handoff, a 4s dwell gate, root velocity handoff gates, or recovery-only settling objectives.
+- The user explicitly chose to remove those newer handoff-specific additions for the active run and align with the older Stage-II behavior as much as possible.
+- The current active task id `L0_V2-Stage-II-Handoff-wo_estimation` is therefore a compatibility name, not a description of the active curriculum. It currently means old Stage-II-like mixed resets with `sequential_handoff_enabled=False`.
+- The controlled differences intentionally left in place are `wo_estimation`, the explicit TN motor actuator/torque-speed curve, disabled hard action target velocity clipping, and soft target-rate / target-jerk / actual motor overspeed rewards.
+- Full-state observation was not restored for this run. This keeps the test focused on whether Stage-II sampling/objective drift caused the regression while preserving the current deployment-facing `wo_estimation` actor layout.
+- The wrong Stage-II-source finetune was killed. The active restart uses the latest remote Stage-I checkpoint: `logs/rsl_rl/l0_v2_tracking/2026-05-25_23-08-36_tn_explicit_motor_stage1_20260525_230832/model_29999.pt`.
