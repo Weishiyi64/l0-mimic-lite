@@ -456,6 +456,17 @@ python scripts/sim2sim_l0_v2.py \
   --show-ghost
 ```
 
+For TN-curve motor evaluation of a bundled motion-policy ONNX, use the TN entry point. It is the same evaluator with `--tn-limits` enabled by default:
+
+```bash
+python scripts/sim2sim_l0_v2_tn.py \
+  --run-dir=logs/rsl_rl/l0_v2_tracking/<run_name> \
+  --init-mode=recovery_state \
+  --duration-s=20 \
+  --viewer \
+  --show-ghost
+```
+
 If `--policy-path` is omitted, the script searches for the latest non-`policy.onnx` file under `logs/rsl_rl/l0_v2_tracking`. You can also point at a run directory:
 
 ```bash
@@ -503,11 +514,12 @@ Common sim2sim options:
 | `--duration-s=<seconds>` | Run for a wall-clock motion duration; otherwise `--max-steps` is used. |
 | `--show-ghost` | Overlay the reference motion as a translucent ghost in viewer/recording. |
 | `--no-target-rate-limit` | Disable target joint-position rate limiting and use the policy target directly. |
+| `--tn-limits` | Clip torques by the L0_V2 TN torque-speed curves instead of constant per-joint torque limits. Enabled by default in `scripts/sim2sim_l0_v2_tn.py`. |
 | `--plot-heatmap` | Save per-joint torque-vs-speed heatmaps after the sim2sim run. |
 | `--heatmap-output-dir=<dir>` | Output directory for heatmap PNG files. Defaults to `figures/sim2sim_heatmaps`. |
 | `--heatmap-prefix=<name>` | Prefix for generated heatmap filenames. Defaults to `sim2sim`. |
 
-The L0_V2 sim2sim controller is torque based. The policy output is converted to target joint positions, a PD controller computes actuator torques, and those torques are written to MuJoCo `<motor>` actuators. The default script keeps constant per-joint torque clipping enabled. Target-rate limiting is enabled by default to limit how fast the commanded target joint positions can move; pass `--no-target-rate-limit` to remove that target command limiter. This does not remove torque limits.
+The L0_V2 sim2sim controller is torque based. The policy output is converted to target joint positions, a PD controller computes actuator torques, and those torques are written to MuJoCo `<motor>` actuators. The default script keeps constant per-joint torque clipping enabled. Pass `--tn-limits`, or use `scripts/sim2sim_l0_v2_tn.py`, to clip requested torque by the same L0_V2 TN torque-speed tables used by the training actuator configuration. Target-rate limiting is enabled by default to limit how fast the commanded target joint positions can move; pass `--no-target-rate-limit` to remove that target command limiter. This does not remove torque limits.
 
 Recommended recovery-state inspection command for a bundled motion-policy ONNX:
 

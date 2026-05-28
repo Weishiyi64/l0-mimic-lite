@@ -15,6 +15,7 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -148,37 +149,105 @@ def _q6d(q: np.ndarray) -> np.ndarray:
 def _pd(tq, q, kp, tdq, dq, kd):
     return (tq - q) * kp + (tdq - dq) * kd
 
-# Per-joint torque limits (matching old sim2sim)
-_TORQUE_LIMITS = {
-    "hip_pitch": 36.0, "hip_roll": 27.0, "hip_yaw": 12.5,
-    "knee": 36.0, "ankle_pitch": 14.0, "ankle_roll": 12.0,
-    "shoulder_pitch": 5.5, "shoulder_roll": 5.5, "elbow_roll": 5.5,
-    "neck_yaw": 12.0, "neck_pitch": 12.0, "neck_roll": 12.0,
-}
-
-_MOTOR_SPEED_LIMITS_RAD_S = {
-    "DM4340P": 3.768, "RS00": 32.777, "RS05": 51.313,
-    "4310P": 25.12, "EC2806": 21.666, "RS06": 53.407,
-}
-
-_JOINT_MOTOR_TYPES = {
-    "hip_pitch": "RS06", "knee": "RS06", "hip_roll": "DM4340P",
-    "hip_yaw": "4310P", "ankle_pitch": "RS00", "ankle_roll": "EC2806",
-    "shoulder_pitch": "RS05", "shoulder_roll": "RS05", "elbow_roll": "RS05",
-    "neck_yaw": "EC2806", "neck_pitch": "EC2806", "neck_roll": "EC2806",
-}
-
 def _torque_limit_for_joint(name: str) -> float:
-    for key, val in _TORQUE_LIMITS.items():
-        if key in name:
-            return val
-    return 25.0
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_JOINT_TORQUE_LIMITS
+
+    return float(L0_V2_JOINT_TORQUE_LIMITS[name])
+
+def _match_l0_v2_regex_value(name: str, values: dict[str, float]) -> float:
+    matches = [float(value) for pattern, value in values.items()
+               if re.fullmatch(pattern, name)]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one L0_V2 value for {name}, got {matches}")
+    return matches[0]
+
+def _l0_v2_actuator_for_joint(name: str):
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_ARTICULATION
+
+    matches = [
+        actuator
+        for actuator in L0_V2_ARTICULATION.actuators
+        if any(re.fullmatch(pattern, name) for pattern in actuator.target_names_expr)
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one L0_V2 actuator for {name}, got {matches}")
+    return matches[0]
+
+def _l0_v2_stiffness_for_joint(name: str) -> float:
+    return float(_l0_v2_actuator_for_joint(name).stiffness)
+
+def _l0_v2_damping_for_joint(name: str) -> float:
+    return float(_l0_v2_actuator_for_joint(name).damping)
+
+def _l0_v2_stiffness_for_joints(joint_names: Iterable[str]) -> np.ndarray:
+    return np.array([_l0_v2_stiffness_for_joint(name) for name in joint_names],
+                    dtype=np.float32)
+
+def _l0_v2_damping_for_joints(joint_names: Iterable[str]) -> np.ndarray:
+    return np.array([_l0_v2_damping_for_joint(name) for name in joint_names],
+                    dtype=np.float32)
+
+def _tn_table_for_joint(name: str):
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_MOTOR_TN_TABLES
+    from src.assets.robots.l0_v2.l0_v2_constants import l0_v2_motor_type_for_joint
+
+    return L0_V2_MOTOR_TN_TABLES[l0_v2_motor_type_for_joint(name)]
+
+def _tn_torque_limit_for_joint(name: str, joint_vel: float) -> float:
+    table = _tn_table_for_joint(name)
+    return float(
+        np.interp(
+            abs(joint_vel),
+            np.asarray(table.speed, dtype=np.float64),
+            np.asarray(table.torque, dtype=np.float64),
+            left=table.torque[0],
+            right=table.torque[-1],
+        )
+    )
+
+def _clip_torque_with_constant_limits(
+    torque: np.ndarray,
+    joint_names: Iterable[str],
+) -> np.ndarray:
+    limits = np.array([_torque_limit_for_joint(name) for name in joint_names],
+                      dtype=np.float64)
+    return np.clip(torque, -limits, limits)
+
+def _clip_torque_with_tn_limits(
+    torque: np.ndarray,
+    joint_vel: np.ndarray,
+    joint_names: Iterable[str],
+) -> np.ndarray:
+    joint_names = tuple(joint_names)
+    if torque.shape != joint_vel.shape:
+        raise ValueError(
+            f"torque shape {torque.shape} does not match joint velocity shape "
+            f"{joint_vel.shape}"
+        )
+    limits = np.array(
+        [
+            min(_tn_torque_limit_for_joint(name, vel), _torque_limit_for_joint(name))
+            for name, vel in zip(joint_names, joint_vel, strict=True)
+        ],
+        dtype=np.float64,
+    )
+    return np.clip(torque, -limits, limits)
+
+def _clip_torque_for_sim2sim(
+    torque: np.ndarray,
+    joint_vel: np.ndarray,
+    joint_names: Iterable[str],
+    *,
+    use_tn_limits: bool,
+) -> np.ndarray:
+    if use_tn_limits:
+        return _clip_torque_with_tn_limits(torque, joint_vel, joint_names)
+    return _clip_torque_with_constant_limits(torque, joint_names)
 
 def _motor_velocity_limit_for_joint(name: str) -> float:
-    for key, motor_type in _JOINT_MOTOR_TYPES.items():
-        if key in name:
-            return _MOTOR_SPEED_LIMITS_RAD_S[motor_type]
-    return 20.0
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_ACTION_VELOCITY_LIMIT
+
+    return _match_l0_v2_regex_value(name, L0_V2_ACTION_VELOCITY_LIMIT)
 
 def _rate_limit_target_position(
     desired: np.ndarray,
@@ -229,7 +298,8 @@ def _write_heatmap_sample(logs: HeatmapLogs | None, step: int,
     logs.velocities[step] = velocities
 
 def _plot_heatmap_logs(logs: HeatmapLogs | None, steps: int,
-                       output_dir: Path, prefix: str) -> None:
+                       output_dir: Path, prefix: str,
+                       *, use_tn_limits: bool) -> None:
     if logs is None or steps <= 0:
         return
     from plot_sim2sim_heatmap import plot_joint_heatmaps
@@ -241,6 +311,7 @@ def _plot_heatmap_logs(logs: HeatmapLogs | None, steps: int,
         JOINT_NAMES_MJ,
         _resolve(output_dir),
         prefix,
+        envelope="tn" if use_tn_limits else "constant",
     )
     print(f"\nHeatmaps saved to {_resolve(output_dir)}")
 
@@ -282,10 +353,13 @@ def load_policy(path: Path) -> PolicyBundle:
 
     jnames = md["joint_names"].split(",")
     dpos = _float_arr(md, "default_joint_pos")
-    stiff = _float_arr(md, "joint_stiffness")
-    damp = _float_arr(md, "joint_damping")
     asc = _float_arr(md, "action_scale")
     na = len(jnames)
+    # L0_V2 uses task-local software PD actuators. The generic ONNX exporter
+    # reads MuJoCo motor gain/bias metadata, which is 1/0 for these torque
+    # motors, so sim2sim must take the gains from the training actuator config.
+    stiff = _l0_v2_stiffness_for_joints(jnames)
+    damp = _l0_v2_damping_for_joints(jnames)
 
     sess = onnxruntime.InferenceSession(str(path))
     inames = {i.name for i in sess.get_inputs()}
@@ -380,7 +454,6 @@ def run(args):
     dq = _isaac_to_mj(b.default_pos, b.joint_names, JOINT_NAMES_MJ)
     kp = _isaac_to_mj(b.stiffness, b.joint_names, JOINT_NAMES_MJ)
     kd = _isaac_to_mj(b.damping, b.joint_names, JOINT_NAMES_MJ)
-    tl = np.array([_torque_limit_for_joint(j) for j in JOINT_NAMES_MJ], dtype=np.float64)
     vl = np.array([_motor_velocity_limit_for_joint(j) for j in JOINT_NAMES_MJ],
                   dtype=np.float64)
 
@@ -430,7 +503,12 @@ def run(args):
             t0 = time.time()
             for _ in range(CONTROL_DEC):
                 tau = _pd(tgt, d.qpos[7:], kp, np.zeros(NUM_ACTIONS), d.qvel[6:], kd)
-                d.ctrl[:] = np.clip(tau, -tl, tl)
+                d.ctrl[:] = _clip_torque_for_sim2sim(
+                    tau,
+                    d.qvel[6:],
+                    JOINT_NAMES_MJ,
+                    use_tn_limits=args.tn_limits,
+                )
                 mujoco.mj_step(mj, d)
                 if args.hard_joint_velocity_limit:
                     _apply_joint_velocity_hard_limit(d.qvel, vl)
@@ -533,6 +611,7 @@ def run(args):
         heatmap_steps,
         args.heatmap_output_dir,
         args.heatmap_prefix,
+        use_tn_limits=args.tn_limits,
     )
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -566,6 +645,8 @@ def _parser() -> argparse.ArgumentParser:
     p.set_defaults(target_rate_limit=True)
     p.add_argument("--hard-joint-velocity-limit", action="store_true",
                    help="Clamp MuJoCo actual joint velocities to per-joint motor velocity limits after every simulation step")
+    p.add_argument("--tn-limits", action="store_true",
+                   help="Clip actuator torques by the L0_V2 TN torque-speed curves instead of constant torque limits")
     p.add_argument("--plot-heatmap", action="store_true",
                    help="Save torque-vs-speed heatmaps after the sim2sim run")
     p.add_argument("--heatmap-output-dir", type=Path,

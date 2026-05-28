@@ -152,6 +152,65 @@ def _motor_velocity_limit_for_joint(name: str) -> float:
             return _MOTOR_SPEED_LIMITS_RAD_S[motor_type]
     return 20.0
 
+def _tn_table_for_joint(name: str):
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_MOTOR_TN_TABLES
+    from src.assets.robots.l0_v2.l0_v2_constants import l0_v2_motor_type_for_joint
+
+    return L0_V2_MOTOR_TN_TABLES[l0_v2_motor_type_for_joint(name)]
+
+def _tn_torque_limit_for_joint(name: str, joint_vel: float) -> float:
+    table = _tn_table_for_joint(name)
+    return float(
+        np.interp(
+            abs(joint_vel),
+            np.asarray(table.speed, dtype=np.float64),
+            np.asarray(table.torque, dtype=np.float64),
+            left=table.torque[0],
+            right=table.torque[-1],
+        )
+    )
+
+def _tn_envelope_for_joint(name: str, samples: int = 257):
+    table = _tn_table_for_joint(name)
+    speed = np.linspace(-float(table.max_speed), float(table.max_speed), samples)
+    torque = np.array(
+        [_tn_torque_limit_for_joint(name, vel) for vel in speed],
+        dtype=np.float64,
+    )
+    return speed, torque
+
+def _limit_spans_for_joint(name: str, envelope: str) -> tuple[float, float]:
+    if envelope == "tn":
+        table = _tn_table_for_joint(name)
+        return float(max(table.torque)), float(table.max_speed)
+    if envelope == "constant":
+        return _torque_limit_for_joint(name), _motor_velocity_limit_for_joint(name)
+    raise ValueError(f"Unsupported heatmap envelope: {envelope}")
+
+def _draw_limit_envelope(ax, joint_name: str, envelope: str) -> None:
+    if envelope == "tn":
+        speed, torque = _tn_envelope_for_joint(joint_name)
+        ax.plot(torque, speed, color="#ef4444", linewidth=1.5,
+                label="TN torque-speed envelope")
+        ax.plot(-torque, speed, color="#ef4444", linewidth=1.5)
+        ax.fill_betweenx(speed, -torque, torque, color="#ef4444", alpha=0.06)
+        v_lim = float(np.abs(speed).max())
+        ax.axhline(v_lim, color="#f97316", linestyle="--", linewidth=1.0,
+                   label=f"TN max speed +/-{v_lim:.1f} rad/s")
+        ax.axhline(-v_lim, color="#f97316", linestyle="--", linewidth=1.0)
+        return
+    if envelope == "constant":
+        t_lim = _torque_limit_for_joint(joint_name)
+        v_lim = _motor_velocity_limit_for_joint(joint_name)
+        ax.axvline(t_lim, color="#ef4444", linestyle="--", linewidth=1.2,
+                   label=f"torque limit +/-{t_lim:.1f} Nm")
+        ax.axvline(-t_lim, color="#ef4444", linestyle="--", linewidth=1.2)
+        ax.axhline(v_lim, color="#f97316", linestyle="--", linewidth=1.2,
+                   label=f"speed limit +/-{v_lim:.1f} rad/s")
+        ax.axhline(-v_lim, color="#f97316", linestyle="--", linewidth=1.2)
+        return
+    raise ValueError(f"Unsupported heatmap envelope: {envelope}")
+
 def _rate_limit_target_position(desired, previous, velocity_limits, dt):
     max_delta = velocity_limits * dt
     return previous + np.clip(desired - previous, -max_delta, max_delta)
@@ -386,7 +445,15 @@ def run_sim2sim_with_logging(args):
 
 # ── Plotting ─────────────────────────────────────────────────────────────────
 
-def plot_joint_heatmaps(torques, velocities, joint_names, output_dir, prefix="sim2sim"):
+def plot_joint_heatmaps(
+    torques,
+    velocities,
+    joint_names,
+    output_dir,
+    prefix="sim2sim",
+    *,
+    envelope: str = "constant",
+):
     """Create per-joint torque-vs-speed scatter plots with limit lines."""
     from matplotlib.colors import LogNorm
 
@@ -399,8 +466,7 @@ def plot_joint_heatmaps(torques, velocities, joint_names, output_dir, prefix="si
     for i, joint_name in enumerate(joint_names):
         t_arr = torques[:, i]
         v_arr = velocities[:, i]
-        t_lim = _torque_limit_for_joint(joint_name)
-        v_lim = _motor_velocity_limit_for_joint(joint_name)
+        t_lim, v_lim = _limit_spans_for_joint(joint_name, envelope)
 
         t_span = max(t_lim, float(np.abs(t_arr).max()), 1.0) * 1.08
         v_span = max(v_lim, float(np.abs(v_arr).max()), 1.0) * 1.08
@@ -414,15 +480,7 @@ def plot_joint_heatmaps(torques, velocities, joint_names, output_dir, prefix="si
         cb = fig.colorbar(hist[3], ax=ax)
         cb.set_label("sample count")
 
-        # Torque limits (vertical lines)
-        ax.axvline(t_lim, color="#ef4444", linestyle="--", linewidth=1.2,
-                   label=f"torque limit +/-{t_lim:.1f} Nm")
-        ax.axvline(-t_lim, color="#ef4444", linestyle="--", linewidth=1.2)
-
-        # Speed limits (horizontal lines)
-        ax.axhline(v_lim, color="#f97316", linestyle="--", linewidth=1.2,
-                   label=f"speed limit +/-{v_lim:.1f} rad/s")
-        ax.axhline(-v_lim, color="#f97316", linestyle="--", linewidth=1.2)
+        _draw_limit_envelope(ax, joint_name, envelope)
 
         # Annotate max torque / max speed points
         mt_idx = int(np.abs(t_arr).argmax())
@@ -472,18 +530,14 @@ def plot_joint_heatmaps(torques, velocities, joint_names, output_dir, prefix="si
         ax = axes_flat[i]
         t_arr = torques[:, i]
         v_arr = velocities[:, i]
-        t_lim = _torque_limit_for_joint(joint_name)
-        v_lim = _motor_velocity_limit_for_joint(joint_name)
+        t_lim, v_lim = _limit_spans_for_joint(joint_name, envelope)
         t_span = max(t_lim, float(np.abs(t_arr).max()), 1.0) * 1.08
         v_span = max(v_lim, float(np.abs(v_arr).max()), 1.0) * 1.08
 
         ax.hist2d(t_arr, v_arr, bins=50,
                   range=[[-t_span, t_span], [-v_span, v_span]],
                   cmap="viridis", norm=LogNorm())
-        ax.axvline(t_lim, color="#ef4444", linestyle="--", linewidth=0.9)
-        ax.axvline(-t_lim, color="#ef4444", linestyle="--", linewidth=0.9)
-        ax.axhline(v_lim, color="#f97316", linestyle="--", linewidth=0.9)
-        ax.axhline(-v_lim, color="#f97316", linestyle="--", linewidth=0.9)
+        _draw_limit_envelope(ax, joint_name, envelope)
         ax.set_title(joint_name, fontsize=9)
         ax.set_xlabel("torque (Nm)", fontsize=7)
         ax.set_ylabel("velocity (rad/s)", fontsize=7)
@@ -525,6 +579,8 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=Path("figures/sim2sim_heatmaps"))
     parser.add_argument("--prefix", type=str, default="sim2sim",
                        help="Prefix for output filenames")
+    parser.add_argument("--envelope", choices=("constant", "tn"), default="constant",
+                       help="Limit envelope drawn on heatmaps")
     args = parser.parse_args()
 
     # Run sim2sim and collect data
@@ -532,7 +588,14 @@ def main():
 
     # Plot heatmaps
     print(f"\nGenerating heatmaps...")
-    plot_joint_heatmaps(torques, velocities, joint_names, args.output_dir, args.prefix)
+    plot_joint_heatmaps(
+        torques,
+        velocities,
+        joint_names,
+        args.output_dir,
+        args.prefix,
+        envelope=args.envelope,
+    )
 
     print(f"\nDone! Heatmaps saved to {args.output_dir}")
 

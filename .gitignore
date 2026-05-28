@@ -215,3 +215,4 @@ wandb/
 # Local L0_V2 test scripts and experiments.
 /unitree_rl_mjlab/tests/
 /unitree_rl_mjlab/figures/
+/videos

@@ -37,6 +37,17 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | 15. Switch Stage-II to G1-style mixed resets | superseded | Disabled L0_V2 in-episode handoff and trained/evaluated with 50/50 get-up/tracking reset sampling. The user later asked to align more closely with the earliest successful Stage-II settings. |
 | 16. Align current Stage-II-like run to the earliest successful Stage-II | in_progress | Use old Stage-II-style `tracking_standing_weight=(1.0, 1.0)` and no explicit handoff/dwell/recovery-only objectives, while keeping `wo_estimation` and TN motor/smooth-target changes. |
 
+## Recovery-To-Tracking Handoff Investigation Goal
+
+Explain and minimally fix why the policy can stand up after fall recovery but then fails to enter stable tracking, seen as persistent jumping after standing.
+
+### Evidence Incorporated
+- `model_56000.pt` eval showed pure recovery and pure tracking are stable independently.
+- Sequential recovery-to-tracking handoff reached 100% handoff and 100% standing, but post-handoff tracking errors were much worse than pure tracking.
+- User observed that after standing, the agent keeps jumping instead of entering tracking.
+- The older successful Stage-II run used `tracking_standing_weight=(1.0, 1.0)` with no initial curriculum override and no same-episode handoff.
+- Current controlled compromise keeps `wo_estimation` and explicit TN motor / soft target smoothing, but otherwise aligns the new Stage-II-like training task with that older mixed-reset setup.
+
 ## Decisions
 
 - `docs/CONTEXT.md` is reserved for domain vocabulary only.

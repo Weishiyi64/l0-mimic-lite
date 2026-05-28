@@ -96,6 +96,37 @@
 
 ## 2026-05-28
 
+- Initialized file-based planning for the recovery-to-tracking handoff investigation.
+- Read root and nested `CONTEXT.md`, Stage-I recovery design summary, and searched for handoff-related code paths.
+- Found that the domain has a canonical term: "Sequential recovery-to-tracking handoff".
+- Inspected `MotionStandingCommand._update_sequential_handoff`, eval sequential handoff logic, Stage-II-Sequential config, and tests.
+- Important finding: Stage-II-Sequential currently does not enable in-env sequential handoff during training; it is a mixed-reset task despite the name.
+- User added a domain requirement: recovery environments must wait at least 4 seconds before tracking handoff, even if standing height already passes.
+- Updated glossary with "Handoff readiness".
+- Implemented the minimum executable handoff gate:
+  - Added a separate recovery elapsed counter on `MotionStandingCommand`.
+  - Added `compute_handoff_readiness`, requiring elapsed time, height, and optional root velocity gates before stable counts can increment.
+  - Added `L0_V2-Stage-II-Handoff-wo_estimation` as the explicit same-episode handoff task.
+  - Added small stabilization penalties for post-getup settling before handoff.
+- Synced the changed code/test files to the remote repo at `192.168.0.17:/home/luvbot/jackzhang/beyondmimc_get_up/unitree_rl_mjlab`.
+- Remote validation:
+  - `python -m py_compile` passed for changed code and test files in the `beyondmimc_mjlab` conda env.
+  - `PYTHONPATH=. python -m unittest tests.test_l0_v2_sequential_handoff` passed: 5 tests.
+- Launched handoff finetune from `model_59998.pt`:
+  - Task: `L0_V2-Stage-II-Handoff-wo_estimation`
+  - Run: `tn_handoff_stage2_from_model59998_20260528_121717`
+  - PID: `689251`
+- User corrected the experiment direction: remove extra logic not present in the older successful Stage-II config, including 4s dwell, velocity gates, and recovery-only objectives. Keep only `wo_estimation` and the current TN motor/smooth-target changes as intentional differences.
+- Killed the wrong handoff finetune PID `689251`.
+- Reverted the explicit handoff/dwell implementation in code:
+  - Removed `compute_handoff_readiness`, `recovery_elapsed_steps`, `sequential_handoff_min_recovery_time_s`, root velocity handoff gates, and recovery-settling penalty helpers.
+  - Restored `MotionStandingCommand` sequential handoff behavior to the original height/stable-count logic for any tasks that still explicitly enable it.
+  - Configured `L0_V2-Stage-II-Handoff-wo_estimation` to call the old Stage-II-style mixed-reset path with `has_state_estimation=False`.
+- Remote verification after the final alignment:
+  - `py_compile` passed for changed command, reward, config, registry, and test files.
+  - `PYTHONPATH=. python -m unittest tests.test_l0_v2_sequential_handoff` passed: 4 tests.
+  - Config print confirmed the removed gates/rewards are absent and the intended `wo_estimation`/TN settings are present.
+- User corrected the resume source again: start from the latest remote Stage-I checkpoint, not the Stage-II `model_59998.pt`.
 - User chose to align the current Stage-II-like run with the earliest successful Stage-II setup and remove newer logic that was not present there.
 - Stopped the wrong handoff/dwell direction:
   - explicit 4s dwell before stable counts,

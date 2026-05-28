@@ -82,6 +82,44 @@
 - The user chose to drop in-episode handoff instead of shaping it further: match the G1 Stage-II pattern by training half get-up resets and half tracking resets, with no mode switch after an episode starts.
 - The L0_V2 `L0_V2-Stage-II-Sequential*` task ids are retained for compatibility, but on this branch they now mean explicit 50/50 mixed reset sampling with `sequential_handoff_enabled=False`.
 
+## 2026-05-28 Recovery-To-Tracking Handoff Investigation
+
+### Observed Behavior
+- Recovery alone: policy stands successfully from a low/fallen state.
+- Tracking alone: policy follows the motion with low body and anchor error.
+- Sequential recovery then tracking: policy hands off after standing, but tracking error remains high and the behavior appears as jumping.
+
+### Open Questions
+- What exact state or command reset occurs at handoff?
+- Does tracking begin at the motion phase matching the recovered physical pose?
+- Are base/root/anchor references discontinuous at handoff?
+- Does the policy receive enough state to disambiguate post-recovery tracking phase?
+- Are standing success thresholds too permissive, causing handoff before the robot is dynamically settled?
+
+### Emerging Hypothesis
+- The likely failure is not "cannot recover" or "cannot track", because isolated evals passed. The failure is probably a boundary-condition mismatch at handoff: robot state after get-up does not match the tracking reference frame/phase that becomes active.
+- The task name `L0_V2-Stage-II-Sequential*` is misleading: tests assert this config uses 50/50 mixed recovery/tracking resets and `sequential_handoff_enabled == False`. Training did not expose the policy to same-episode recovery-to-tracking handoff.
+- In both production command code and eval script, handoff changes the task mask and resets `time_steps` to `0`. This activates the start of the reference motion after the robot has recovered into whatever pose recovery produced, which can create a large command discontinuity.
+
+### Strong Candidate Causes
+1. **Not trained on the transition**: Stage-II-Sequential samples recovery and tracking starts separately, but does not train recovery episodes to become tracking episodes.
+2. **Reference phase discontinuity**: handoff resets the reference to motion frame 0 even if the recovered robot state is not close to frame 0.
+3. **Handoff readiness too weak**: current criterion is upper-body height ratio for N consecutive steps. It does not require low velocity, feet stable, body orientation close to reference, action target smoothness, or anchor/body/joint closeness.
+4. **Reward mode discontinuity**: recovery rewards/penalty scaling turn off and tracking rewards turn on abruptly when `is_standing_task` flips.
+
+### User Constraint Added
+- Handoff should not be allowed immediately when height first satisfies the threshold. A recovery env should run for at least 4 seconds before switching to tracking so the robot can settle.
+- `time_steps` should not be overloaded as recovery elapsed time because it also represents reference-motion phase. Add a separate recovery elapsed counter.
+
+### Superseded Fix Attempt
+- A minimal explicit handoff fix was implemented first: separate recovery elapsed counter, 4s dwell before stable counts, optional root velocity gates, and small recovery-settling penalties.
+- That direction was superseded by the user's later constraint: remove logic not present in the earliest successful Stage-II config.
+- The previous wrong finetune from Stage-II `model_59998.pt` was killed and should not be treated as the active experiment.
+
+### Current Implemented Configuration
+- The active task id `L0_V2-Stage-II-Handoff-wo_estimation` is a compatibility name, not a description of the active curriculum. It currently means old Stage-II-like mixed resets with `sequential_handoff_enabled=False`.
+- The deliberate differences from the earliest successful Stage-II setup are `wo_estimation`, explicit TN motor torque-speed clipping, disabled hard action target velocity clipping, and soft target-rate / target-jerk / actual motor overspeed penalties.
+
 ## 2026-05-28 Stage-II Alignment To Earliest Successful Run
 
 - The earliest successful Stage-II reference the user pointed to used `tracking_standing_weight=(1.0, 1.0)` and `tracking_standing_weight_initial=None`, which means 50/50 reset sampling without the current recovery-heavy curriculum.

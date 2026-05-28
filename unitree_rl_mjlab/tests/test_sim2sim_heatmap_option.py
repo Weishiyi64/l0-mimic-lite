@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import types
 from pathlib import Path
 
 
@@ -50,3 +51,67 @@ def test_heatmap_logs_are_allocated_only_when_enabled() -> None:
     assert enabled is not None
     assert enabled.torques.shape == (3, module.NUM_ACTIONS)
     assert enabled.velocities.shape == (3, module.NUM_ACTIONS)
+
+
+def test_heatmap_plot_uses_tn_envelope_when_tn_limits_are_enabled(tmp_path) -> None:
+    module = _load_module()
+    calls = []
+
+    fake_plot_module = types.ModuleType("plot_sim2sim_heatmap")
+
+    def fake_plot_joint_heatmaps(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    fake_plot_module.plot_joint_heatmaps = fake_plot_joint_heatmaps
+    original = sys.modules.get("plot_sim2sim_heatmap")
+    sys.modules["plot_sim2sim_heatmap"] = fake_plot_module
+    try:
+        logs = module._create_heatmap_logs(enabled=True, max_steps=1)
+        assert logs is not None
+        module._plot_heatmap_logs(
+            logs,
+            1,
+            tmp_path,
+            "tn_case",
+            use_tn_limits=True,
+        )
+    finally:
+        if original is None:
+            sys.modules.pop("plot_sim2sim_heatmap", None)
+        else:
+            sys.modules["plot_sim2sim_heatmap"] = original
+
+    assert len(calls) == 1
+    assert calls[0][1]["envelope"] == "tn"
+
+
+def test_heatmap_plot_uses_constant_envelope_without_tn_limits(tmp_path) -> None:
+    module = _load_module()
+    calls = []
+
+    fake_plot_module = types.ModuleType("plot_sim2sim_heatmap")
+
+    def fake_plot_joint_heatmaps(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    fake_plot_module.plot_joint_heatmaps = fake_plot_joint_heatmaps
+    original = sys.modules.get("plot_sim2sim_heatmap")
+    sys.modules["plot_sim2sim_heatmap"] = fake_plot_module
+    try:
+        logs = module._create_heatmap_logs(enabled=True, max_steps=1)
+        assert logs is not None
+        module._plot_heatmap_logs(
+            logs,
+            1,
+            tmp_path,
+            "constant_case",
+            use_tn_limits=False,
+        )
+    finally:
+        if original is None:
+            sys.modules.pop("plot_sim2sim_heatmap", None)
+        else:
+            sys.modules["plot_sim2sim_heatmap"] = original
+
+    assert len(calls) == 1
+    assert calls[0][1]["envelope"] == "constant"
