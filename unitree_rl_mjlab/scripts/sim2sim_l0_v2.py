@@ -85,6 +85,8 @@ class ObsLayout:
 class PolicyBundle:
     path: Path
     session: Any
+    motion_path: Path | None
+    motion_session: Any | None
     metadata: dict[str, str]
     obs_dim: int
     joint_names: list[str]
@@ -98,6 +100,11 @@ class PolicyBundle:
 class HeatmapLogs:
     torques: np.ndarray
     velocities: np.ndarray
+
+@dataclass(frozen=True)
+class OnnxPaths:
+    policy_path: Path
+    motion_path: Path | None = None
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -320,30 +327,55 @@ def _sensor(model, data, name: str) -> np.ndarray:
     s = int(model.sensor_adr[sid])
     return data.sensordata[s:s + int(model.sensor_dim[sid])].copy()
 
-def _find_onnx(run_dir: Path) -> Path:
+def _find_split_onnx(run_dir: Path) -> OnnxPaths | None:
+    policy_path = run_dir / "policy.onnx"
+    motion_path = run_dir / "motion.onnx"
+    if policy_path.exists() and motion_path.exists():
+        return OnnxPaths(policy_path=policy_path, motion_path=motion_path)
+    return None
+
+def _find_legacy_motion_policy_onnx(run_dir: Path) -> Path:
     cands = sorted(
         p for p in run_dir.glob("*.onnx")
-        if p.name != "policy.onnx" and not p.name.endswith(".data")
+        if p.name not in {"policy.onnx", "motion.onnx"} and not p.name.endswith(".data")
     )
     if not cands:
         raise FileNotFoundError(f"No ONNX in {run_dir}")
     return cands[-1]
 
-def _find_latest_onnx(root: Path) -> Path:
+def _find_onnx(run_dir: Path) -> Path:
+    return _find_legacy_motion_policy_onnx(run_dir)
+
+def _find_onnx_paths(run_dir: Path) -> OnnxPaths:
+    split = _find_split_onnx(run_dir)
+    if split is not None:
+        return split
+    return OnnxPaths(policy_path=_find_legacy_motion_policy_onnx(run_dir))
+
+def _find_latest_onnx_paths(root: Path) -> OnnxPaths:
     dirs = [p for p in root.iterdir() if p.is_dir()] if root.exists() else []
-    cands = []
+    cands: list[OnnxPaths] = []
     for d in dirs:
         try:
-            cands.append(_find_onnx(d))
+            cands.append(_find_onnx_paths(d))
         except FileNotFoundError:
             pass
     if not cands:
         raise FileNotFoundError(f"No ONNX under {root}")
-    return max(cands, key=lambda p: p.stat().st_mtime)
+    return max(
+        cands,
+        key=lambda p: max(
+            p.policy_path.stat().st_mtime,
+            p.motion_path.stat().st_mtime if p.motion_path is not None else 0.0,
+        ),
+    )
+
+def _find_latest_onnx(root: Path) -> Path:
+    return _find_latest_onnx_paths(root).policy_path
 
 # ── ONNX loader ──────────────────────────────────────────────────────────────
 
-def load_policy(path: Path) -> PolicyBundle:
+def load_policy(path: Path, motion_path: Path | None = None) -> PolicyBundle:
     import onnxruntime
     model = onnx.load(path)
     md = {p.key: p.value for p in model.metadata_props}
@@ -362,24 +394,60 @@ def load_policy(path: Path) -> PolicyBundle:
     damp = _l0_v2_damping_for_joints(jnames)
 
     sess = onnxruntime.InferenceSession(str(path))
+    motion_sess = onnxruntime.InferenceSession(str(motion_path)) if motion_path else None
     inames = {i.name for i in sess.get_inputs()}
     onames = {o.name for o in sess.get_outputs()}
-    for n in ("obs", "time_step"):
-        if n not in inames:
-            raise RuntimeError(f"Missing input '{n}'")
-    for n in ("actions", "joint_pos", "joint_vel", "body_pos_w", "body_quat_w"):
-        if n not in onames:
-            raise RuntimeError(f"Missing output '{n}'")
+    if "obs" not in inames:
+        raise RuntimeError(f"Missing input 'obs' in {path}")
+    if "actions" not in onames:
+        raise RuntimeError(f"Missing output 'actions' in {path}")
+    ref_input_names = inames
+    ref_output_names = onames
+    ref_path = path
+    if motion_sess is not None:
+        ref_input_names = {i.name for i in motion_sess.get_inputs()}
+        ref_output_names = {o.name for o in motion_sess.get_outputs()}
+        ref_path = motion_path
+    else:
+        if "time_step" not in inames:
+            raise RuntimeError(
+                f"Missing input 'time_step' in {path}; pass --motion-path for split ONNX"
+            )
+    if "time_step" not in ref_input_names:
+        raise RuntimeError(f"Missing input 'time_step' in {ref_path}")
+    for n in ("joint_pos", "joint_vel", "body_pos_w", "body_quat_w"):
+        if n not in ref_output_names:
+            raise RuntimeError(f"Missing output '{n}' in {ref_path}")
 
     odim = next(i for i in sess.get_inputs() if i.name == "obs").shape[-1]
     layout = ObsLayout.from_names(
         md["observation_names"].split(","), num_actions=na, mc_dim=na * 2,
     )
     return PolicyBundle(
-        path=path, session=sess, metadata=md, obs_dim=int(odim),
+        path=path, session=sess, motion_path=motion_path, motion_session=motion_sess,
+        metadata=md, obs_dim=int(odim),
         joint_names=jnames, default_pos=dpos, stiffness=stiff,
         damping=damp, action_scale=asc, layout=layout,
     )
+
+def _time_step_input(time_step: int) -> dict[str, np.ndarray]:
+    return {"time_step": np.array([[float(time_step)]], np.float32)}
+
+def run_motion_reference(bundle: PolicyBundle, time_step: int):
+    session = bundle.motion_session or bundle.session
+    feed = _time_step_input(time_step)
+    if bundle.motion_session is None:
+        feed["obs"] = np.zeros((1, bundle.obs_dim), np.float32)
+    return session.run(
+        ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
+        feed,
+    )
+
+def run_policy_actions(bundle: PolicyBundle, obs: np.ndarray, time_step: int) -> np.ndarray:
+    feed = {"obs": obs.reshape(1, -1).astype(np.float32)}
+    if bundle.motion_session is None:
+        feed.update(_time_step_input(time_step))
+    return bundle.session.run(["actions"], feed)[0].reshape(-1).astype(np.float32)
 
 # ── Init state helpers ───────────────────────────────────────────────────────
 
@@ -408,15 +476,22 @@ def _load_recovery(file: Path, rng, state_id=None):
 # ── Core simulation ──────────────────────────────────────────────────────────
 
 def run(args):
-    pol_path = _resolve(args.policy_path) if args.policy_path else (
-        _find_onnx(_resolve(args.run_dir)) if args.run_dir else
-        _find_latest_onnx(_resolve(args.log_root))
-    )
+    if args.policy_path:
+        onnx_paths = OnnxPaths(
+            policy_path=_resolve(args.policy_path),
+            motion_path=_resolve(args.motion_path) if args.motion_path else None,
+        )
+    elif args.run_dir:
+        onnx_paths = _find_onnx_paths(_resolve(args.run_dir))
+    else:
+        onnx_paths = _find_latest_onnx_paths(_resolve(args.log_root))
+    pol_path = onnx_paths.policy_path
+    motion_path = onnx_paths.motion_path
     xml_path = _resolve(args.xml_path)
     if not xml_path.exists():
         raise FileNotFoundError(f"MJCF not found: {xml_path}")
 
-    b = load_policy(pol_path)
+    b = load_policy(pol_path, motion_path)
     if sorted(b.joint_names) != sorted(JOINT_NAMES_MJ):
         raise RuntimeError("ONNX joint names don't match MJCF")
 
@@ -427,11 +502,7 @@ def run(args):
 
     rng = np.random.default_rng(args.seed)
     start = max(0, args.start_step)
-    m0 = b.session.run(
-        ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
-        {"obs": np.zeros((1, b.obs_dim), np.float32),
-         "time_step": np.array([[float(start)]], np.float32)},
-    )
+    m0 = run_motion_reference(b, start)
     rp0, rq0 = m0[2][0, 0], m0[3][0, 0]
 
     rec_id = None
@@ -516,11 +587,7 @@ def run(args):
             _write_heatmap_sample(heatmap_logs, t, d.ctrl, d.qvel[6:])
             heatmap_steps = t + 1
 
-            ref = b.session.run(
-                ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
-                {"obs": np.zeros((1, b.obs_dim), np.float32),
-                 "time_step": np.array([[float(mt)]], np.float32)},
-            )
+            ref = run_motion_reference(b, mt)
             rjp, rjv = ref[0][0].astype(np.float32), ref[1][0].astype(np.float32)
             rbp, rbq = ref[2][0].astype(np.float32), ref[3][0].astype(np.float32)
 
@@ -542,10 +609,7 @@ def run(args):
             for n in b.layout.names:
                 obs[b.layout.slices[n]] = vals[n]
 
-            act = b.session.run(["actions"], {
-                "obs": obs.reshape(1, -1).astype(np.float32),
-                "time_step": np.array([[float(mt)]], np.float32),
-            })[0].reshape(-1).astype(np.float32)
+            act = run_policy_actions(b, obs, mt)
             desired_tgt = _isaac_to_mj(act * b.action_scale + b.default_pos,
                                        b.joint_names, JOINT_NAMES_MJ)
             tgt = _select_target_position(
@@ -619,6 +683,8 @@ def run(args):
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser("MuJoCo sim2sim for L0_V2 ONNX policies")
     p.add_argument("--policy-path", type=Path)
+    p.add_argument("--motion-path", type=Path,
+                   help="Reference-only ONNX for split policy/motion export")
     p.add_argument("--run-dir", type=Path)
     p.add_argument("--log-root", type=Path, default=DEFAULT_LOG_ROOT)
     p.add_argument("--xml-path", type=Path, default=DEFAULT_XML)

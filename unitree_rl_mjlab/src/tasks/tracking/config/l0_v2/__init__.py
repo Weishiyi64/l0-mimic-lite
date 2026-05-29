@@ -100,6 +100,14 @@ for task_id, env_cfg, play_env_cfg, runner_cls in (
     MotionTrackingOnPolicyRunner,
   ),
   (
+    "L0_V2-Stage-III-Stabilize-wo_estimation",
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_stabilize_wo_estimation(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_stabilize_wo_estimation(
+      play=True,
+    ),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
     "L0_V2-Stage-III-Distill",
     l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(),
     l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(play=True),

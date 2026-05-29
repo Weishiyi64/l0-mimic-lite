@@ -717,6 +717,10 @@ class MotionStandingCommand(MotionCommand):
       device=self.device,
       dtype=torch.long,
     )
+    self._set_task_conditioned_terrain_origins(
+      torch.arange(self.num_envs, device=self.device),
+      self.is_standing_task,
+    )
 
   def _update_metrics(self):
     super()._update_metrics()
@@ -809,6 +813,32 @@ class MotionStandingCommand(MotionCommand):
       num_samples=num_samples,
       replacement=True,
     ).bool()
+
+  def _set_task_conditioned_terrain_origins(
+    self,
+    env_ids: torch.Tensor,
+    recovery_mask: torch.Tensor,
+  ) -> None:
+    if not self.cfg.task_conditioned_terrain_origins:
+      return
+    terrain = self._env.scene.terrain
+    if terrain is None or terrain.terrain_origins is None:
+      return
+
+    terrain.randomize_env_origins(env_ids)
+    recovery_env_ids = env_ids[recovery_mask]
+    if recovery_env_ids.numel() == 0:
+      return
+
+    flat_col = min(
+      max(0, int(self.cfg.recovery_terrain_type)),
+      terrain.terrain_origins.shape[1] - 1,
+    )
+    terrain.terrain_levels[recovery_env_ids] = 0
+    terrain.terrain_types[recovery_env_ids] = flat_col
+    terrain.env_origins[recovery_env_ids] = terrain.terrain_origins[
+      0, flat_col
+    ]
 
   def _update_sequential_handoff(
     self,
@@ -910,6 +940,7 @@ class MotionStandingCommand(MotionCommand):
 
     reset_standing_indices = self._sample_recovery_mask(env_ids.numel())
     self.is_standing_task[env_ids] = reset_standing_indices
+    self._set_task_conditioned_terrain_origins(env_ids, reset_standing_indices)
 
     root_pos = self.body_pos_w[:, 0].clone()
     root_ori = self.body_quat_w[:, 0].clone()
@@ -1147,6 +1178,8 @@ class MotionStandingCommandCfg(MotionCommandCfg):
   sequential_handoff_height_ratio_threshold: float = 0.8
   sequential_handoff_stable_steps: int = 25
   sequential_handoff_reset_time_steps: bool = True
+  task_conditioned_terrain_origins: bool = False
+  recovery_terrain_type: int = 0
 
   def build(self, env: ManagerBasedRlEnv) -> MotionStandingCommand:
     return MotionStandingCommand(self, env)

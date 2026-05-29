@@ -409,6 +409,26 @@ def penalty_xy_rate_before_stand(
   error = torch.norm(command.prev_anchor_pos[...,:2] - command.robot_anchor_pos_w[...,:2], dim=1)
   diff = torch.norm((command.body_pos_relative_w[:, command.shoulders_indexes, 2] - command.robot_body_pos_w[:, command.shoulders_indexes, 2]), dim=-1)
   return torch.where(diff > stand_threshold, error, torch.tensor(0.0, device=error.device, dtype=error.dtype))
+
+def penalty_root_vertical_velocity(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  velocity_margin: float = 0.0,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  z_vel = command.robot_anchor_lin_vel_w[:, 2].abs()
+  return torch.square(torch.relu(z_vel - float(velocity_margin)))
+
+def penalty_root_roll_pitch_ang_vel(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  angular_velocity_margin: float = 0.0,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  roll_pitch_ang_vel = torch.norm(command.robot_anchor_ang_vel_w[:, :2], dim=-1)
+  return torch.square(
+    torch.relu(roll_pitch_ang_vel - float(angular_velocity_margin))
+  )
   
 def penalty_action_rate_before_stand(
   env: ManagerBasedRlEnv,

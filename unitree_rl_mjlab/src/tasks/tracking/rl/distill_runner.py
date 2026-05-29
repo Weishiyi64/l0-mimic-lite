@@ -30,6 +30,8 @@ from mjlab.rl.exporter_utils import attach_metadata_to_onnx, get_base_metadata
 from mjlab.tasks.tracking.mdp import MotionCommand
 
 from .runner import _OnnxMotionModel
+from .runner import _OnnxMotionReferenceModel
+from .runner import _maybe_apply_l0_v2_export_metadata
 
 
 class MotionDistillRunner:
@@ -443,6 +445,40 @@ class MotionDistillRunner:
       dynamo=False,
     )
 
+    self.attach_export_metadata(path, filename)
+
+  def export_motion_reference_to_onnx(
+    self, path: str, filename: str = "motion.onnx", verbose: bool = False
+  ) -> None:
+    os.makedirs(path, exist_ok=True)
+    cmd = cast(
+      MotionCommand, self.env.unwrapped.command_manager.get_term("motion")
+    )
+    model = _OnnxMotionReferenceModel(cmd.motion)
+    model.to("cpu")
+    model.eval()
+    time_step = torch.zeros(1, 1)
+    torch.onnx.export(
+      model,
+      (time_step,),
+      os.path.join(path, filename),
+      export_params=True,
+      opset_version=18,
+      verbose=verbose,
+      input_names=["time_step"],
+      output_names=[
+        "joint_pos",
+        "joint_vel",
+        "body_pos_w",
+        "body_quat_w",
+        "body_lin_vel_w",
+        "body_ang_vel_w",
+      ],
+      dynamic_axes={},
+      dynamo=False,
+    )
+
+  def attach_export_metadata(self, path: str, filename: str) -> None:
     run_name = (
       wandb.run.name
       if getattr(self.logger, "logger_type", None) == "wandb" and wandb.run
@@ -458,4 +494,5 @@ class MotionDistillRunner:
         "body_names": list(motion_term.cfg.body_names),
       }
     )
+    metadata = _maybe_apply_l0_v2_export_metadata(metadata)
     attach_metadata_to_onnx(os.path.join(path, filename), metadata)

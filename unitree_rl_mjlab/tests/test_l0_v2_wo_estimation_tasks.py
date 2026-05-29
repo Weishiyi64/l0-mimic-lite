@@ -177,7 +177,7 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
       motion_cmd.upper_body_height_body_names,
     )
 
-  def test_stage_iii_adds_soft_speed_refinement_without_hard_limits(self):
+  def test_stage_iii_wo_estimation_extends_active_stage_ii_with_robustness(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import load_env_cfg
     from src.assets.robots import (
@@ -186,6 +186,7 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     )
     from src.tasks.tracking import mdp
 
+    stage_ii = load_env_cfg("L0_V2-Stage-II-Handoff-wo_estimation")
     cfg = load_env_cfg("L0_V2-Stage-III-wo_estimation")
 
     action = cfg.actions["joint_pos"]
@@ -198,47 +199,10 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     self.assertEqual(all_motor.params["asset_cfg"].joint_names, (".*",))
     self.assertEqual(all_motor.params["velocity_limit"], L0_V2_ACTION_VELOCITY_LIMIT)
     self.assertEqual(all_motor.params["effort_limit"], L0_V2_ACTION_EFFORT_LIMIT)
-    self.assertTrue(all_motor.params["recovery_only"])
-    self.assertEqual(all_motor.params["start_scale"], 0.85)
+    self.assertEqual(all_motor.params["start_scale"], 0.0)
     self.assertEqual(all_motor.params["end_scale"], 1.0)
-    self.assertEqual(all_motor.params["success_threshold"], 0.85)
-    self.assertEqual(all_motor.params["ema_alpha"], 0.002)
-    self.assertEqual(all_motor.params["warmup_steps"], 0)
-    self.assertEqual(
-      all_motor.params["curriculum_start_step_name"],
-      "_stage_iii_finetune_speed_curriculum_start_step",
-    )
+    self.assertEqual(all_motor.params["success_threshold"], 0.8)
     self.assertLess(all_motor.weight, 0.0)
-
-    leg_motor = cfg.rewards["soft_leg_motor_overspeed"]
-    self.assertIs(leg_motor.func, mdp.penalty_active_motor_overspeed_with_success_curriculum)
-    self.assertEqual(
-      leg_motor.params["asset_cfg"].joint_names,
-      (
-        "right_knee_joint",
-        "left_knee_joint",
-        "left_hip_roll_joint",
-        "right_hip_roll_joint",
-        "left_hip_pitch_joint",
-      ),
-    )
-    self.assertTrue(leg_motor.params["recovery_only"])
-    self.assertLess(leg_motor.weight, all_motor.weight)
-
-    shoulder_motor = cfg.rewards["soft_shoulder_motor_overspeed"]
-    self.assertIs(shoulder_motor.func, mdp.penalty_active_motor_overspeed_with_success_curriculum)
-    self.assertEqual(
-      shoulder_motor.params["asset_cfg"].joint_names,
-      (
-        "right_shoulder_pitch_joint",
-        "left_shoulder_pitch_joint",
-        "left_shoulder_roll_joint",
-        "right_shoulder_roll_joint",
-      ),
-    )
-    self.assertTrue(shoulder_motor.params["recovery_only"])
-    self.assertLess(shoulder_motor.weight, 0.0)
-    self.assertGreater(shoulder_motor.weight, leg_motor.weight)
 
     target_rate = cfg.rewards["soft_target_rate_overspeed"]
     self.assertIs(target_rate.func, mdp.penalty_action_target_rate_overspeed)
@@ -252,110 +216,108 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     self.assertEqual(target_jerk.params["jerk_margin"], 1.0)
     self.assertLess(target_jerk.weight, target_rate.weight)
 
-    self.assertIn("reward_recovery_standing_success", cfg.rewards)
-    self.assertIn("reward_recovery_upper_body_height_progress", cfg.rewards)
-
-    critical_velocity = cfg.rewards["soft_critical_joint_velocity_overspeed"]
-    self.assertIs(critical_velocity.func, mdp.penalty_joint_velocity_overspeed_with_success_curriculum)
+    self.assertNotIn("reward_recovery_standing_success", cfg.rewards)
+    self.assertNotIn("reward_recovery_upper_body_height_progress", cfg.rewards)
     self.assertEqual(
-      critical_velocity.params["asset_cfg"].joint_names,
-      (
-        "right_knee_joint",
-        "right_hip_roll_joint",
-        "left_hip_roll_joint",
-        "left_hip_pitch_joint",
-        "right_hip_pitch_joint",
-        "left_knee_joint",
-      ),
+      cfg.commands["motion"].tracking_standing_weight,
+      stage_ii.commands["motion"].tracking_standing_weight,
     )
-    self.assertTrue(critical_velocity.params["recovery_only"])
-    self.assertEqual(critical_velocity.params["velocity_margin"], 1.0)
-    self.assertLess(critical_velocity.weight, leg_motor.weight)
-
+    self.assertEqual(cfg.commands["motion"].tracking_standing_weight, (1.0, 1.0))
+    self.assertIsNone(cfg.commands["motion"].tracking_standing_weight_initial)
+    self.assertTrue(cfg.commands["motion"].task_conditioned_terrain_origins)
+    self.assertEqual(cfg.commands["motion"].recovery_terrain_type, 0)
+    self.assertFalse(cfg.commands["motion"].sequential_handoff_enabled)
+    self.assertEqual(cfg.commands["motion"].pose_range, {})
+    self.assertEqual(cfg.commands["motion"].velocity_range, {})
+    self.assertEqual(cfg.scene.terrain.terrain_type, "generator")
+    terrains = cfg.scene.terrain.terrain_generator.sub_terrains
+    self.assertEqual(terrains["flat"].proportion, 0.50)
+    self.assertEqual(terrains["stairs_ascending"].step_height_range, (0.0, 0.03))
+    self.assertEqual(terrains["random_grid"].grid_height_range, (0.0, 0.02))
+    self.assertNotIn("terrain", cfg.events)
+    self.assertNotIn("push_robot", cfg.events)
     self.assertIn("motion_global_root_pos", cfg.rewards)
     self.assertIn("motion_body_pos", cfg.rewards)
     self.assertIn("motion_body_lin_vel", cfg.rewards)
+    self.assertEqual(set(cfg.rewards), set(stage_ii.rewards))
+    self.assertEqual(cfg.rewards["motion_body_pos"].weight, stage_ii.rewards["motion_body_pos"].weight)
+    self.assertEqual(
+      cfg.rewards["motion_body_pos"].params["std"],
+      stage_ii.rewards["motion_body_pos"].params["std"],
+    )
     self.assertNotIn("reward_recovery_reference_start_pose", cfg.rewards)
 
-  def test_stage_iii_finetune_folds_in_recovery_spike_suppression(self):
+  def test_stage_iii_wo_estimation_does_not_reintroduce_heavy_recovery_spike_rewards(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import load_env_cfg
-    from src.tasks.tracking import mdp
 
     cfg = load_env_cfg("L0_V2-Stage-III-wo_estimation")
 
-    for reward_name in (
-      "soft_active_motor_overspeed",
-      "soft_leg_motor_overspeed",
-      "soft_shoulder_motor_overspeed",
-    ):
-      reward = cfg.rewards[reward_name]
-      self.assertEqual(reward.params["start_scale"], 0.85)
-      self.assertEqual(reward.params["warmup_steps"], 0)
-      self.assertEqual(
-        reward.params["curriculum_start_step_name"],
-        "_stage_iii_finetune_speed_curriculum_start_step",
-      )
-
+    self.assertIn("soft_active_motor_overspeed", cfg.rewards)
     self.assertNotIn("soft_right_hip_roll_max_velocity_overspeed", cfg.rewards)
     self.assertNotIn("soft_right_hip_roll_target_jerk_overspeed", cfg.rewards)
-
-    core_topk = cfg.rewards["soft_critical_topk_joint_velocity_overspeed"]
-    self.assertIs(core_topk.func, mdp.penalty_joint_velocity_overspeed_with_success_curriculum)
-    self.assertEqual(core_topk.params["aggregation"], "topk_mean")
-    self.assertEqual(core_topk.params["top_k"], 2)
-    self.assertEqual(core_topk.params["velocity_margin"], 0.95)
-
-    global_topk = cfg.rewards["soft_global_topk_joint_velocity_overspeed"]
-    self.assertIs(global_topk.func, mdp.penalty_joint_velocity_overspeed_with_success_curriculum)
-    self.assertEqual(global_topk.params["aggregation"], "topk_mean")
-    self.assertEqual(global_topk.params["top_k"], 3)
-    self.assertEqual(global_topk.params["velocity_margin"], 0.9)
-
+    self.assertNotIn("soft_leg_motor_overspeed", cfg.rewards)
+    self.assertNotIn("soft_shoulder_motor_overspeed", cfg.rewards)
+    self.assertNotIn("soft_critical_topk_joint_velocity_overspeed", cfg.rewards)
+    self.assertNotIn("soft_global_topk_joint_velocity_overspeed", cfg.rewards)
+    self.assertNotIn("soft_critical_joint_velocity_overspeed", cfg.rewards)
+    self.assertNotIn("soft_remaining_spike_max_velocity_overspeed", cfg.rewards)
     self.assertNotIn("soft_remaining_spike_target_jerk_overspeed", cfg.rewards)
-
-    leg_joints = (
-      "left_hip_roll_joint",
-      "right_hip_roll_joint",
-      "left_hip_pitch_joint",
-      "right_hip_pitch_joint",
-      "right_knee_joint",
-      "left_knee_joint",
-    )
-    arm_joints = (
-      "left_shoulder_pitch_joint",
-      "right_shoulder_pitch_joint",
-      "left_shoulder_roll_joint",
-      "right_shoulder_roll_joint",
-      "left_elbow_roll_joint",
-      "right_elbow_roll_joint",
-    )
-
-    leg_max = cfg.rewards["soft_stage_iii_finetune_leg_max_velocity_overspeed"]
-    self.assertIs(leg_max.func, mdp.penalty_joint_velocity_overspeed_with_success_curriculum)
-    self.assertEqual(leg_max.params["asset_cfg"].joint_names, leg_joints)
-    self.assertEqual(leg_max.params["aggregation"], "max")
-    self.assertEqual(leg_max.params["velocity_margin"], 0.85)
-    self.assertLessEqual(leg_max.weight, -4.0)
-
-    arm_max = cfg.rewards["soft_stage_iii_finetune_arm_max_velocity_overspeed"]
-    self.assertIs(arm_max.func, mdp.penalty_joint_velocity_overspeed_with_success_curriculum)
-    self.assertEqual(arm_max.params["asset_cfg"].joint_names, arm_joints)
-    self.assertEqual(arm_max.params["aggregation"], "max")
-    self.assertEqual(arm_max.params["velocity_margin"], 0.55)
-    self.assertLess(arm_max.weight, leg_max.weight)
-
-    leg_topk = cfg.rewards["soft_stage_iii_finetune_leg_topk_velocity_overspeed"]
-    self.assertEqual(leg_topk.params["aggregation"], "topk_mean")
-    self.assertEqual(leg_topk.params["top_k"], 3)
-    self.assertEqual(leg_topk.params["velocity_margin"], 0.9)
-
-    arm_topk = cfg.rewards["soft_stage_iii_finetune_arm_topk_velocity_overspeed"]
-    self.assertEqual(arm_topk.params["aggregation"], "topk_mean")
-    self.assertEqual(arm_topk.params["top_k"], 3)
-    self.assertEqual(arm_topk.params["velocity_margin"], 0.6)
-
+    self.assertNotIn("soft_stage_iii_finetune_leg_max_velocity_overspeed", cfg.rewards)
+    self.assertNotIn("soft_stage_iii_finetune_leg_topk_velocity_overspeed", cfg.rewards)
+    self.assertNotIn("soft_stage_iii_finetune_arm_max_velocity_overspeed", cfg.rewards)
+    self.assertNotIn("soft_stage_iii_finetune_arm_topk_velocity_overspeed", cfg.rewards)
     self.assertNotIn("soft_stage_iii_finetune_arm_target_jerk_overspeed", cfg.rewards)
+
+  def test_stage_iii_stabilize_wo_estimation_is_flat_smoothness_finetune(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg, list_tasks
+
+    stage_ii = load_env_cfg("L0_V2-Stage-II-Handoff-wo_estimation")
+    cfg = load_env_cfg("L0_V2-Stage-III-Stabilize-wo_estimation")
+    motion_cmd = cfg.commands["motion"]
+
+    self.assertIn("L0_V2-Stage-III-Stabilize-wo_estimation", set(list_tasks()))
+    self.assertEqual(cfg.scene.terrain.terrain_type, "plane")
+    self.assertNotIn("terrain", cfg.events)
+    self.assertNotIn("push_robot", cfg.events)
+    self.assertEqual(motion_cmd.tracking_standing_weight, (1.0, 1.0))
+    self.assertIsNone(motion_cmd.tracking_standing_weight_initial)
+    self.assertFalse(motion_cmd.sequential_handoff_enabled)
+    self.assertFalse(motion_cmd.task_conditioned_terrain_origins)
+    self.assertEqual(motion_cmd.pose_range, {})
+    self.assertEqual(motion_cmd.velocity_range, {})
+    self.assertEqual(
+      set(stage_ii.rewards) | {
+        "penalty_root_vertical_velocity",
+        "penalty_root_roll_pitch_ang_vel",
+      },
+      set(cfg.rewards),
+    )
+
+    self.assertLess(cfg.rewards["action_rate_l2"].weight, stage_ii.rewards["action_rate_l2"].weight)
+    self.assertGreater(
+      cfg.rewards["action_rate_l2"].params["recovery_scale"],
+      stage_ii.rewards["action_rate_l2"].params["recovery_scale"],
+    )
+    self.assertLess(
+      cfg.rewards["soft_target_rate_overspeed"].weight,
+      stage_ii.rewards["soft_target_rate_overspeed"].weight,
+    )
+    self.assertLess(
+      cfg.rewards["soft_target_jerk_overspeed"].weight,
+      stage_ii.rewards["soft_target_jerk_overspeed"].weight,
+    )
+    self.assertEqual(cfg.rewards["soft_target_rate_overspeed"].params["velocity_margin"], 0.8)
+    self.assertEqual(cfg.rewards["soft_target_jerk_overspeed"].params["jerk_margin"], 0.6)
+    self.assertEqual(cfg.rewards["soft_target_jerk_overspeed"].params["top_k"], 5)
+    self.assertGreater(cfg.rewards["soft_target_jerk_overspeed"].params["warmup_steps"], 0)
+    self.assertLess(
+      cfg.rewards["soft_active_motor_overspeed"].weight,
+      stage_ii.rewards["soft_active_motor_overspeed"].weight,
+    )
+    self.assertNotIn("soft_stage_iii_finetune_leg_max_velocity_overspeed", cfg.rewards)
+    self.assertNotIn("soft_global_topk_joint_velocity_overspeed", cfg.rewards)
 
   def test_stage_i_recovery_allows_slower_smoother_getup(self):
     cfg, termination = self._tracking_failure_termination(

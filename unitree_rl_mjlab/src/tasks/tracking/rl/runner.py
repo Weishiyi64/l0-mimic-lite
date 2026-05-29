@@ -1,4 +1,5 @@
 import os
+import re
 from typing import cast
 
 import torch
@@ -85,6 +86,40 @@ def _migrate_loaded_actor_if_needed(
   return True
 
 
+def _maybe_apply_l0_v2_export_metadata(
+  metadata: dict[str, list | str | float],
+) -> dict[str, list | str | float]:
+  """Patch L0_V2 torque-motor metadata with software PD actuator gains."""
+  joint_names = metadata.get("joint_names")
+  if not isinstance(joint_names, list):
+    return metadata
+  try:
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_ARTICULATION
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_JOINT_TORQUE_LIMITS
+  except Exception:
+    return metadata
+  if set(joint_names) != set(L0_V2_JOINT_TORQUE_LIMITS):
+    return metadata
+
+  def _actuator_for_joint(name: str):
+    matches = [
+      actuator
+      for actuator in L0_V2_ARTICULATION.actuators
+      if any(re.fullmatch(pattern, name) for pattern in actuator.target_names_expr)
+    ]
+    if len(matches) != 1:
+      return None
+    return matches[0]
+
+  actuators = [_actuator_for_joint(str(name)) for name in joint_names]
+  if any(actuator is None for actuator in actuators):
+    return metadata
+  patched = dict(metadata)
+  patched["joint_stiffness"] = [float(actuator.stiffness) for actuator in actuators]
+  patched["joint_damping"] = [float(actuator.damping) for actuator in actuators]
+  return patched
+
+
 class _OnnxMotionModel(nn.Module):
   """ONNX-exportable model that wraps the policy and bundles motion reference data."""
 
@@ -105,6 +140,33 @@ class _OnnxMotionModel(nn.Module):
     )
     return (
       self.policy(x),
+      self.joint_pos[time_step_clamped],  # type: ignore[index]
+      self.joint_vel[time_step_clamped],  # type: ignore[index]
+      self.body_pos_w[time_step_clamped],  # type: ignore[index]
+      self.body_quat_w[time_step_clamped],  # type: ignore[index]
+      self.body_lin_vel_w[time_step_clamped],  # type: ignore[index]
+      self.body_ang_vel_w[time_step_clamped],  # type: ignore[index]
+    )
+
+
+class _OnnxMotionReferenceModel(nn.Module):
+  """ONNX-exportable model that returns only reference motion tensors."""
+
+  def __init__(self, motion):
+    super().__init__()
+    self.register_buffer("joint_pos", motion.joint_pos.to("cpu"))
+    self.register_buffer("joint_vel", motion.joint_vel.to("cpu"))
+    self.register_buffer("body_pos_w", motion.body_pos_w.to("cpu"))
+    self.register_buffer("body_quat_w", motion.body_quat_w.to("cpu"))
+    self.register_buffer("body_lin_vel_w", motion.body_lin_vel_w.to("cpu"))
+    self.register_buffer("body_ang_vel_w", motion.body_ang_vel_w.to("cpu"))
+    self.time_step_total: int = self.joint_pos.shape[0]  # type: ignore[index]
+
+  def forward(self, time_step):
+    time_step_clamped = torch.clamp(
+      time_step.long().squeeze(-1), max=self.time_step_total - 1
+    )
+    return (
       self.joint_pos[time_step_clamped],  # type: ignore[index]
       self.joint_vel[time_step_clamped],  # type: ignore[index]
       self.body_pos_w[time_step_clamped],  # type: ignore[index]
@@ -159,14 +221,40 @@ class MotionTrackingOnPolicyRunner(MjlabOnPolicyRunner):
       dynamo=False,
     )
 
-  def save(self, path: str, infos=None):
-    super().save(path, infos)
-    policy_path = path.split("model")[0]
-    filename = policy_path.split("/")[-2] + ".onnx"
-    self.export_motion_policy_to_onnx(policy_path, filename)
-    self.export_policy_to_onnx(policy_path, "policy.onnx")
+  def export_motion_reference_to_onnx(
+    self, path: str, filename: str = "motion.onnx", verbose: bool = False
+  ) -> None:
+    os.makedirs(path, exist_ok=True)
+    cmd = cast(MotionCommand, self.env.unwrapped.command_manager.get_term("motion"))
+    model = _OnnxMotionReferenceModel(cmd.motion)
+    model.to("cpu")
+    model.eval()
+    time_step = torch.zeros(1, 1)
+    torch.onnx.export(
+      model,
+      (time_step,),
+      os.path.join(path, filename),
+      export_params=True,
+      opset_version=18,
+      verbose=verbose,
+      input_names=["time_step"],
+      output_names=[
+        "joint_pos",
+        "joint_vel",
+        "body_pos_w",
+        "body_quat_w",
+        "body_lin_vel_w",
+        "body_ang_vel_w",
+      ],
+      dynamic_axes={},
+      dynamo=False,
+    )
+
+  def attach_export_metadata(self, path: str, filename: str) -> None:
     run_name: str = (
-      wandb.run.name if self.logger.logger_type == "wandb" and wandb.run else "local"
+      wandb.run.name
+      if getattr(self.logger, "logger_type", None) == "wandb" and wandb.run
+      else "local"
     )  # type: ignore[assignment]
     metadata = get_base_metadata(self.env.unwrapped, run_name)
     motion_term = cast(
@@ -178,7 +266,16 @@ class MotionTrackingOnPolicyRunner(MjlabOnPolicyRunner):
         "body_names": list(motion_term.cfg.body_names),
       }
     )
-    attach_metadata_to_onnx(os.path.join(policy_path, filename), metadata)
+    metadata = _maybe_apply_l0_v2_export_metadata(metadata)
+    attach_metadata_to_onnx(os.path.join(path, filename), metadata)
+
+  def save(self, path: str, infos=None):
+    super().save(path, infos)
+    policy_path = path.split("model")[0]
+    filename = policy_path.split("/")[-2] + ".onnx"
+    self.export_motion_policy_to_onnx(policy_path, filename)
+    self.export_policy_to_onnx(policy_path, "policy.onnx")
+    self.attach_export_metadata(policy_path, filename)
     if self.logger.logger_type in ["wandb"]:
       wandb.save(policy_path + filename, base_path=os.path.dirname(policy_path))
       if self.registry_name is not None:

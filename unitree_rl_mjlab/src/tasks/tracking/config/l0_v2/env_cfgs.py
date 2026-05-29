@@ -7,6 +7,13 @@ from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
 from mjlab.tasks.tracking.mdp import MotionCommandCfg
+from mjlab.terrains import TerrainEntityCfg, TerrainGeneratorCfg
+from mjlab.terrains.primitive_terrains import (
+  BoxFlatTerrainCfg,
+  BoxInvertedPyramidStairsTerrainCfg,
+  BoxPyramidStairsTerrainCfg,
+  BoxRandomGridTerrainCfg,
+)
 from src.assets.robots import (
   L0_V2_ACTION_EFFORT_LIMIT,
   L0_V2_ACTION_SCALE,
@@ -124,6 +131,14 @@ L0_V2_SMOOTH_ACTION_RATE_WEIGHT = -1.2e-1
 L0_V2_SOFT_TARGET_RATE_WEIGHT = -5.0e-2
 L0_V2_SOFT_TARGET_JERK_WEIGHT = -8.0e-2
 L0_V2_SOFT_TARGET_EXCESS_CAP = 4.0
+STAGE_III_STABILIZE_ACTION_RATE_WEIGHT = -1.8e-1
+STAGE_III_STABILIZE_TARGET_RATE_WEIGHT = -1.2e-1
+STAGE_III_STABILIZE_TARGET_JERK_WEIGHT = -2.0e-1
+STAGE_III_STABILIZE_ACTIVE_MOTOR_WEIGHT = -3.0e-1
+STAGE_III_STABILIZE_WARMUP_STEPS = 60000
+STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME = (
+  "_stage_iii_stabilize_smooth_curriculum_start_step"
+)
 STAGE_I_ACTION_VELOCITY_LIMIT: dict[str, float] = {
   joint_pattern: limit * 2.0
   for joint_pattern, limit in L0_V2_ACTION_VELOCITY_LIMIT.items()
@@ -861,10 +876,159 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  return l0_v2_flat_tracking_standing_env_cfg_stage_III(
-    has_state_estimation=has_state_estimation,
+  """Stage-III task-conditioned terrain adaptation (wo_estimation variant).
+
+  Builds on the active Stage-II handoff/aligned config and adds only:
+  - Low-difficulty terrain randomization for tracking resets.
+  - Flat terrain origins for recovery resets.
+  - Removes motion_anchor_pos_b and base_lin_vel from actor obs.
+
+  The fall recovery init states were generated for flat ground; putting them
+  directly on stairs/random-grid terrain destabilized PPO and damaged the mimic
+  policy. This cut keeps recovery on flat terrain and lets mimic see small
+  terrain.
+  """
+  del has_state_estimation
+  cfg = l0_v2_flat_tracking_standing_env_cfg_stage_II_handoff(
+    has_state_estimation=False,
     play=play,
   )
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+
+  # --- Terrain generator (box-based, mujoco-warp compatible) ---
+  # Start flat-heavy and very low difficulty. This adapts tracking to terrain
+  # without exposing flat-ground recovery init states to terrain at reset.
+  cfg.scene.terrain = TerrainEntityCfg(
+    terrain_type="generator",
+    terrain_generator=TerrainGeneratorCfg(
+      size=(8.0, 8.0),
+      border_width=20.0,
+      num_rows=1,
+      num_cols=4,
+      sub_terrains={
+        "flat": BoxFlatTerrainCfg(proportion=0.50),
+        "stairs_ascending": BoxPyramidStairsTerrainCfg(
+          proportion=0.15,
+          step_height_range=(0.0, 0.03),
+          step_width=0.3,
+          platform_width=3.0,
+        ),
+        "stairs_descending": BoxInvertedPyramidStairsTerrainCfg(
+          proportion=0.15,
+          step_height_range=(0.0, 0.03),
+          step_width=0.3,
+          platform_width=3.0,
+        ),
+        "random_grid": BoxRandomGridTerrainCfg(
+          proportion=0.20,
+          grid_width=0.3,
+          grid_height_range=(0.0, 0.02),
+          platform_width=2.0,
+          merge_similar_heights=True,
+        ),
+      },
+    ),
+    max_init_terrain_level=0,
+  )
+
+  motion_cmd.tracking_standing_weight = (1.0, 1.0)
+  motion_cmd.tracking_standing_weight_initial = None
+  motion_cmd.task_conditioned_terrain_origins = True
+  motion_cmd.recovery_terrain_type = 0
+  motion_cmd.pose_range = {}
+  motion_cmd.velocity_range = {}
+  cfg.events.pop("push_robot", None)
+
+  if play:
+    cfg.terminations.pop("tracking_failure", None)
+    motion_cmd.tracking_standing_weight = (1.0, 0.0)
+    motion_cmd.pose_range = {}
+    motion_cmd.velocity_range = {}
+    motion_cmd.sampling_mode = "start"
+
+  return cfg
+
+
+def _add_stage_iii_stabilize_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
+  action_rate = cfg.rewards["action_rate_l2"]
+  action_rate.weight = STAGE_III_STABILIZE_ACTION_RATE_WEIGHT
+  action_rate.params = {"command_name": "motion", "recovery_scale": 1.25}
+
+  active_motor = cfg.rewards["soft_active_motor_overspeed"]
+  active_motor.weight = STAGE_III_STABILIZE_ACTIVE_MOTOR_WEIGHT
+  active_motor.params["velocity_margin"] = 0.95
+  active_motor.params["start_scale"] = 0.35
+  active_motor.params["warmup_steps"] = STAGE_III_STABILIZE_WARMUP_STEPS
+  active_motor.params["curriculum_start_step_name"] = (
+    STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME
+  )
+
+  target_rate = cfg.rewards["soft_target_rate_overspeed"]
+  target_rate.weight = STAGE_III_STABILIZE_TARGET_RATE_WEIGHT
+  target_rate.params["velocity_margin"] = 0.8
+  target_rate.params["start_scale"] = 0.35
+  target_rate.params["warmup_steps"] = STAGE_III_STABILIZE_WARMUP_STEPS
+  target_rate.params["curriculum_start_step_name"] = (
+    STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME
+  )
+
+  target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
+  target_jerk.weight = STAGE_III_STABILIZE_TARGET_JERK_WEIGHT
+  target_jerk.params["jerk_margin"] = 0.6
+  target_jerk.params["top_k"] = 5
+  target_jerk.params["start_scale"] = 0.35
+  target_jerk.params["warmup_steps"] = STAGE_III_STABILIZE_WARMUP_STEPS
+  target_jerk.params["curriculum_start_step_name"] = (
+    STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME
+  )
+
+  cfg.rewards["penalty_root_vertical_velocity"] = RewardTermCfg(
+    func=mdp.penalty_root_vertical_velocity,
+    weight=-0.03,
+    params={"command_name": "motion", "velocity_margin": 0.15},
+  )
+  cfg.rewards["penalty_root_roll_pitch_ang_vel"] = RewardTermCfg(
+    func=mdp.penalty_root_roll_pitch_ang_vel,
+    weight=-0.03,
+    params={"command_name": "motion", "angular_velocity_margin": 0.3},
+  )
+
+
+def l0_v2_flat_tracking_standing_env_cfg_stage_III_stabilize_wo_estimation(
+  has_state_estimation: bool = True,
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """Stage-III flat-ground deployment stabilization finetune."""
+  del has_state_estimation
+  cfg = l0_v2_flat_tracking_standing_env_cfg_stage_II_handoff(
+    has_state_estimation=False,
+    play=play,
+  )
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+
+  cfg.scene.terrain = TerrainEntityCfg(terrain_type="plane")
+  cfg.events.pop("push_robot", None)
+  cfg.events.pop("terrain", None)
+  motion_cmd.tracking_standing_weight = (1.0, 1.0)
+  motion_cmd.tracking_standing_weight_initial = None
+  motion_cmd.sequential_handoff_enabled = False
+  motion_cmd.task_conditioned_terrain_origins = False
+  motion_cmd.pose_range = {}
+  motion_cmd.velocity_range = {}
+
+  if not play:
+    _add_stage_iii_stabilize_rewards(cfg)
+
+  if play:
+    cfg.terminations.pop("tracking_failure", None)
+    motion_cmd.tracking_standing_weight = (1.0, 0.0)
+    motion_cmd.pose_range = {}
+    motion_cmd.velocity_range = {}
+    motion_cmd.sampling_mode = "start"
+
+  return cfg
 
 
 _DISTILL_STUDENT_DROPPED_TERMS = ("motion_anchor_pos_b", "base_lin_vel")

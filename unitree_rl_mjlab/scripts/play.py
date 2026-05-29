@@ -41,6 +41,29 @@ class PlayConfig:
   _demo_mode: tyro.conf.Suppress[bool] = False
 
 
+@dataclass(frozen=True)
+class SplitOnnxExportPaths:
+  policy_path: Path
+  motion_path: Path
+
+
+DEFAULT_PLAY_ONNX_EXPORT_DIR = Path("logs/rsl_rl/temp/exported")
+
+
+def export_split_onnx_for_play(
+  runner,
+  export_dir: Path = DEFAULT_PLAY_ONNX_EXPORT_DIR,
+) -> SplitOnnxExportPaths:
+  export_dir.mkdir(parents=True, exist_ok=True)
+  runner.export_policy_to_onnx(str(export_dir), "policy.onnx")
+  runner.export_motion_reference_to_onnx(str(export_dir), "motion.onnx")
+  runner.attach_export_metadata(str(export_dir), "policy.onnx")
+  return SplitOnnxExportPaths(
+    policy_path=export_dir / "policy.onnx",
+    motion_path=export_dir / "motion.onnx",
+  )
+
+
 def run_play(task_id: str, cfg: PlayConfig):
   configure_torch_backends()
 
@@ -160,6 +183,17 @@ def run_play(task_id: str, cfg: PlayConfig):
       str(resume_path), load_cfg={"actor": True}, strict=True, map_location=device
     )
     policy = runner.get_inference_policy(device=device)
+    if is_tracking_task and all(
+      hasattr(runner, name)
+      for name in (
+        "export_policy_to_onnx",
+        "export_motion_reference_to_onnx",
+        "attach_export_metadata",
+      )
+    ):
+      export_paths = export_split_onnx_for_play(runner)
+      print(f"[INFO]: Policy ONNX exported: {export_paths.policy_path.resolve()}")
+      print(f"[INFO]: Motion ONNX exported: {export_paths.motion_path.resolve()}")
 
   # Handle "auto" viewer selection.
   if cfg.viewer == "auto":
