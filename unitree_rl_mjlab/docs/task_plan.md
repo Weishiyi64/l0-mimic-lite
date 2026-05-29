@@ -41,6 +41,7 @@ Use Linux philosophy and Linus taste as the first-order engineering constraint:
 | 19. Continue aligned Stage-II-Handoff from final Stage-II | stopped | The low-LR continuation was stopped at latest full checkpoint `model_74000.pt`; future Stage-II runs should use the default `1.0e-3` learning rate to match the `model_59998.pt` aligned Stage-II training. |
 | 20. Add flat Stage-III Stabilize task | complete | Add `L0_V2-Stage-III-Stabilize-wo_estimation` as the first Stage-III cut: flat ground only, no terrain/push, old Stage-II-like mixed resets, `wo_estimation`, TN motor, and stronger smoothness/root-settling penalties. |
 | 21. Add L0_V2 pure mimic task with full tracking observations | complete | On branch `tn-explict-mimic`, added `L0_V2-Pure-Mimic`: a `MotionCommandCfg`-based pure mimic task that excludes fall recovery, keeps `motion_anchor_pos_b` and `base_lin_vel` in actor observations, and tightens tracking rewards without changing existing Stage-I/II/III task ids. |
+| 22. Train L0_V2 pure mimic on footlock-smooth motion | in_progress | Launched local GPU training for `L0_V2-Pure-Mimic` for 30000 iterations using `dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz`, 8192 envs, strict tracking rewards, and full tracking actor observations. |
 
 ## Recovery-To-Tracking Handoff Investigation Goal
 

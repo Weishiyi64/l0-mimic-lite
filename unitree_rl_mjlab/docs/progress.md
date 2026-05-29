@@ -288,3 +288,27 @@
   - Both actor layouts include `motion_anchor_pos_b` and `base_lin_vel`.
   - Both configs omit `push_robot`.
 - `py_compile` passed for touched config/registry/test files.
+
+## 2026-05-29 pure mimic 30k training launch
+
+- User requested keeping work on branch `tn-explict-mimic` and training the pure mimic task for 30000 iterations with motion:
+  - `/data-ssd/zhang/luvbotic/KungFuAthleteBot/unitree_rl_mjlab/src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz`
+- Local environment was used because `docs/AGENTS.md` does not define a remote training server.
+- GPU preflight showed one NVIDIA RTX 4090 with only desktop/display processes before training.
+- A first background launch using `--gpu-ids 0` failed because `tyro` expects `--gpu-ids` as a list (`[INT,...]`) or the default; the final command omits `--gpu-ids`, using the default `[0]`.
+- A 1-env / 1-iteration smoke showed top-level `--motion-file` does not populate `MotionCommandCfg.motion_file` before `ManagerBasedRlEnv` builds commands. The working launch path is `--env.commands.motion.motion-file <path>`.
+- The 1-env smoke confirmed:
+  - `MotionCommand`
+  - actor observation shape `(120,)`
+  - actor terms include `motion_anchor_pos_b` and `base_lin_vel`
+  - strict tracking reward weights are active
+- Official 30000-iteration run launched with `setsid`:
+  - PID: `2994002`
+  - Run name: `tn_pure_mimic_footlock_smooth_30k_20260529_223534`
+  - Launch log: `logs/launch/tn_pure_mimic_footlock_smooth_30k_20260529_223534.out`
+  - Run directory: `logs/rsl_rl/l0_v2_tracking/2026-05-29_22-35-37_tn_pure_mimic_footlock_smooth_30k_20260529_223534`
+  - Command uses `L0_V2-Pure-Mimic`, `--env.scene.num-envs 8192`, `--agent.max-iterations 30000`, and the footlock-smooth motion file through `--env.commands.motion.motion-file`.
+- Launch verification:
+  - GPU compute process PID `2994002` used about `10108 MiB`.
+  - Training reached at least `Learning iteration 12/30000`.
+  - At iteration 12, reported steps/sec was about `102275`, but ETA was still about `17:01:52`; monitor progress before assuming a shorter runtime.
