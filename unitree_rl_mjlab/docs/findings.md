@@ -172,3 +172,23 @@
   - `soft_target_jerk_overspeed` weight `-0.20`, jerk margin `0.6`, top-k `5`, warmup `60000`.
   - Added root vertical velocity and roll/pitch angular velocity penalties with small weights `-0.03`.
 - Recommended training smoke is short and low learning rate from a good Stage-II checkpoint: `--agent.algorithm.learning-rate=3.0e-5`, `--agent.max-iterations=5000`, `--resume-optimizer=False`. Only after video/eval confirms less violent behavior should this become a longer Stage-III finetune.
+
+## 2026-05-29 L0_V2 Pure Mimic Planning
+
+- Created and switched to branch `tn-explict-mimic` from the current `tn-explicit-motor-config` worktree state.
+- The existing `L0_V2-Tracking` path is already the closest code match for pure mimic:
+  - It builds from `make_tracking_env_cfg()` and uses `MotionCommandCfg`, not `MotionStandingCommandCfg`.
+  - It has no `tracking_standing_weight`, no recovery init-state file, no standing-task mask, no recovery rewards, and no same-episode handoff path.
+  - With default `has_state_estimation=True`, actor observations keep both `motion_anchor_pos_b` and `base_lin_vel`.
+- The `wo_estimation`, Stage-III novel actor, and distillation student paths are the configs that remove `motion_anchor_pos_b` and `base_lin_vel`; the pure mimic task should avoid those helpers.
+- `l0_v2_flat_tracking_env_cfg()` still applies `_apply_common_l0_v2_overrides()`, so it uses the L0_V2 robot asset, explicit TN motor actuators, and unrestricted target-rate action config inherited from this branch.
+- Base tracking rewards live in `tracking_env_cfg.py`: anchor position/orientation, tracked-body position/orientation, tracked-body linear/angular velocity, action-rate, joint-limit, and self-collision. A strict reward profile can be layered by changing only the new L0_V2 pure mimic config's reward params.
+- Recommended first cut: add a new `L0_V2-Pure-Mimic` task id rather than changing `L0_V2-Tracking`, remove interval `push_robot` for the pure mimic task, keep startup friction/COM/encoder domain randomization, keep full actor observations, and tighten tracking reward stds/weights moderately.
+- Implemented first cut:
+  - New task id: `L0_V2-Pure-Mimic`.
+  - Config factory: `l0_v2_flat_pure_mimic_env_cfg(play=False)`.
+  - Registry entry uses `MotionTrackingOnPolicyRunner` and the standard L0_V2 RL config.
+  - Actor terms are full tracking terms: `command`, `motion_anchor_pos_b`, `motion_anchor_ori_b`, `base_lin_vel`, `base_ang_vel`, `joint_pos`, `joint_vel`, `actions`.
+  - Training and play configs remove `push_robot`; startup `base_com`, `encoder_bias`, and `foot_friction` remain.
+  - Strict reward profile: root pos/ori weights `0.8` with stds `0.20/0.30`; body pos/ori/lin_vel/ang_vel weights `1.5` with stds `0.20/0.30/0.70/2.00`.
+  - No recovery rewards, no standing command state, no tracking/recovery reset-sampling ratio, and no same-episode handoff.

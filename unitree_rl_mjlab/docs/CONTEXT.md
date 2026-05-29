@@ -38,6 +38,12 @@
 
 **Mixed recovery/tracking resets** — A standing-command training setup where each reset samples either a fall-recovery initial state or a motion-tracking initial state, but the selected task type remains fixed for that episode. This is different from same-episode recovery-to-tracking handoff even if a task name contains "Sequential".
 
+**Pure mimic task** — An L0_V2 motion-tracking task that uses `MotionCommandCfg` only, starts from reference-motion tracking states, and does not sample fall-recovery initial states, recovery rewards, standing-task masks, or same-episode recovery-to-tracking handoff. Pure mimic may still use startup domain randomization unless an experiment explicitly disables it.
+
+**Full tracking actor observation** — The actor observation layout that keeps `motion_anchor_pos_b` and `base_lin_vel` alongside command, anchor orientation, angular velocity, joint state, and previous actions. It is distinct from `wo_estimation` and Stage-III novel actor layouts that intentionally remove anchor position and base linear velocity.
+
+**Strict tracking reward profile** — A motion-tracking reward setting that tightens tracking exponent standard deviations and/or increases tracking reward weights for anchor position/orientation, tracked-body position/orientation, and tracked-body linear/angular velocity. It is a reward-profile choice, not a new task family by itself.
+
 **Sequential recovery-to-tracking handoff** — A training or evaluation behavior where an environment starts as fall recovery, reaches a stable standing criterion, and then continues the same episode as a motion-tracking task.
 
 **Handoff readiness** — The conditions required before a fall-recovery environment may switch to motion tracking in a same-episode handoff setup. A given experiment may define these conditions narrowly, such as height plus stable counts, or more conservatively, such as adding dwell time or velocity gates.

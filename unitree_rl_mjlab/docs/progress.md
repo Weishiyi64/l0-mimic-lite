@@ -253,3 +253,38 @@
   - Manual execution of `tests/test_l0_v2_stage3_novel_actor.py` passed 5/5 tests.
   - `py_compile` passed for the touched reward/config/registry/test files.
   - CPU config smoke confirmed plane terrain, no terrain/push events, 114d actor observation, 228d critic observation, and expected stabilization reward params.
+
+## 2026-05-29 tn-explict-mimic planning session
+
+- Created and switched to branch `tn-explict-mimic`.
+- Read existing L0_V2 tracking/standing configs, observation definitions, reward functions, registry entries, tests, robot TN actuator constants, and domain docs.
+- Resolved terminology in `docs/CONTEXT.md`:
+  - `Pure mimic task`
+  - `Full tracking actor observation`
+  - `Strict tracking reward profile`
+- Added Phase 21 to `docs/task_plan.md` for the pure mimic task plan.
+- Recorded findings that the new pure mimic task should derive from `l0_v2_flat_tracking_env_cfg()` / `MotionCommandCfg`, not from standing-stage configs, because the base tracking path already excludes fall recovery and keeps `motion_anchor_pos_b` plus `base_lin_vel`.
+
+## 2026-05-29 tn-explict-mimic implementation
+
+- Added `unitree_rl_mjlab/tests/test_l0_v2_pure_mimic.py` first and confirmed red:
+  - `PYTHONPATH=unitree_rl_mjlab:. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_pure_mimic -v`
+  - Failed because `L0_V2-Pure-Mimic` was not registered (`KeyError` / missing from `list_tasks()`), which was the expected missing behavior.
+- Implemented `L0_V2-Pure-Mimic`:
+  - Added `L0_V2_PURE_MIMIC_TRACKING_REWARD_PROFILE`.
+  - Added `_tighten_l0_v2_pure_mimic_tracking_rewards`.
+  - Added `l0_v2_flat_pure_mimic_env_cfg`.
+  - Registered the new task id in `src/tasks/tracking/config/l0_v2/__init__.py`.
+- The new task derives from `l0_v2_flat_tracking_env_cfg(has_state_estimation=True)`, so it uses `MotionCommandCfg`, full tracking actor observations, explicit TN motor actuators, and no target-rate hard clipping.
+- The new task removes `push_robot`, keeps startup randomization, and applies strict tracking reward weights/stds only to `L0_V2-Pure-Mimic`.
+- Focused pure mimic verification passed 4 tests:
+  - `PYTHONPATH=unitree_rl_mjlab:. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_pure_mimic -v`
+- Committed code/test change:
+  - `618149c feat: add L0_V2 pure mimic task`
+- Full focused L0_V2 regression passed 16 tests:
+  - `PYTHONPATH=unitree_rl_mjlab:. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_pure_mimic unitree_rl_mjlab.tests.test_l0_v2_wo_estimation_tasks -v`
+- Config smoke passed for train and play configs:
+  - Both reported `MotionCommandCfg`.
+  - Both actor layouts include `motion_anchor_pos_b` and `base_lin_vel`.
+  - Both configs omit `push_robot`.
+- `py_compile` passed for touched config/registry/test files.
