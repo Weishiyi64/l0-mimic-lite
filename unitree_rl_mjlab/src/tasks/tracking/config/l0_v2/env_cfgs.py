@@ -139,6 +139,14 @@ STAGE_III_STABILIZE_WARMUP_STEPS = 60000
 STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME = (
   "_stage_iii_stabilize_smooth_curriculum_start_step"
 )
+L0_V2_PURE_MIMIC_TRACKING_REWARD_PROFILE = {
+  "motion_global_root_pos": {"weight": 0.8, "std": 0.20},
+  "motion_global_root_ori": {"weight": 0.8, "std": 0.30},
+  "motion_body_pos": {"weight": 1.5, "std": 0.20},
+  "motion_body_ori": {"weight": 1.5, "std": 0.30},
+  "motion_body_lin_vel": {"weight": 1.5, "std": 0.70},
+  "motion_body_ang_vel": {"weight": 1.5, "std": 2.00},
+}
 STAGE_I_ACTION_VELOCITY_LIMIT: dict[str, float] = {
   joint_pattern: limit * 2.0
   for joint_pattern, limit in L0_V2_ACTION_VELOCITY_LIMIT.items()
@@ -331,6 +339,15 @@ def _add_smooth_target_penalties(cfg: ManagerBasedRlEnvCfg) -> None:
       "log_prefix": "soft_target_jerk_overspeed",
     },
   )
+
+
+def _tighten_l0_v2_pure_mimic_tracking_rewards(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  for reward_name, profile in L0_V2_PURE_MIMIC_TRACKING_REWARD_PROFILE.items():
+    reward = cfg.rewards[reward_name]
+    reward.weight = profile["weight"]
+    reward.params["std"] = profile["std"]
 
 
 def _add_stage_iii_speed_refinement_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
@@ -714,6 +731,19 @@ def l0_v2_flat_tracking_env_cfg(
     motion_cmd.velocity_range = {}
     motion_cmd.sampling_mode = "start"
 
+  return cfg
+
+
+def l0_v2_flat_pure_mimic_env_cfg(
+  play: bool = False,
+) -> ManagerBasedRlEnvCfg:
+  """L0_V2 pure mimic task with full tracking observations and strict rewards."""
+  cfg = l0_v2_flat_tracking_env_cfg(
+    has_state_estimation=True,
+    play=play,
+  )
+  cfg.events.pop("push_robot", None)
+  _tighten_l0_v2_pure_mimic_tracking_rewards(cfg)
   return cfg
 
 

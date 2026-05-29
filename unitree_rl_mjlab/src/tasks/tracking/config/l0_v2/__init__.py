@@ -12,6 +12,12 @@ for task_id, env_cfg, play_env_cfg, runner_cls in (
     MotionTrackingOnPolicyRunner,
   ),
   (
+    "L0_V2-Pure-Mimic",
+    l0_v2_flat_pure_mimic_env_cfg(),
+    l0_v2_flat_pure_mimic_env_cfg(play=True),
+    MotionTrackingOnPolicyRunner,
+  ),
+  (
     "L0_V2-Tracking-No-State-Estimation",
     l0_v2_flat_tracking_env_cfg(has_state_estimation=False),
     l0_v2_flat_tracking_env_cfg(has_state_estimation=False, play=True),
