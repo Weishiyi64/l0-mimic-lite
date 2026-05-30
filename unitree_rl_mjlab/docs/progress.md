@@ -312,3 +312,27 @@
   - GPU compute process PID `2994002` used about `10108 MiB`.
   - Training reached at least `Learning iteration 12/30000`.
   - At iteration 12, reported steps/sec was about `102275`, but ETA was still about `17:01:52`; monitor progress before assuming a shorter runtime.
+
+## 2026-05-30 pure mimic training completion and policy recording
+
+- Completed the local 30000-iteration pure mimic run:
+  - PID `2994002` exited normally.
+  - Final checkpoint: `logs/rsl_rl/l0_v2_tracking/2026-05-29_22-35-37_tn_pure_mimic_footlock_smooth_30k_20260529_223534/model_29999.pt`
+  - Final log block at `Learning iteration 29999/30000` showed mean reward `55.60`, mean episode length `495.20`, body position error `0.0196`, joint position error `0.5380`, body linear velocity error `0.2575`, and body angular velocity error `1.5580`.
+- Added `scripts/record_l0_v2_policy_motion.py` to record an `L0_V2` policy rollout into a reusable motion `.npz` with `qpos`, `root_state_w`, joint/body pose, and joint/body velocity fields.
+- Verification for the recorder:
+  - `PYTHONPATH=. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_record_l0_v2_policy_motion -v` passed 2 tests.
+  - `PYTHONPATH=. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m py_compile unitree_rl_mjlab/scripts/record_l0_v2_policy_motion.py unitree_rl_mjlab/tests/test_record_l0_v2_policy_motion.py` passed.
+  - A 20-frame smoke recording from `model_28500.pt` wrote `/tmp/l0_v2_policy_motion_smoke.npz` and loaded with the local `MotionLoader` contract.
+- Recorded the final pure mimic policy rollout from `model_29999.pt`:
+  - Output: `src/assets/motions/l0_v2/dance1_subject2_pure_mimic_policy_30k_recorded.npz`
+  - Frames: `6574`
+  - FPS: `50`
+  - Duration: `131.48s`
+  - Size: about `11M`
+- Loader compatibility check for the final recorded motion passed:
+  - `qpos` shape `(6574, 28)`
+  - `root_state_w` shape `(6574, 13)`
+  - `joint_pos` / `joint_vel` shapes `(6574, 21)`
+  - `body_pos_w` / `body_quat_w` / body velocity shapes use `22` bodies
+  - `MotionLoader` read all `6574` frames and finite checks passed for `joint_pos` and `body_pos_w`.
