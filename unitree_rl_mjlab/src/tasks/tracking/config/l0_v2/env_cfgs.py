@@ -341,6 +341,15 @@ def _add_smooth_target_penalties(cfg: ManagerBasedRlEnvCfg) -> None:
   )
 
 
+def _set_stage_i_archived_smoothness_profile(cfg: ManagerBasedRlEnvCfg) -> None:
+  action_rate = cfg.rewards["action_rate_l2"]
+  action_rate.func = mdp.action_rate_l2_with_recovery_scale
+  action_rate.weight = -0.08
+  action_rate.params = {"command_name": "motion", "recovery_scale": 0.75}
+  cfg.rewards.pop("soft_target_rate_overspeed", None)
+  cfg.rewards.pop("soft_target_jerk_overspeed", None)
+
+
 def _tighten_l0_v2_pure_mimic_tracking_rewards(
   cfg: ManagerBasedRlEnvCfg,
 ) -> None:
@@ -780,7 +789,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_I(
       cfg,
       velocity_limit=STAGE_I_ACTION_VELOCITY_LIMIT,
     )
-  _add_smooth_target_penalties(cfg)
+  _set_stage_i_archived_smoothness_profile(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)

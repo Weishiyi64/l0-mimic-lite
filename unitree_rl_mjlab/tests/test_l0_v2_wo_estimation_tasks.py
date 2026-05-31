@@ -109,6 +109,22 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     self.assertNotIn("active_hip_roll_overspeed", cfg.rewards)
     self.assertNotIn("soft_active_motor_overspeed", cfg.rewards)
 
+  def test_stage_i_matches_archived_stage1_smoothness_profile(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+    from src.tasks.tracking import mdp
+
+    for task_id in ("L0_V2-Stage-I", "L0_V2-Stage-I-wo_estimation"):
+      cfg = load_env_cfg(task_id)
+      action_rate = cfg.rewards["action_rate_l2"]
+
+      self.assertIs(action_rate.func, mdp.action_rate_l2_with_recovery_scale)
+      self.assertEqual(action_rate.weight, -0.08)
+      self.assertEqual(action_rate.params["command_name"], "motion")
+      self.assertEqual(action_rate.params["recovery_scale"], 0.75)
+      self.assertNotIn("soft_target_rate_overspeed", cfg.rewards)
+      self.assertNotIn("soft_target_jerk_overspeed", cfg.rewards)
+
   def test_stage_ii_uses_simple_getup_support_and_soft_speed_curriculum(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import load_env_cfg
@@ -330,21 +346,11 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
     action_rate = cfg.rewards["action_rate_l2"]
     from src.tasks.tracking import mdp
     self.assertIs(action_rate.func, mdp.action_rate_l2_with_recovery_scale)
-    self.assertAlmostEqual(action_rate.weight, -1.2e-1)
+    self.assertAlmostEqual(action_rate.weight, -0.08)
     self.assertEqual(action_rate.params["command_name"], "motion")
-    self.assertAlmostEqual(action_rate.params["recovery_scale"], 1.0)
-
-    target_rate = cfg.rewards["soft_target_rate_overspeed"]
-    self.assertAlmostEqual(target_rate.weight, -5.0e-2)
-    self.assertEqual(target_rate.params["velocity_margin"], 1.0)
-    self.assertEqual(target_rate.params["excess_cap"], 4.0)
-
-    target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
-    self.assertAlmostEqual(target_jerk.weight, -8.0e-2)
-    self.assertEqual(target_jerk.params["jerk_margin"], 1.0)
-    self.assertEqual(target_jerk.params["excess_cap"], 4.0)
-    self.assertEqual(target_jerk.params["aggregation"], "topk_mean")
-    self.assertEqual(target_jerk.params["top_k"], 3)
+    self.assertAlmostEqual(action_rate.params["recovery_scale"], 0.75)
+    self.assertNotIn("soft_target_rate_overspeed", cfg.rewards)
+    self.assertNotIn("soft_target_jerk_overspeed", cfg.rewards)
 
     power = cfg.rewards["electrical_power_cost"]
     self.assertAlmostEqual(power.weight, -4.0)
