@@ -125,6 +125,36 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
       self.assertNotIn("soft_target_rate_overspeed", cfg.rewards)
       self.assertNotIn("soft_target_jerk_overspeed", cfg.rewards)
 
+  def test_stage_i_penalizes_head_ground_contact_force(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+    from src.tasks.tracking import mdp
+
+    for task_id in ("L0_V2-Stage-I", "L0_V2-Stage-I-wo_estimation"):
+      cfg = load_env_cfg(task_id)
+      sensors = {sensor.name: sensor for sensor in cfg.scene.sensors}
+
+      self.assertIn("head_ground_contact", sensors)
+      sensor = sensors["head_ground_contact"]
+      self.assertEqual(sensor.primary.mode, "geom")
+      self.assertEqual(sensor.primary.pattern, r"^neck_roll_link_collision_[0-4]$")
+      self.assertEqual(sensor.primary.entity, "robot")
+      self.assertEqual(sensor.secondary.mode, "body")
+      self.assertEqual(sensor.secondary.pattern, "terrain")
+      self.assertEqual(sensor.fields, ("found", "force"))
+      self.assertEqual(sensor.reduce, "netforce")
+      self.assertEqual(sensor.history_length, 4)
+
+      self.assertIn("penalty_head_ground_contact_force", cfg.rewards)
+      reward = cfg.rewards["penalty_head_ground_contact_force"]
+      self.assertIs(reward.func, mdp.head_ground_contact_force_cost)
+      self.assertLess(reward.weight, 0.0)
+      self.assertEqual(reward.params["command_name"], "motion")
+      self.assertEqual(reward.params["sensor_name"], "head_ground_contact")
+      self.assertEqual(reward.params["force_deadband"], 5.0)
+      self.assertEqual(reward.params["force_scale"], 50.0)
+      self.assertEqual(reward.params["max_scaled_cost"], 10.0)
+
   def test_stage_ii_uses_simple_getup_support_and_soft_speed_curriculum(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import load_env_cfg

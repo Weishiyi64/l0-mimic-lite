@@ -453,6 +453,29 @@ def knee_ground_contact_cost_before_stand(
   error = torch.sum(force, dim=1)
   return torch.where(diff > stand_threshold, error, torch.tensor(0.0, device=error.device, dtype=error.dtype))
 
+def head_ground_contact_force_cost(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  sensor_name: str,
+  force_deadband: float = 5.0,
+  force_scale: float = 50.0,
+  max_scaled_cost: float = 10.0,
+) -> torch.Tensor:
+  """Penalize heavy head-terrain contact during recovery.
+
+  The deadband lets light grazing contact pass, while the scaled force makes
+  head impacts expensive enough to discourage using the head as support.
+  """
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  sensor: ContactSensor = env.scene[sensor_name]
+  force = sensor.data.force_history if sensor.data.force_history is not None else sensor.data.force
+  assert force is not None
+  force_mag = torch.norm(force, dim=-1)
+  scaled = torch.relu(force_mag - float(force_deadband)) / float(force_scale)
+  cost = scaled.sum(dim=tuple(range(1, scaled.ndim)))
+  cost = torch.clamp(cost, max=float(max_scaled_cost))
+  return cost * _recovery_mask(command)
+
 def penalty_hip_roll_yaw_before_stand(
   env: ManagerBasedRlEnv,
   command_name: str,
