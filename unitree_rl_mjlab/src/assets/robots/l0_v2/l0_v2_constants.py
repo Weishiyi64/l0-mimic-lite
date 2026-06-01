@@ -121,7 +121,7 @@ L0_V2_MOTOR_TN_TABLES: dict[str, TnMotorTable] = {
   ),
   "DM4310P": TnMotorTable(
     speed=(0.0, 12.566, 20.944),
-    torque=(7.0, 7.0, 0.0),
+    torque=(12.5, 12.5, 0.0),
     max_speed=20.944,
   ),
   "RS00": TnMotorTable(

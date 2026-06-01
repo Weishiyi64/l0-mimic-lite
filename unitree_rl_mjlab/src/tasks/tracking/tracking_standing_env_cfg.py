@@ -542,7 +542,7 @@ def make_tracking_standing_env_cfg_1307_stage_II() -> ManagerBasedRlEnvCfg:
   cfg.rewards.update({
     "reward_center_of_mass": RewardTermCfg(
       func=mdp.reward_center_of_mass,
-      weight=1.0,
+      weight=0.0,
       params={"command_name": "motion","sigma_com": 0.1},
     ),
   })
@@ -574,7 +574,7 @@ def make_tracking_standing_env_cfg_1307_stage_III() -> ManagerBasedRlEnvCfg:
   cfg.rewards.update({
     "reward_center_of_mass": RewardTermCfg(
       func=mdp.reward_center_of_mass,
-      weight=1.0,
+      weight=0.0,
       params={"command_name": "motion","sigma_com": 0.1},
     ),
   })
