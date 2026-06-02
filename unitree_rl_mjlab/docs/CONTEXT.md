@@ -44,6 +44,42 @@
 
 **Strict tracking reward profile** — A motion-tracking reward setting that tightens tracking exponent standard deviations and/or increases tracking reward weights for anchor position/orientation, tracked-body position/orientation, and tracked-body linear/angular velocity. It is a reward-profile choice, not a new task family by itself.
 
+**Foot-first deployment failure** — A real-robot mimic failure where a foot contact problem is the first visible instability, before root posture drift or action discontinuity becomes dominant. The first contact problem may be swing-foot catching, stance-foot slip, early/late touchdown, or insufficient foot clearance.
+_Avoid_: generic deployment instability, root-first fall, action-first failure
+
+**Stance-foot slip deployment failure** — A foot-first deployment failure where the planted support foot moves on the ground before the robot loses balance. It includes sliding during steady support and sliding or jitter during contact-foot exchange.
+_Avoid_: swing-foot catching, root-first fall
+
+**Contact-exchange foot slip** — A stance-foot slip deployment failure that happens around support-leg exchange: the old support foot is dragged before lift-off and/or the new touchdown foot slides before stable support. It is distinct from stable double-support contact with no visible sliding.
+_Avoid_: generic double-support instability, swing-foot catching
+
+**Real-only contact-exchange slip** — A contact-exchange foot slip that does not reproduce in MuJoCo sim2sim playback but appears on the physical robot. It points first to sim2real gaps in contact material, foot geometry, low-level control latency, actuator response, or state estimation rather than to a plainly infeasible reference in MuJoCo.
+_Avoid_: sim2sim tracking failure, reference-only failure
+
+**Motor deployment gap** — A sim2real mismatch where the physical robot's low-level motor response differs from the simulated actuator path, including command delay, target filtering, PD gains, torque-speed limits, saturation, deadband, or measured joint-state latency. It is distinct from a reference-motion issue when MuJoCo sim2sim playback is stable.
+_Avoid_: generic sim2real gap, contact-only gap
+
+**IdealPD actuator path** — The training/sim actuator interpretation where a joint-position target is converted directly into torque by an ideal PD equation, typically `kp * (q_des - q) + kd * (v_des - dq) + tau_ff`, then clipped by the configured actuator limits. For L0_V2 joint-position actions, the policy sets `q_des`; the intended deployment-equivalent command is `v_des = 0` and `tau_ff = 0`.
+_Avoid_: assuming real motor firmware, CAN transport, or protocol quantization behaves identically to this path
+
+**Command-equivalent motor setup** — A deployment setup where the high-level command semantics match simulation: the policy sends position targets, the low-level controller sends `q_des`, `dq_des = 0`, `tau_ff = 0`, and nominal `kp/kd` values matching simulated stiffness/damping. This establishes that the same command is being requested, not that the real motor response is dynamically identical.
+_Avoid_: treating matching kp/kd numbers as proof of sim2real actuator equivalence
+
+**Response-unequal motor setup** — A real deployment condition where the command-equivalent setup still behaves differently from simulation because the physical path includes 50 Hz policy updates, 500 Hz zero-order hold, skipped updates on overrun, CAN latency, protocol quantization, motor-side saturation, current/thermal/battery limits, feedback filtering, or stale feedback. This is the highest-priority explanation when MuJoCo sim2sim is stable but the real robot slips during contact exchange.
+_Avoid_: immediately blaming reference motion, terrain, or push randomization before measuring motor tracking
+
+**Front-down recovery** — A fall-recovery case where the robot starts with its front side facing the ground and must roll or reorient into a usable get-up posture before standing. It is more sensitive to action-rate and target-jerk penalties than ordinary standing or tracking because successful recovery can require a short burst of motion.
+_Avoid_: generic recovery, front-up recovery
+
+**Recovery smoothness scale** — A reward parameter that weakens an action-rate or target-jerk penalty only while an environment is in recovery. It lets front-down recovery keep burst capacity while preserving stronger smoothness pressure in tracking.
+_Avoid_: globally lowering smoothness, removing motor safety penalties
+
+**Post-standing fall penalty** — A recovery-only penalty that activates after the robot has already reached a standing height threshold, then penalizes dropping below a lower fall threshold. It targets "stood up and fell again" behavior without punishing the initial fallen state.
+_Avoid_: low-height penalty applied from reset, immediate get-up shaping
+
+**Bounded head contact penalty** — A head-terrain contact force penalty with a deadband and bounded cost, typically using `1 - exp(-(force - deadband) / scale)` after the deadband. It discourages high head impact or head-as-support behavior without letting the head penalty dominate the get-up objective.
+_Avoid_: unbounded force penalty, banning light grazing contact
+
 **Sequential recovery-to-tracking handoff** — A training or evaluation behavior where an environment starts as fall recovery, reaches a stable standing criterion, and then continues the same episode as a motion-tracking task.
 
 **Handoff readiness** — The conditions required before a fall-recovery environment may switch to motion tracking in a same-episode handoff setup. A given experiment may define these conditions narrowly, such as height plus stable counts, or more conservatively, such as adding dwell time or velocity gates.

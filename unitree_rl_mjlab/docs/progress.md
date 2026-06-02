@@ -336,3 +336,62 @@
   - `joint_pos` / `joint_vel` shapes `(6574, 21)`
   - `body_pos_w` / `body_quat_w` / body velocity shapes use `22` bodies
   - `MotionLoader` read all `6574` frames and finite checks passed for `joint_pos` and `body_pos_w`.
+
+## 2026-06-02 staged sim2real actuator robustness
+
+- User corrected the implementation target: add sim2real robustness to Stage-I/II/III tasks, not to `L0_V2-Pure-Mimic`.
+- Added failing tests first for:
+  - TN curve torque clipping with `tn_torque_scale`.
+  - `L0_V2_SIM2REAL_ARTICULATION` wrapping explicit TN actuators with `DelayedActuatorCfg`.
+  - All L0_V2 Stage-I/II/III training task ids using delayed sim2real actuators plus reset-time `actuator_pd_gains` and `actuator_delay` events.
+  - All staged play configs staying deterministic with plain explicit TN actuator configs and no actuator randomization events.
+- Implemented staged sim2real actuator path:
+  - `L0V2TnMotorActuatorCfg.tn_torque_scale_range`.
+  - Per-reset TN torque scale sampling inside `L0V2TnMotorActuator.reset`.
+  - `L0_V2_SIM2REAL_ARTICULATION` with delayed command targets `("position", "velocity", "effort")` and lag range `(0, 5)`.
+  - `_apply_l0_v2_staged_sim2real_overrides` for Stage-I/II/III training configs.
+  - `L0_V2-Checkpoint` opts out through `enable_sim2real_robustness=False`.
+- Verification:
+  - `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_tn_actuator unitree_rl_mjlab.tests.test_l0_v2_wo_estimation_tasks -v` passed 22 tests.
+  - `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m compileall -q ...` passed for touched source/test paths.
+  - `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_pure_mimic -v` passed 4 tests, confirming pure mimic stayed outside the staged randomization path.
+  - Direct Python harness for `tests/test_l0_v2_stage3_novel_actor.py` passed all 5 pytest-style test functions because `pytest` is not installed in the active conda env.
+- Documented the real-motor IdealPD gap after reading the deployment path:
+  - Matching deployment `kp/kd` to simulated `stiffness/damping` means the command is equivalent, not that the real motor response is dynamically identical.
+  - The remaining response gap can come from policy/low-level holds, overrun skips, CAN latency, protocol quantization, motor-side saturation, reduction transforms, feedback filtering, and stale feedback.
+
+## 2026-06-02 Stage-II front-down recovery repair
+
+- Launched a local Stage-II sim2real continuation from `logs/remote_artifacts/no_com_stage2_stage3_artifacts_20260602_143059/stage2/model_59998.pt` with:
+  - task `L0_V2-Stage-II-Handoff-wo_estimation`,
+  - run name `tn_sim2real_stage2_from_no_com_model59998_10k_20260602_144756`,
+  - motion `src/assets/motions/l0_v2/dance1_subject2_pure_mimic_policy_30k_recorded.npz`,
+  - 8192 envs, `--agent.max-iterations=10000`, `--agent.algorithm.learning-rate=3.0e-4`, and `--resume-optimizer=False`.
+- A normal `nohup`/`setsid` launch was reclaimed by the local execution environment, so the final persistent launch used a user-level transient systemd service:
+  - `stg2-sim2real-tn-sim2real-stage2-from-no-com-model59998-10k-20260602-144756.service`.
+- The run started at `Learning iteration 59998/69998`; it confirmed active sim2real events `actuator_delay` and `actuator_pd_gains`, plus startup `base_com`, `encoder_bias`, `foot_friction`, and interval `push_robot`.
+- Monitoring later showed the run healthy around iteration `61212/69998`, with mean reward about `31.49`, mean episode length about `488.62`, and saved checkpoints `model_60000.pt`, `model_60500.pt`, and `model_61000.pt`.
+- User reported front-down recovery weakened. Log inspection supported the diagnosis: recovery fraction stayed near 50%, but front-down/roll success metrics stayed near zero while `soft_target_jerk_overspeed_penalty_scale` approached full strength.
+- Implemented Stage-II Handoff repair:
+  - Kept recovery/tracking mixed resets at 50/50 via `tracking_standing_weight=(1.0, 1.0)`.
+  - Set `recovery_front_up_weight=0.2`, making front-down starts 80% of recovery resets.
+  - Set `action_rate_l2.recovery_scale=0.5`.
+  - Added `recovery_scale` support to `penalty_action_target_jerk_overspeed` and set `soft_target_jerk_overspeed.recovery_scale=0.35`.
+  - Added `penalty_recovery_post_standing_fall` with standing threshold `0.8`, fall threshold `0.65`, and weight `-6.0`.
+  - Added Stage-II front/back head contact sensors and bounded head contact force penalties:
+    - `head_front_ground_contact` on `neck_roll_link_collision_[01]`;
+    - `head_back_ground_contact` on `neck_roll_link_collision_[23]`;
+    - 5N deadband, `force_scale=50.0`, bounded exponential cost, `force_aggregation=max`, `max_scaled_cost=1.0`, weight `-1.0`.
+- Verification:
+  - Config inspection confirmed 50/50 reset weights, front-down fraction `0.8`, action-rate recovery scale `0.5`, target-jerk recovery scale `0.35`, and post-standing fall params.
+  - Config inspection confirmed both head front/back contact sensors and rewards with bounded exponential cost params.
+  - `PYTHONPATH=unitree_rl_mjlab:. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_wo_estimation_tasks` passed 17 tests.
+- Important runtime note: the already-running systemd training service loaded the old config. Stop and restart from a selected checkpoint before expecting the front-down repair and head-contact penalties to affect training.
+- Stopped the old systemd training service and confirmed no `scripts/train.py` process remained.
+- Relaunched the repaired Stage-II sim2real finetune from the same `model_59998.pt` checkpoint:
+  - Service: `stg2-frontdown-repair-tn-frontdown-repair-stage2-from-no-com-model59998-10k-20260602-163822.service`.
+  - Run name: `tn_frontdown_repair_stage2_from_no_com_model59998_10k_20260602_163822`.
+  - Launch log: `logs/launch/tn_frontdown_repair_stage2_from_no_com_model59998_10k_20260602_163822.out`.
+  - Command kept `L0_V2-Stage-II-Handoff-wo_estimation`, 8192 envs, `--agent.max-iterations=10000`, `--agent.algorithm.learning-rate=3.0e-4`, `--resume-optimizer=False`, and NaN guard enabled.
+  - Config preflight confirmed sim2real was preserved: events `actuator_delay`, `actuator_pd_gains`, `base_com`, `encoder_bias`, `foot_friction`, and `push_robot`; actuator delay lag range `(0, 5)` and PD gain range `(0.95, 1.05)`.
+  - Early log reached `Learning iteration 60004/69998`, with new reward terms visible for `penalty_head_front_ground_contact_force`, `penalty_head_back_ground_contact_force`, and `penalty_recovery_post_standing_fall`.

@@ -192,3 +192,44 @@
   - Training and play configs remove `push_robot`; startup `base_com`, `encoder_bias`, and `foot_friction` remain.
   - Strict reward profile: root pos/ori weights `0.8` with stds `0.20/0.30`; body pos/ori/lin_vel/ang_vel weights `1.5` with stds `0.20/0.30/0.70/2.00`.
   - No recovery rewards, no standing command state, no tracking/recovery reset-sampling ratio, and no same-episode handoff.
+
+## 2026-06-02 L0_V2 Staged Sim2Real Actuator Robustness
+
+- The deployment instability report was scoped to staged recovery/tracking tasks, not the pure mimic task. `L0_V2-Pure-Mimic` remains a clean full-observation mimic baseline and should not be used as the first place to add recovery/deployment robustness.
+- The useful G1-side sim2real ideas that fit this codebase are actuator-side perturbations: command delay, PD gain randomization, and motor-strength randomization. Existing L0_V2 configs already have observation corruption, COM offset, encoder bias, foot friction randomization, and interval pushes where appropriate.
+- L0_V2 explicit TN motor strength cannot be represented by `dr.effort_limits` alone, because that only changes the hard force limit; the TN curve still governs available torque at speed. The correct local hook is to scale the interpolated TN torque limit before taking the min with the force limit.
+- Staged training configs now use a separate sim2real robot articulation that wraps each explicit TN actuator with `DelayedActuatorCfg`. Default L0_V2 articulation stays deterministic, which keeps generic tracking, pure mimic, checkpoint, and play configs stable.
+- Staged training applies:
+  - synchronized actuator lag sampled from `0-5` physics steps at reset,
+  - PD stiffness/damping scale sampled from `[0.95, 1.05]` at reset,
+  - TN torque curve scale sampled from `[0.95, 1.05]` through the explicit TN actuator reset path.
+- `L0_V2-Checkpoint` explicitly disables this staged sim2real path even though it reuses the Stage-I factory, because it is a checkpoint/debug entry rather than a staged training task.
+
+## 2026-06-02 L0_V2 Real-Motor IdealPD Gap
+
+- Matching simulation `stiffness/damping` to deployment `kp/kd` only proves command equivalence, not dynamic equivalence. The simulated IdealPD path directly applies `kp * (q_des - q) + kd * (0 - dq)` through an ideal torque actuator, while the physical path passes through policy scheduling, low-level zero-order hold, CAN transport, protocol encoding, motor firmware, feedback filtering, and safety/overrun behavior.
+- The ROS2 deploy baseline sends policy actions at `50 Hz` and the low-level controller repeats the latest position target at `500 Hz` with `dq_des = 0` and `tau_ff = 0`. This matches the training-side joint-position command semantics, so the remaining gap should be treated as response-unequal motor behavior rather than a wrong high-level command format.
+- Both `skip_infer_on_overrun` and `skip_control_on_overrun` are enabled in deployment configs. When a loop overruns, the robot effectively holds the previous command for longer than nominal. This is not yet explicitly represented by the current actuator delay randomization, which only samples `0-5` physics-step command lag.
+- The older real actuator bridge path shows additional real-motor effects absent from IdealPD simulation: joint-to-motor coordinate transforms through zero offset, direction, and reduction; `kp/kd` divided by `reduction^2`; torque divided by `reduction`; finite protocol encoding; and model-level `p/v/t/kp/kd` clamping for DM/RobStride motors.
+- Real joint velocity and IMU signals are filtered in the hardware bridge, and missing feedback can keep stale joint values until recovery or emergency handling. Training observation corruption/noise does not yet directly model this feedback filter/staleness.
+- For real-only contact-exchange slip, the next diagnosis should first log `q_des`, measured `q/dq/tau`, overrun counts, policy/low-level counters, and CAN tx-rx duration around touchdown. If `q_des - q` or delayed/stale `dq` grows before the foot slides, prioritize motor response modeling; if tracking error stays small while the foot still slides, then prioritize contact/friction/foot geometry.
+- Recommended next training-side ablations are policy-step action hold or skipped-update randomization, observation latency/filter randomization, and wider TN torque-strength ranges such as `[0.85, 1.05]` or `[0.75, 1.00]` before adding broader terrain or push randomization.
+
+## 2026-06-02 Stage-II Front-Down Recovery Repair
+
+- A Stage-II sim2real continuation from `model_59998.pt` was launched locally with `L0_V2-Stage-II-Handoff-wo_estimation`, 8192 envs, `--agent.max-iterations=10000`, `--agent.algorithm.learning-rate=3.0e-4`, and `--resume-optimizer=False`. It used the recorded pure-mimic motion `dance1_subject2_pure_mimic_policy_30k_recorded.npz`.
+- The formal run confirmed staged sim2real randomization was active: startup `base_com`, `encoder_bias`, `foot_friction`; reset `actuator_pd_gains`, `actuator_delay`; interval `push_robot` with x/y velocity range `[-0.5, 0.5] m/s`, z `[-0.2, 0.2] m/s`, roll/pitch `[-0.52, 0.52] rad/s`, yaw `[-0.78, 0.78] rad/s`, interval `[1.0, 3.0] s`.
+- Early training improved mean reward and episode length, but recovery diagnostics showed the user's reported front-down regression: recovery samples remained around half the batch, yet `recovery/roll_success` and `recovery/roll_success_event` stayed near zero, and `recovery/front_z` / `recovery/roll_alignment` stayed negative.
+- The likely conflict is recovery burst capacity versus global smoothing. Current Stage-II had `action_rate_l2.recovery_scale=1.0` and `soft_target_jerk_overspeed` had no recovery scale, so front-down recovery paid the same smoothness price as tracking. Logs showed `soft_target_jerk_overspeed_penalty_scale` had climbed to about `0.96`, meaning the jerk penalty was nearly fully active while the front-down recovery objective still needed short burst motions.
+- Stage-II repair keeps the old aligned mixed-reset semantics (`tracking_standing_weight=(1.0, 1.0)`, no same-episode handoff) but changes the recovery distribution and recovery-side penalties:
+  - `recovery_front_up_weight=0.2`, so 80% of recovery starts are front-down cases.
+  - `action_rate_l2.recovery_scale=0.5`.
+  - `soft_target_jerk_overspeed.recovery_scale=0.35`.
+  - `soft_target_jerk_overspeed` now supports `recovery_scale` directly in `penalty_action_target_jerk_overspeed`.
+- Added `penalty_recovery_post_standing_fall` to avoid "stands up then falls again": once a recovery get-up env reaches upper-body height ratio `0.8`, dropping below `0.65` is penalized. This avoids punishing the initial fallen pose.
+- Added separate Stage-II head front/back terrain contact sensors:
+  - `head_front_ground_contact` matches `neck_roll_link_collision_[01]`.
+  - `head_back_ground_contact` matches `neck_roll_link_collision_[23]`.
+  - The center head collision sphere `neck_roll_link_collision_4` is intentionally excluded from these front/back penalties.
+- Stage-II head contact cost uses a 5N deadband and bounded exponential shape: `cost = 1 - exp(-(force - 5) / 50)` for force above deadband. The history/contact aggregation is `max`, `max_scaled_cost=1.0`, and reward weight is `-1.0`, so each front/back head penalty is bounded by `-1`.
+- The old systemd training run was still active after code edits, but it had already loaded the old config. Any run meant to use these repair changes must be restarted from a checkpoint after the code change.
