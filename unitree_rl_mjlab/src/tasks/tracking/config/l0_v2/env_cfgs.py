@@ -62,6 +62,8 @@ TRACKED_BODY_NAMES = (
 )
 FOOT_GEOM_REGEX = r"^(left|right)_ankle_roll_link_collision$"
 HEAD_GEOM_REGEX = r"^neck_roll_link_collision_[0-4]$"
+HEAD_FRONT_GEOM_REGEX = r"^neck_roll_link_collision_[01]$"
+HEAD_BACK_GEOM_REGEX = r"^neck_roll_link_collision_[23]$"
 INIT_STATE_FILE = "src/assets/motions/l0_v2/robot_init_states_8192.pth"
 STAGE_III_LEG_SPEED_JOINT_NAMES = (
   "right_knee_joint",
@@ -407,6 +409,47 @@ def _add_stage_i_head_ground_contact_penalty(cfg: ManagerBasedRlEnvCfg) -> None:
       "max_scaled_cost": 10.0,
     },
   )
+
+
+def _add_stage_ii_head_ground_contact_penalties(cfg: ManagerBasedRlEnvCfg) -> None:
+  head_contact_specs = (
+    ("front", HEAD_FRONT_GEOM_REGEX),
+    ("back", HEAD_BACK_GEOM_REGEX),
+  )
+  existing_sensor_names = {sensor.name for sensor in tuple(cfg.scene.sensors or ())}
+  new_sensors = []
+  for region_name, geom_regex in head_contact_specs:
+    sensor_name = f"head_{region_name}_ground_contact"
+    if sensor_name in existing_sensor_names:
+      continue
+    new_sensors.append(
+      ContactSensorCfg(
+        name=sensor_name,
+        primary=ContactMatch(mode="geom", pattern=geom_regex, entity="robot"),
+        secondary=ContactMatch(mode="body", pattern="terrain"),
+        fields=("found", "force"),
+        reduce="netforce",
+        num_slots=1,
+        history_length=4,
+      )
+    )
+  cfg.scene.sensors = (*tuple(cfg.scene.sensors or ()), *new_sensors)
+
+  for region_name, _geom_regex in head_contact_specs:
+    sensor_name = f"head_{region_name}_ground_contact"
+    cfg.rewards[f"penalty_head_{region_name}_ground_contact_force"] = RewardTermCfg(
+      func=mdp.head_ground_contact_force_cost,
+      weight=-1.0,
+      params={
+        "command_name": "motion",
+        "sensor_name": sensor_name,
+        "force_deadband": 5.0,
+        "force_scale": 50.0,
+        "max_scaled_cost": 1.0,
+        "cost_mode": "bounded_exponential",
+        "force_aggregation": "max",
+      },
+    )
 
 
 def _tighten_l0_v2_pure_mimic_tracking_rewards(
@@ -877,6 +920,8 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II(
   _add_simple_getup_support_rewards(cfg)
   _add_soft_motor_speed_penalty(cfg)
   _add_smooth_target_penalties(cfg)
+  if not play:
+    _add_stage_ii_head_ground_contact_penalties(cfg)
 
   if play:
     cfg.terminations.pop("tracking_failure", None)
@@ -930,7 +975,22 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II_handoff(
   motion_cmd.tracking_standing_weight_initial = None
   motion_cmd.tracking_curriculum_body_pos_threshold = None
   motion_cmd.tracking_curriculum_anchor_pos_threshold = None
+  motion_cmd.recovery_front_up_weight = 0.2
   motion_cmd.sequential_handoff_enabled = False
+  action_rate = cfg.rewards["action_rate_l2"]
+  action_rate.params["recovery_scale"] = 0.5
+  target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
+  target_jerk.params["recovery_scale"] = 0.35
+  cfg.rewards["penalty_recovery_post_standing_fall"] = RewardTermCfg(
+    func=mdp.penalty_recovery_post_standing_fall,
+    weight=-6.0,
+    params={
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "standing_height_ratio_threshold": 0.8,
+      "fall_height_ratio_threshold": 0.65,
+    },
+  )
   cfg.rewards.pop("reward_recovery_upper_body_height_progress", None)
   cfg.rewards.pop("reward_recovery_standing_success", None)
   return cfg

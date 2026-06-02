@@ -302,6 +302,73 @@ class L0V2WoEstimationTasksTest(unittest.TestCase):
       motion_cmd.upper_body_height_body_names,
     )
 
+  def test_stage_ii_handoff_preserves_front_down_recovery_burst_capacity(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+    from src.tasks.tracking import mdp
+
+    cfg = load_env_cfg("L0_V2-Stage-II-Handoff-wo_estimation")
+    motion_cmd = cfg.commands["motion"]
+
+    self.assertEqual(motion_cmd.tracking_standing_weight, (1.0, 1.0))
+    self.assertEqual(motion_cmd.recovery_front_up_weight, 0.2)
+
+    action_rate = cfg.rewards["action_rate_l2"]
+    self.assertIs(action_rate.func, mdp.action_rate_l2_with_recovery_scale)
+    self.assertEqual(action_rate.params["recovery_scale"], 0.5)
+
+    target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
+    self.assertIs(target_jerk.func, mdp.penalty_action_target_jerk_overspeed)
+    self.assertEqual(target_jerk.params["recovery_scale"], 0.35)
+
+    post_standing_fall = cfg.rewards["penalty_recovery_post_standing_fall"]
+    self.assertIs(post_standing_fall.func, mdp.penalty_recovery_post_standing_fall)
+    self.assertLess(post_standing_fall.weight, 0.0)
+    self.assertEqual(
+      post_standing_fall.params["body_names"],
+      motion_cmd.upper_body_height_body_names,
+    )
+    self.assertEqual(
+      post_standing_fall.params["standing_height_ratio_threshold"],
+      0.8,
+    )
+    self.assertEqual(
+      post_standing_fall.params["fall_height_ratio_threshold"],
+      0.65,
+    )
+
+    sensors = {sensor.name: sensor for sensor in cfg.scene.sensors}
+    expected_head_contact_sensors = {
+      "front": r"^neck_roll_link_collision_[01]$",
+      "back": r"^neck_roll_link_collision_[23]$",
+    }
+    for region_name, geom_pattern in expected_head_contact_sensors.items():
+      sensor_name = f"head_{region_name}_ground_contact"
+      reward_name = f"penalty_head_{region_name}_ground_contact_force"
+
+      self.assertIn(sensor_name, sensors)
+      sensor = sensors[sensor_name]
+      self.assertEqual(sensor.primary.mode, "geom")
+      self.assertEqual(sensor.primary.pattern, geom_pattern)
+      self.assertEqual(sensor.primary.entity, "robot")
+      self.assertEqual(sensor.secondary.mode, "body")
+      self.assertEqual(sensor.secondary.pattern, "terrain")
+      self.assertEqual(sensor.fields, ("found", "force"))
+      self.assertEqual(sensor.reduce, "netforce")
+      self.assertEqual(sensor.history_length, 4)
+
+      self.assertIn(reward_name, cfg.rewards)
+      reward = cfg.rewards[reward_name]
+      self.assertIs(reward.func, mdp.head_ground_contact_force_cost)
+      self.assertLess(reward.weight, 0.0)
+      self.assertEqual(reward.params["command_name"], "motion")
+      self.assertEqual(reward.params["sensor_name"], sensor_name)
+      self.assertEqual(reward.params["force_deadband"], 5.0)
+      self.assertEqual(reward.params["force_scale"], 50.0)
+      self.assertEqual(reward.params["max_scaled_cost"], 1.0)
+      self.assertEqual(reward.params["cost_mode"], "bounded_exponential")
+      self.assertEqual(reward.params["force_aggregation"], "max")
+
   def test_stage_iii_wo_estimation_extends_active_stage_ii_with_robustness(self):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import load_env_cfg
