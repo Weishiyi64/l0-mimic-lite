@@ -1,7 +1,9 @@
 """L0_V2 flat tracking and fall-recovery environment configurations."""
 
 from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -18,7 +20,10 @@ from src.assets.robots import (
   L0_V2_ACTION_EFFORT_LIMIT,
   L0_V2_ACTION_SCALE,
   L0_V2_ACTION_VELOCITY_LIMIT,
+  L0_V2_SIM2REAL_DELAY_LAG_RANGE,
+  L0_V2_SIM2REAL_PD_GAIN_RANGE,
   get_l0_v2_robot_cfg,
+  get_l0_v2_sim2real_robot_cfg,
 )
 from src.tasks.tracking import mdp
 from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
@@ -207,6 +212,35 @@ def _apply_common_l0_v2_overrides(
     cfg.events.pop("push_robot", None)
 
   return cfg
+
+
+def _apply_l0_v2_staged_sim2real_overrides(
+  cfg: ManagerBasedRlEnvCfg,
+  play: bool,
+) -> None:
+  if play:
+    return
+
+  cfg.scene.entities = {"robot": get_l0_v2_sim2real_robot_cfg()}
+  actuator_asset_cfg = SceneEntityCfg("robot")
+  cfg.events["actuator_pd_gains"] = EventTermCfg(
+    func=dr.pd_gains,
+    mode="reset",
+    params={
+      "asset_cfg": actuator_asset_cfg,
+      "kp_range": L0_V2_SIM2REAL_PD_GAIN_RANGE,
+      "kd_range": L0_V2_SIM2REAL_PD_GAIN_RANGE,
+      "operation": "scale",
+    },
+  )
+  cfg.events["actuator_delay"] = EventTermCfg(
+    func=dr.sync_actuator_delays,
+    mode="reset",
+    params={
+      "asset_cfg": actuator_asset_cfg,
+      "lag_range": L0_V2_SIM2REAL_DELAY_LAG_RANGE,
+    },
+  )
 
 
 def _remove_actor_anchor_pos_and_lin_vel(
@@ -804,11 +838,14 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_I(
   has_state_estimation: bool = True,
   play: bool = False,
   enable_velocity_hard_constraint: bool = True,
+  enable_sim2real_robustness: bool = True,
 ) -> ManagerBasedRlEnvCfg:
   cfg = make_tracking_standing_env_cfg_l0_v2_stage_I()
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+  if enable_sim2real_robustness:
+    _apply_l0_v2_staged_sim2real_overrides(cfg, play)
   if enable_velocity_hard_constraint:
     _set_training_stage_velocity_hard_constraint(
       cfg,
@@ -835,6 +872,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II(
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+  _apply_l0_v2_staged_sim2real_overrides(cfg, play)
   _set_training_stage_velocity_hard_constraint(cfg)
   _add_simple_getup_support_rewards(cfg)
   _add_soft_motor_speed_penalty(cfg)
@@ -907,6 +945,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III(
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, True, play)
+  _apply_l0_v2_staged_sim2real_overrides(cfg, play)
   _set_training_stage_velocity_hard_constraint(cfg)
   _remove_actor_anchor_pos_and_lin_vel(cfg, play)
   _add_simple_getup_support_rewards(cfg)
@@ -1115,6 +1154,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, True, play)
+  _apply_l0_v2_staged_sim2real_overrides(cfg, play)
 
   full_terms = dict(cfg.observations["actor"].terms)
   missing = [t for t in _DISTILL_STUDENT_DROPPED_TERMS if t not in full_terms]

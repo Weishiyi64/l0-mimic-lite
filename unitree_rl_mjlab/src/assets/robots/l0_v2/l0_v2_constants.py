@@ -1,10 +1,12 @@
 """L0_V2 humanoid constants."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco
 
 from src import SRC_PATH
+from mjlab.actuator import DelayedActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.os import update_assets
 from mjlab.utils.spec_config import CollisionCfg
@@ -336,6 +338,33 @@ L0_V2_ARTICULATION = EntityArticulationInfoCfg(
   soft_joint_pos_limit_factor=0.9,
 )
 
+L0_V2_SIM2REAL_DELAY_LAG_RANGE = (0, 5)
+L0_V2_SIM2REAL_PD_GAIN_RANGE = (0.95, 1.05)
+L0_V2_SIM2REAL_TN_TORQUE_SCALE_RANGE = (0.95, 1.05)
+
+
+def _make_l0_v2_sim2real_actuator(
+  actuator: L0V2TnMotorActuatorCfg,
+) -> DelayedActuatorCfg:
+  return DelayedActuatorCfg(
+    base_cfg=replace(
+      actuator,
+      tn_torque_scale_range=L0_V2_SIM2REAL_TN_TORQUE_SCALE_RANGE,
+    ),
+    delay_target=("position", "velocity", "effort"),
+    delay_min_lag=L0_V2_SIM2REAL_DELAY_LAG_RANGE[0],
+    delay_max_lag=L0_V2_SIM2REAL_DELAY_LAG_RANGE[1],
+  )
+
+
+L0_V2_SIM2REAL_ARTICULATION = EntityArticulationInfoCfg(
+  actuators=tuple(
+    _make_l0_v2_sim2real_actuator(actuator)
+    for actuator in L0_V2_ARTICULATION.actuators
+  ),
+  soft_joint_pos_limit_factor=0.9,
+)
+
 
 def get_l0_v2_robot_cfg() -> EntityCfg:
   """Get a fresh L0_V2 robot configuration instance."""
@@ -344,6 +373,16 @@ def get_l0_v2_robot_cfg() -> EntityCfg:
     collisions=(FULL_COLLISION,),
     spec_fn=get_spec,
     articulation=L0_V2_ARTICULATION,
+  )
+
+
+def get_l0_v2_sim2real_robot_cfg() -> EntityCfg:
+  """Get an L0_V2 robot config with training-time sim2real actuator robustness."""
+  return EntityCfg(
+    init_state=HOME_KEYFRAME,
+    collisions=(FULL_COLLISION,),
+    spec_fn=get_spec,
+    articulation=L0_V2_SIM2REAL_ARTICULATION,
   )
 
 

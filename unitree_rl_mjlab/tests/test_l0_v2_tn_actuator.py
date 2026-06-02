@@ -50,6 +50,33 @@ class L0V2TnActuatorTest(unittest.TestCase):
     expected = torch.tensor([[4.0, -4.0, 0.0, -0.0]], dtype=torch.float32)
     torch.testing.assert_close(clipped, expected, rtol=0.0, atol=1.0e-6)
 
+  def test_tn_clip_can_scale_motor_strength_before_force_limit_clip(self):
+    from src.assets.robots.l0_v2.tn_actuator import (
+      TnMotorTable,
+      clip_effort_by_tn_table,
+    )
+
+    table = TnMotorTable(
+      speed=(0.0, 10.0, 20.0),
+      torque=(8.0, 4.0, 0.0),
+      max_speed=20.0,
+    )
+    effort = torch.tensor([[10.0, -10.0, 10.0]], dtype=torch.float32)
+    joint_vel = torch.tensor([[0.0, 10.0, 20.0]], dtype=torch.float32)
+    joint_limit = torch.full_like(effort, 100.0)
+    motor_strength = torch.tensor([[0.5, 0.75, 0.5]], dtype=torch.float32)
+
+    clipped = clip_effort_by_tn_table(
+      effort,
+      joint_vel,
+      table,
+      joint_limit,
+      tn_torque_scale=motor_strength,
+    )
+
+    expected = torch.tensor([[4.0, -3.0, 0.0]], dtype=torch.float32)
+    torch.testing.assert_close(clipped, expected, rtol=0.0, atol=1.0e-6)
+
   def test_l0_v2_joint_motor_mapping_uses_requested_motor_types(self):
     from src.assets.robots.l0_v2.l0_v2_constants import (
       L0_V2_JOINT_MOTOR_TYPES,
@@ -87,6 +114,25 @@ class L0V2TnActuatorTest(unittest.TestCase):
           "RS05",
         },
       )
+
+  def test_sim2real_l0_v2_articulation_wraps_tn_motors_with_command_delay(self):
+    from mjlab.actuator import DelayedActuatorCfg
+    from src.assets.robots.l0_v2.l0_v2_constants import (
+      L0_V2_SIM2REAL_ARTICULATION,
+    )
+    from src.assets.robots.l0_v2.tn_actuator import L0V2TnMotorActuatorCfg
+
+    self.assertTrue(L0_V2_SIM2REAL_ARTICULATION.actuators)
+    for actuator_cfg in L0_V2_SIM2REAL_ARTICULATION.actuators:
+      self.assertIsInstance(actuator_cfg, DelayedActuatorCfg)
+      self.assertEqual(
+        actuator_cfg.delay_target,
+        ("position", "velocity", "effort"),
+      )
+      self.assertEqual(actuator_cfg.delay_min_lag, 0)
+      self.assertEqual(actuator_cfg.delay_max_lag, 5)
+      self.assertIsInstance(actuator_cfg.base_cfg, L0V2TnMotorActuatorCfg)
+      self.assertEqual(actuator_cfg.base_cfg.tn_torque_scale_range, (0.95, 1.05))
 
 
 if __name__ == "__main__":

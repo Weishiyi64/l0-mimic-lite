@@ -5,12 +5,91 @@ import unittest
 
 
 class L0V2WoEstimationTasksTest(unittest.TestCase):
+  _SIM2REAL_STAGE_TASK_IDS = (
+    "L0_V2-Stage-I",
+    "L0_V2-Stage-I-wo_estimation",
+    "L0_V2-Stage-II",
+    "L0_V2-Stage-II-wo_estimation",
+    "L0_V2-Stage-II-Sequential",
+    "L0_V2-Stage-II-Sequential-wo_estimation",
+    "L0_V2-Stage-II-Handoff-wo_estimation",
+    "L0_V2-Stage-III",
+    "L0_V2-Stage-III-NoAnchorPosLinVelActor",
+    "L0_V2-Stage-III-wo_estimation",
+    "L0_V2-Stage-III-Stabilize-wo_estimation",
+    "L0_V2-Stage-III-Distill",
+  )
+
   def _tracking_failure_termination(self, task_id):
     import src.tasks  # noqa: F401
     from mjlab.tasks.registry import load_env_cfg
 
     cfg = load_env_cfg(task_id)
     return cfg, cfg.terminations["tracking_failure"].func
+
+  def test_stage_training_tasks_add_explicit_tn_sim2real_randomization(self):
+    import src.tasks  # noqa: F401
+    from mjlab.actuator import DelayedActuatorCfg
+    from mjlab.envs.mdp import dr
+    from mjlab.tasks.registry import load_env_cfg
+    from src.assets.robots.l0_v2.tn_actuator import L0V2TnMotorActuatorCfg
+
+    for task_id in self._SIM2REAL_STAGE_TASK_IDS:
+      with self.subTest(task_id=task_id):
+        cfg = load_env_cfg(task_id)
+
+        self.assertIn("actuator_pd_gains", cfg.events)
+        self.assertIs(cfg.events["actuator_pd_gains"].func, dr.pd_gains)
+        self.assertEqual(
+          cfg.events["actuator_pd_gains"].params["kp_range"],
+          (0.95, 1.05),
+        )
+        self.assertEqual(
+          cfg.events["actuator_pd_gains"].params["kd_range"],
+          (0.95, 1.05),
+        )
+        self.assertEqual(
+          cfg.events["actuator_pd_gains"].params["operation"],
+          "scale",
+        )
+
+        self.assertIn("actuator_delay", cfg.events)
+        self.assertIs(cfg.events["actuator_delay"].func, dr.sync_actuator_delays)
+        self.assertEqual(
+          cfg.events["actuator_delay"].params["lag_range"],
+          (0, 5),
+        )
+
+        actuators = cfg.scene.entities["robot"].articulation.actuators
+        self.assertTrue(actuators)
+        for actuator_cfg in actuators:
+          self.assertIsInstance(actuator_cfg, DelayedActuatorCfg)
+          self.assertEqual(
+            actuator_cfg.delay_target,
+            ("position", "velocity", "effort"),
+          )
+          self.assertEqual(actuator_cfg.delay_min_lag, 0)
+          self.assertEqual(actuator_cfg.delay_max_lag, 5)
+          self.assertIsInstance(actuator_cfg.base_cfg, L0V2TnMotorActuatorCfg)
+          self.assertEqual(
+            actuator_cfg.base_cfg.tn_torque_scale_range,
+            (0.95, 1.05),
+          )
+
+  def test_stage_play_tasks_do_not_include_training_sim2real_randomization(self):
+    import src.tasks  # noqa: F401
+    from mjlab.tasks.registry import load_env_cfg
+    from src.assets.robots.l0_v2.tn_actuator import L0V2TnMotorActuatorCfg
+
+    for task_id in self._SIM2REAL_STAGE_TASK_IDS:
+      with self.subTest(task_id=task_id):
+        cfg = load_env_cfg(task_id, play=True)
+
+        self.assertNotIn("actuator_pd_gains", cfg.events)
+        self.assertNotIn("actuator_delay", cfg.events)
+        for actuator_cfg in cfg.scene.entities["robot"].articulation.actuators:
+          self.assertIsInstance(actuator_cfg, L0V2TnMotorActuatorCfg)
+          self.assertIsNone(actuator_cfg.tn_torque_scale_range)
 
   def test_stage_tasks_drop_estimation_terms_and_use_unrestricted_target_rates(self):
     import src.tasks  # noqa: F401

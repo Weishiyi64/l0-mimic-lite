@@ -65,8 +65,9 @@ def clip_effort_by_tn_table(
   joint_vel: torch.Tensor,
   table: TnMotorTable,
   joint_torque_limit: torch.Tensor,
+  tn_torque_scale: torch.Tensor | float = 1.0,
 ) -> torch.Tensor:
-  tn_limit = interpolate_tn_torque(joint_vel, table)
+  tn_limit = interpolate_tn_torque(joint_vel, table) * tn_torque_scale
   limit = torch.minimum(tn_limit, joint_torque_limit.abs())
   return torch.clamp(effort, min=-limit, max=limit)
 
@@ -78,6 +79,7 @@ L0V2TnMotorCfgT = TypeVar("L0V2TnMotorCfgT", bound="L0V2TnMotorActuatorCfg")
 class L0V2TnMotorActuatorCfg(IdealPdActuatorCfg):
   motor_type: str
   tn_table: TnMotorTable
+  tn_torque_scale_range: tuple[float, float] | None = None
 
   def build(
     self, entity: Entity, target_ids: list[int], target_names: list[str]
@@ -97,6 +99,7 @@ class L0V2TnMotorActuator(
   ) -> None:
     super().__init__(cfg, entity, target_ids, target_names)
     self._joint_vel: torch.Tensor | None = None
+    self._tn_torque_scale: torch.Tensor | None = None
 
   def initialize(
     self,
@@ -111,6 +114,25 @@ class L0V2TnMotorActuator(
       dtype=torch.float,
       device=device,
     )
+    self._tn_torque_scale = torch.ones(
+      (data.nworld, len(self._target_names)),
+      dtype=torch.float,
+      device=device,
+    )
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    super().reset(env_ids)
+    assert self._tn_torque_scale is not None
+    if env_ids is None:
+      env_ids = slice(None)
+
+    if self.cfg.tn_torque_scale_range is None:
+      self._tn_torque_scale[env_ids] = 1.0
+      return
+
+    low, high = self.cfg.tn_torque_scale_range
+    samples = torch.empty_like(self._tn_torque_scale[env_ids]).uniform_(low, high)
+    self._tn_torque_scale[env_ids] = samples
 
   def compute(self, cmd: ActuatorCmd) -> torch.Tensor:
     assert self._joint_vel is not None
@@ -125,4 +147,5 @@ class L0V2TnMotorActuator(
       self._joint_vel,
       self.cfg.tn_table,
       self.force_limit,
+      self._tn_torque_scale,
     )
