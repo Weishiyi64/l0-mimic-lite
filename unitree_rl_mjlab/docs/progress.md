@@ -429,8 +429,9 @@
 ## 2026-06-03 Canonical L0_V2 registry cleanup
 
 - Continued the code organization pass started by Claude and accepted ADR 0002's canonical L0_V2 task set.
-- Kept the public registry to 9 ids:
+- Kept the public registry compact; after the later pure-mimic addition it now has 10 ids:
   - `L0_V2_mimic`;
+  - `L0_V2_mimic_wo_estimation`;
   - Stage I/II/III full and `wo_estimation`;
   - `L0_V2-Stage-III-Distill`;
   - `L0_V2-Checkpoint`.
@@ -443,3 +444,13 @@
 - Added `_configure_standing_playback` to collapse repeated play-mode setup across Stage-I, Stage-II, Stage-III stabilize, and Stage-III distill factories.
 - Updated ADR 0002 and `task_plan.md` so current verification expectations no longer depend on maintaining the deleted test scaffolding.
 - Verification after deleting tests: `python -m compileall -q src scripts` passed; direct train/play instantiation of the five L0_V2 env factories passed; importing `src.tasks.tracking.config.l0_v2` passed and registered the canonical task module.
+
+## 2026-06-03 L0_V2 pure mimic wo_estimation task
+
+- Added `L0_V2_mimic_wo_estimation` as a pure mimic task that still uses `MotionCommandCfg` rather than `MotionStandingCommandCfg`.
+- Kept pure mimic free of fall-recovery initial states, standing-task sampling, recovery rewards, standing-task masks, and same-episode handoff.
+- Extended `l0_v2_flat_pure_mimic_env_cfg` with `has_state_estimation` and `enable_sim2real_robustness` flags:
+  - `L0_V2_mimic` keeps the previous full-actor, no-push behavior.
+  - `L0_V2_mimic_wo_estimation` drops actor `motion_anchor_pos_b` and `base_lin_vel`, keeps training-side domain randomization, and enables the sim2real actuator path.
+- Updated README, `CONTEXT.md`, ADR 0002, and `task_plan.md` to describe the 10-id canonical L0_V2 registry.
+- Verification: `python -m compileall -q src scripts` passed; direct config checks confirmed `L0_V2_mimic_wo_estimation` uses `MotionCommandCfg`, has no recovery/standing rewards, drops the two actor state-estimation terms, keeps train-side `actuator_delay`, `actuator_pd_gains`, `base_com`, `encoder_bias`, `foot_friction`, and `push_robot`, and removes actuator/push perturbations under `play=True`; `scripts/list_envs.py --keyword L0_V2` listed 10 tasks including `L0_V2_mimic_wo_estimation`.

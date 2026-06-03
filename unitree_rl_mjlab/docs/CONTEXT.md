@@ -6,7 +6,7 @@
 
 **Fall recovery** — A standing task variant where some environments start from fallen or unstable initial states and the policy is rewarded for reaching a usable standing posture.
 
-**Tracking stage** — A named training configuration for one phase of the motion-tracking or fall-recovery curriculum. The canonical L0_V2 set is one mimic task plus three stages, each in a full-actor and a `wo_estimation` variant, plus a Stage III distillation task and a checkpoint/debug entry (see ADR 0002). **Stage I** establishes get-up and tracking under the relaxed velocity limit. **Stage II** is the mixed recovery/tracking reset config without same-episode recovery-to-tracking handoff. **Stage III** is the flat-ground deployment stabilization finetune. Each stage is one factory whose `has_state_estimation` flag selects the full or `wo_estimation` actor observation.
+**Tracking stage** — A named training configuration for one phase of the motion-tracking or fall-recovery curriculum. The canonical L0_V2 set is two mimic tasks plus three stages, each in a full-actor and a `wo_estimation` variant, plus a Stage III distillation task and a checkpoint/debug entry (see ADR 0002). **Stage I** establishes get-up and tracking under the relaxed velocity limit. **Stage II** is the mixed recovery/tracking reset config without same-episode recovery-to-tracking handoff. **Stage III** is the flat-ground deployment stabilization finetune. Each stage is one factory whose `has_state_estimation` flag selects the full or `wo_estimation` actor observation.
 
 **Motion command** — The command term that loads the reference motion, samples the current reference timestep, exposes target joint/body state, and records tracking metrics.
 
@@ -38,7 +38,7 @@
 
 **Mixed recovery/tracking resets** — A standing-command training setup where each reset samples either a fall-recovery initial state or a motion-tracking initial state, but the selected task type remains fixed for that episode. This is different from same-episode recovery-to-tracking handoff even if a task name contains "Sequential".
 
-**Pure mimic task** — An L0_V2 motion-tracking task that uses `MotionCommandCfg` only, starts from reference-motion tracking states, and does not sample fall-recovery initial states, recovery rewards, standing-task masks, or same-episode recovery-to-tracking handoff. Pure mimic may still use startup domain randomization unless an experiment explicitly disables it.
+**Pure mimic task** — An L0_V2 motion-tracking task that uses `MotionCommandCfg` only, starts from reference-motion tracking states, and does not sample fall-recovery initial states, recovery rewards, standing-task masks, or same-episode recovery-to-tracking handoff. Pure mimic may still use startup domain randomization unless an experiment explicitly disables it. `L0_V2_mimic_wo_estimation` keeps these pure-tracking semantics while dropping actor-side state-estimation terms and enabling training-side sim2real actuator robustness.
 
 **Full tracking actor observation** — The actor observation layout that keeps `motion_anchor_pos_b` and `base_lin_vel` alongside command, anchor orientation, angular velocity, joint state, and previous actions. It is distinct from `wo_estimation` and Stage-III novel actor layouts that intentionally remove anchor position and base linear velocity.
 

@@ -326,6 +326,20 @@ python scripts/train.py L0_V2-Stage-I-wo_estimation \
   --agent.run-name=tn_explicit_motor_stage1
 ```
 
+For pure tracking-only mimic training without fall-recovery resets or recovery rewards, use `L0_V2_mimic_wo_estimation`. It keeps the reduced actor observation and turns on the training-side sim2real actuator robustness path:
+
+```bash
+python scripts/train.py L0_V2_mimic_wo_estimation \
+  --motion-file="${MOTION_FILE}" \
+  --env.scene.num-envs="${NUM_ENVS}" \
+  --env.commands.motion.sampling-mode=adaptive \
+  --env.observations.actor.nan-policy=sanitize \
+  --env.observations.critic.nan-policy=sanitize \
+  --agent.logger=tensorboard \
+  --agent.max-iterations=30000 \
+  --agent.run-name=tn_mimic_woest_sim2real
+```
+
 Stage 2 continues from a Stage 1 checkpoint and improves mixed recovery/tracking behavior. It is the canonical mixed-reset Stage 2 task; same-episode recovery-to-tracking handoff and old compatibility task IDs have been retired. Set `STAGE1_RUN` to the Stage 1 run directory name under `logs/rsl_rl/l0_v2_tracking/`.
 
 ```bash
@@ -394,11 +408,12 @@ tensorboard --logdir logs/rsl_rl/l0_v2_tracking
 
 The `wo_estimation` tasks remove `motion_anchor_pos_b` and `base_lin_vel` from the actor input. The explicit TN motor actuator clips PD torque by `min(constant_effort_limit, TN_curve(abs(joint_vel)))`; the action target velocity hard clamp is disabled in the current setup.
 
-The canonical L0_V2 registry contains one mimic task, three stages with full and `wo_estimation` actor variants, a distillation task, and a checkpoint/debug entry:
+The canonical L0_V2 registry contains two mimic tasks, three stages with full and `wo_estimation` actor variants, a distillation task, and a checkpoint/debug entry:
 
 | Purpose | Task ID |
 | ------- | ------- |
 | Pure mimic / tracking-only | `L0_V2_mimic` |
+| Pure mimic 114d actor + sim2real training | `L0_V2_mimic_wo_estimation` |
 | Stage 1 full actor | `L0_V2-Stage-I` |
 | Stage 1 114d actor | `L0_V2-Stage-I-wo_estimation` |
 | Stage 2 full actor | `L0_V2-Stage-II` |

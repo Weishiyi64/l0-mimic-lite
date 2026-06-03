@@ -430,14 +430,19 @@ def l0_v2_flat_tracking_env_cfg(
 
 
 def l0_v2_flat_pure_mimic_env_cfg(
+  has_state_estimation: bool = True,
   play: bool = False,
+  enable_sim2real_robustness: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  """L0_V2 pure mimic task with full tracking observations and strict rewards."""
+  """L0_V2 pure mimic task with tracking-only command semantics."""
   cfg = l0_v2_flat_tracking_env_cfg(
-    has_state_estimation=True,
+    has_state_estimation=has_state_estimation,
     play=play,
   )
-  cfg.events.pop("push_robot", None)
+  if enable_sim2real_robustness:
+    _apply_l0_v2_staged_sim2real_overrides(cfg, play)
+  else:
+    cfg.events.pop("push_robot", None)
   _tighten_l0_v2_pure_mimic_tracking_rewards(cfg)
   return cfg
 

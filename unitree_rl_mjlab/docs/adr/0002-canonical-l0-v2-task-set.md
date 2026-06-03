@@ -30,13 +30,16 @@ id itself.
 
 ## Decision
 
-The canonical L0_V2 set is **7 training tasks + 2 special tasks = 9 registered
+The canonical L0_V2 set is **8 training tasks + 2 special tasks = 10 registered
 ids**. Each stage is one factory whose `has_state_estimation` flag toggles the
 full / `wo_estimation` actor observation, mirroring the existing Stage I shape.
+Pure mimic has both a full-actor task and a `wo_estimation` sim2real-training
+task.
 
 | Canonical id | Source factory (behavior preserved) |
 | --- | --- |
 | `L0_V2_mimic` | `l0_v2_flat_pure_mimic_env_cfg` (was `L0_V2-Pure-Mimic`) |
+| `L0_V2_mimic_wo_estimation` | `l0_v2_flat_pure_mimic_env_cfg(has_state_estimation=False, enable_sim2real_robustness=True)` |
 | `L0_V2-Stage-I` / `-wo_estimation` | `…_stage_I` (unchanged) |
 | `L0_V2-Stage-II` / `-wo_estimation` | `…_stage_II_canonical` (was `…-Handoff-wo_estimation`) |
 | `L0_V2-Stage-III` / `-wo_estimation` | `…_stage_III_stabilize` (was `…-Stabilize-wo_estimation`) |
@@ -59,7 +62,7 @@ temporary test scaffolding as maintained source.
 
 ## Consequences
 
-- The registry reads as one 9-row table; the id names the behavior.
+- The registry reads as one 10-row table; the id names the behavior.
 - Callers that hard-coded retired ids move to canonical ids:
   `record_l0_v2_policy_motion.py` (`L0_V2_mimic`) and
   `eval_l0_v2_stage3_checkpoint.py` (`L0_V2-Stage-III-wo_estimation`).
