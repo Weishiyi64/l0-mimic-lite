@@ -305,7 +305,7 @@ python scripts/qpos_to_npz_l0_v2.py \
   --output-name dance1_subject2_cleaned.npz
 ```
 
-The current L0_V2 training setup uses the explicit TN-curve motor actuator, `wo_estimation` actor observations, and the feet-ground motion file below. Run from `unitree_rl_mjlab/`.
+The current L0_V2 training setup uses the canonical task set from `unitree_rl_mjlab/docs/adr/0002-canonical-l0-v2-task-set.md`, explicit TN-curve motor actuators, `wo_estimation` actor observations for deployment-oriented runs, and the feet-ground motion file below. Run commands from `unitree_rl_mjlab/`.
 
 ```bash
 cd unitree_rl_mjlab
@@ -326,12 +326,12 @@ python scripts/train.py L0_V2-Stage-I-wo_estimation \
   --agent.run-name=tn_explicit_motor_stage1
 ```
 
-Stage 2 continues from a Stage 1 checkpoint and improves recovery-to-mimic tracking. Set `STAGE1_RUN` to the Stage 1 run directory name under `logs/rsl_rl/l0_v2_tracking/`.
+Stage 2 continues from a Stage 1 checkpoint and improves mixed recovery/tracking behavior. It is the canonical mixed-reset Stage 2 task; same-episode recovery-to-tracking handoff and old compatibility task IDs have been retired. Set `STAGE1_RUN` to the Stage 1 run directory name under `logs/rsl_rl/l0_v2_tracking/`.
 
 ```bash
 STAGE1_RUN="<stage1_run_dir_name>"
 
-python scripts/train.py L0_V2-Stage-II-Handoff-wo_estimation \
+python scripts/train.py L0_V2-Stage-II-wo_estimation \
   --motion-file="${MOTION_FILE}" \
   --env.scene.num-envs="${NUM_ENVS}" \
   --env.commands.motion.sampling-mode=adaptive \
@@ -342,7 +342,7 @@ python scripts/train.py L0_V2-Stage-II-Handoff-wo_estimation \
   --agent.resume=True \
   --agent.load-run="${STAGE1_RUN}" \
   --agent.load-checkpoint=model_29999.pt \
-  --agent.run-name=tn_oldstage2_align_woest
+  --agent.run-name=tn_stage2_canonical_woest
 ```
 
 The current Stage 2 path is the aligned mixed-reset task. Keep its learning rate at the default `1.0e-3`, matching the `model_59998.pt` run archived under `logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/params/agent.yaml`. Do not add a lower `--agent.algorithm.learning-rate` override unless you are running a separate diagnostic continuation.
@@ -350,7 +350,7 @@ The current Stage 2 path is the aligned mixed-reset task. Keep its learning rate
 ```bash
 STAGE2_RUN="<stage2_run_dir_name>"
 
-python scripts/train.py L0_V2-Stage-II-Handoff-wo_estimation \
+python scripts/train.py L0_V2-Stage-II-wo_estimation \
   --motion-file="${MOTION_FILE}" \
   --env.scene.num-envs="${NUM_ENVS}" \
   --env.commands.motion.sampling-mode=adaptive \
@@ -361,16 +361,16 @@ python scripts/train.py L0_V2-Stage-II-Handoff-wo_estimation \
   --agent.resume=True \
   --agent.load-run="${STAGE2_RUN}" \
   --agent.load-checkpoint=model_59998.pt \
-  --agent.run-name=tn_stage2_handoff_cont_default_lr_from_model59998 \
+  --agent.run-name=tn_stage2_canonical_cont_default_lr_from_model59998 \
   --resume-optimizer=False
 ```
 
-The recommended first Stage 3 cut is flat-ground deployment stabilization only. `L0_V2-Stage-III-Stabilize-wo_estimation` keeps the Stage 2 mixed recovery/tracking reset setup, keeps `wo_estimation` and explicit TN motor limits, removes push/terrain randomization, and only strengthens smooth target/action and root settling penalties.
+Stage 3 is the flat-ground deployment stabilization task. `L0_V2-Stage-III-wo_estimation` keeps the Stage 2 mixed recovery/tracking reset setup, keeps `wo_estimation` and explicit TN motor limits, removes push/terrain randomization, and strengthens smooth target/action plus root-settling penalties. The former separate stabilize task name has been folded into this canonical Stage 3 ID.
 
 ```bash
 STAGE2_RUN="<stage2_run_dir_name>"
 
-python scripts/train.py L0_V2-Stage-III-Stabilize-wo_estimation \
+python scripts/train.py L0_V2-Stage-III-wo_estimation \
   --motion-file="${MOTION_FILE}" \
   --env.scene.num-envs="${NUM_ENVS}" \
   --env.commands.motion.sampling-mode=adaptive \
@@ -382,11 +382,9 @@ python scripts/train.py L0_V2-Stage-III-Stabilize-wo_estimation \
   --agent.resume=True \
   --agent.load-run="${STAGE2_RUN}" \
   --agent.load-checkpoint=model_<best_stage2>.pt \
-  --agent.run-name=tn_stage3_stabilize_flat_from_<ckpt> \
+  --agent.run-name=tn_stage3_flat_stabilize_from_<ckpt> \
   --resume-optimizer=False
 ```
-
-`L0_V2-Stage-III-wo_estimation` is experimental and not the current first-use Stage 3 path. It uses task-conditioned terrain origins: recovery resets stay on the flat terrain column, while tracking/mimic resets can sample flat or small terrain. Run it only as a separate terrain adaptation experiment after the flat stabilization task is validated.
 
 Use TensorBoard to view the curves:
 
@@ -396,14 +394,19 @@ tensorboard --logdir logs/rsl_rl/l0_v2_tracking
 
 The `wo_estimation` tasks remove `motion_anchor_pos_b` and `base_lin_vel` from the actor input. The explicit TN motor actuator clips PD torque by `min(constant_effort_limit, TN_curve(abs(joint_vel)))`; the action target velocity hard clamp is disabled in the current setup.
 
-The state-estimation variants are still registered for comparison:
+The canonical L0_V2 registry contains one mimic task, three stages with full and `wo_estimation` actor variants, a distillation task, and a checkpoint/debug entry:
 
-| Stage | 114d actor task | Full actor task |
-| ----- | --------------- | --------------- |
-| Stage 1 | `L0_V2-Stage-I-wo_estimation` | `L0_V2-Stage-I` |
-| Stage 2 | `L0_V2-Stage-II-wo_estimation` | `L0_V2-Stage-II` |
-| Stage 3 | `L0_V2-Stage-III-wo_estimation` | `L0_V2-Stage-III` |
-| Stage 3 Stabilize | `L0_V2-Stage-III-Stabilize-wo_estimation` | - |
+| Purpose | Task ID |
+| ------- | ------- |
+| Pure mimic / tracking-only | `L0_V2_mimic` |
+| Stage 1 full actor | `L0_V2-Stage-I` |
+| Stage 1 114d actor | `L0_V2-Stage-I-wo_estimation` |
+| Stage 2 full actor | `L0_V2-Stage-II` |
+| Stage 2 114d actor | `L0_V2-Stage-II-wo_estimation` |
+| Stage 3 full actor | `L0_V2-Stage-III` |
+| Stage 3 114d actor | `L0_V2-Stage-III-wo_estimation` |
+| Stage 3 distillation | `L0_V2-Stage-III-Distill` |
+| Debug/checkpoint entry | `L0_V2-Checkpoint` |
 
 You can check the available L0_V2 tasks with:
 
@@ -438,17 +441,15 @@ Use the same task ID that was used for training the checkpoint. For new 114d act
 | Stage | Play task |
 | ----- | --------- |
 | Stage 1 | `L0_V2-Stage-I-wo_estimation` |
-| Current Stage 2 | `L0_V2-Stage-II-Handoff-wo_estimation` |
-| Legacy Stage 2 | `L0_V2-Stage-II-wo_estimation` |
+| Stage 2 | `L0_V2-Stage-II-wo_estimation` |
 | Stage 3 | `L0_V2-Stage-III-wo_estimation` |
-| Stage 3 Stabilize | `L0_V2-Stage-III-Stabilize-wo_estimation` |
 
 Interactive play with the locally archived final Stage 2 checkpoint:
 
 ```bash
 cd unitree_rl_mjlab
 
-MUJOCO_GL=egl python scripts/play.py L0_V2-Stage-II-Handoff-wo_estimation \
+MUJOCO_GL=egl python scripts/play.py L0_V2-Stage-II-wo_estimation \
   --motion-file=src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz \
   --checkpoint-file=../logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/model_59998.pt \
   --num-envs=1 \
@@ -460,7 +461,7 @@ MUJOCO_GL=egl python scripts/play.py L0_V2-Stage-II-Handoff-wo_estimation \
 For a newly trained run, only change the checkpoint path:
 
 ```bash
-python scripts/play.py L0_V2-Stage-II-Handoff-wo_estimation \
+python scripts/play.py L0_V2-Stage-II-wo_estimation \
   --motion-file=src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz \
   --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage2_run>/model_<iter>.pt \
   --num-envs=1 \
@@ -472,9 +473,9 @@ python scripts/play.py L0_V2-Stage-II-Handoff-wo_estimation \
 For a flat Stage 3 stabilization checkpoint, switch only the task id and checkpoint path:
 
 ```bash
-python scripts/play.py L0_V2-Stage-III-Stabilize-wo_estimation \
+python scripts/play.py L0_V2-Stage-III-wo_estimation \
   --motion-file=src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz \
-  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_stabilize_run>/model_<iter>.pt \
+  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_run>/model_<iter>.pt \
   --num-envs=1 \
   --device=cuda:0 \
   --no-terminations \
