@@ -4,23 +4,14 @@ from src.tasks.tracking.rl import MotionDistillRunner, MotionTrackingOnPolicyRun
 from .env_cfgs import *
 from .rl_cfg import l0_v2_tracking_ppo_runner_cfg
 
+# Canonical L0_V2 task set (see docs/adr/0002-canonical-l0-v2-task-set.md).
+# One mimic task, three stages each in a full and a wo_estimation actor variant,
+# plus the Stage III distillation task and a checkpoint/debug entry.
 for task_id, env_cfg, play_env_cfg, runner_cls in (
   (
-    "L0_V2-Tracking",
-    l0_v2_flat_tracking_env_cfg(),
-    l0_v2_flat_tracking_env_cfg(play=True),
-    MotionTrackingOnPolicyRunner,
-  ),
-  (
-    "L0_V2-Tracking-No-State-Estimation",
-    l0_v2_flat_tracking_env_cfg(has_state_estimation=False),
-    l0_v2_flat_tracking_env_cfg(has_state_estimation=False, play=True),
-    MotionTrackingOnPolicyRunner,
-  ),
-  (
-    "L0_V2-Tracking-Standing",
-    l0_v2_flat_tracking_standing_env_cfg(),
-    l0_v2_flat_tracking_standing_env_cfg(play=True),
+    "L0_V2_mimic",
+    l0_v2_flat_pure_mimic_env_cfg(),
+    l0_v2_flat_pure_mimic_env_cfg(play=True),
     MotionTrackingOnPolicyRunner,
   ),
   (
@@ -40,48 +31,16 @@ for task_id, env_cfg, play_env_cfg, runner_cls in (
   ),
   (
     "L0_V2-Stage-II",
-    l0_v2_flat_tracking_standing_env_cfg_stage_II(),
-    l0_v2_flat_tracking_standing_env_cfg_stage_II(play=True),
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_canonical(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_canonical(play=True),
     MotionTrackingOnPolicyRunner,
   ),
   (
     "L0_V2-Stage-II-wo_estimation",
-    l0_v2_flat_tracking_standing_env_cfg_stage_II(has_state_estimation=False),
-    l0_v2_flat_tracking_standing_env_cfg_stage_II(
-      has_state_estimation=False,
-      play=True,
-    ),
-    MotionTrackingOnPolicyRunner,
-  ),
-  (
-    "L0_V2-Stage-I-NoSpeedLimit",
-    l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(),
-    l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(play=True),
-    MotionTrackingOnPolicyRunner,
-  ),
-  (
-    "L0_V2-Stage-I-NoSpeedLimit-wo_estimation",
-    l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_canonical(
       has_state_estimation=False,
     ),
-    l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(
-      has_state_estimation=False,
-      play=True,
-    ),
-    MotionTrackingOnPolicyRunner,
-  ),
-  (
-    "L0_V2-Stage-II-NoSpeedLimit",
-    l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(),
-    l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(play=True),
-    MotionTrackingOnPolicyRunner,
-  ),
-  (
-    "L0_V2-Stage-II-NoSpeedLimit-wo_estimation",
-    l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(
-      has_state_estimation=False,
-    ),
-    l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(
+    l0_v2_flat_tracking_standing_env_cfg_stage_II_canonical(
       has_state_estimation=False,
       play=True,
     ),
@@ -89,20 +48,19 @@ for task_id, env_cfg, play_env_cfg, runner_cls in (
   ),
   (
     "L0_V2-Stage-III",
-    l0_v2_flat_tracking_standing_env_cfg_stage_III(),
-    l0_v2_flat_tracking_standing_env_cfg_stage_III(play=True),
-    MotionTrackingOnPolicyRunner,
-  ),
-  (
-    "L0_V2-Stage-III-NoAnchorPosLinVelActor",
-    l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(),
-    l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(play=True),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_stabilize(),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_stabilize(play=True),
     MotionTrackingOnPolicyRunner,
   ),
   (
     "L0_V2-Stage-III-wo_estimation",
-    l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(),
-    l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(play=True),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_stabilize(
+      has_state_estimation=False,
+    ),
+    l0_v2_flat_tracking_standing_env_cfg_stage_III_stabilize(
+      has_state_estimation=False,
+      play=True,
+    ),
     MotionTrackingOnPolicyRunner,
   ),
   (
@@ -116,11 +74,13 @@ for task_id, env_cfg, play_env_cfg, runner_cls in (
     l0_v2_flat_tracking_standing_env_cfg_stage_I(
       has_state_estimation=False,
       enable_velocity_hard_constraint=False,
+      enable_sim2real_robustness=False,
     ),
     l0_v2_flat_tracking_standing_env_cfg_stage_I(
       has_state_estimation=False,
       play=True,
       enable_velocity_hard_constraint=False,
+      enable_sim2real_robustness=False,
     ),
     MotionTrackingOnPolicyRunner,
   ),

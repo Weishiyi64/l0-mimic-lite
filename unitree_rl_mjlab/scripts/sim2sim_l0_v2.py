@@ -15,6 +15,7 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -84,6 +85,8 @@ class ObsLayout:
 class PolicyBundle:
     path: Path
     session: Any
+    motion_path: Path | None
+    motion_session: Any | None
     metadata: dict[str, str]
     obs_dim: int
     joint_names: list[str]
@@ -92,6 +95,16 @@ class PolicyBundle:
     damping: np.ndarray
     action_scale: np.ndarray
     layout: ObsLayout
+
+@dataclass
+class HeatmapLogs:
+    torques: np.ndarray
+    velocities: np.ndarray
+
+@dataclass(frozen=True)
+class OnnxPaths:
+    policy_path: Path
+    motion_path: Path | None = None
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -143,37 +156,105 @@ def _q6d(q: np.ndarray) -> np.ndarray:
 def _pd(tq, q, kp, tdq, dq, kd):
     return (tq - q) * kp + (tdq - dq) * kd
 
-# Per-joint torque limits (matching old sim2sim)
-_TORQUE_LIMITS = {
-    "hip_pitch": 36.0, "hip_roll": 27.0, "hip_yaw": 12.5,
-    "knee": 36.0, "ankle_pitch": 14.0, "ankle_roll": 12.0,
-    "shoulder_pitch": 5.5, "shoulder_roll": 5.5, "elbow_roll": 5.5,
-    "neck_yaw": 12.0, "neck_pitch": 12.0, "neck_roll": 12.0,
-}
-
-_MOTOR_SPEED_LIMITS_RAD_S = {
-    "DM4340P": 3.768, "RS00": 32.777, "RS05": 51.313,
-    "4310P": 25.12, "EC2806": 21.666, "RS06": 53.407,
-}
-
-_JOINT_MOTOR_TYPES = {
-    "hip_pitch": "RS06", "knee": "RS06", "hip_roll": "DM4340P",
-    "hip_yaw": "4310P", "ankle_pitch": "RS00", "ankle_roll": "EC2806",
-    "shoulder_pitch": "RS05", "shoulder_roll": "RS05", "elbow_roll": "RS05",
-    "neck_yaw": "EC2806", "neck_pitch": "EC2806", "neck_roll": "EC2806",
-}
-
 def _torque_limit_for_joint(name: str) -> float:
-    for key, val in _TORQUE_LIMITS.items():
-        if key in name:
-            return val
-    return 25.0
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_JOINT_TORQUE_LIMITS
+
+    return float(L0_V2_JOINT_TORQUE_LIMITS[name])
+
+def _match_l0_v2_regex_value(name: str, values: dict[str, float]) -> float:
+    matches = [float(value) for pattern, value in values.items()
+               if re.fullmatch(pattern, name)]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one L0_V2 value for {name}, got {matches}")
+    return matches[0]
+
+def _l0_v2_actuator_for_joint(name: str):
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_ARTICULATION
+
+    matches = [
+        actuator
+        for actuator in L0_V2_ARTICULATION.actuators
+        if any(re.fullmatch(pattern, name) for pattern in actuator.target_names_expr)
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one L0_V2 actuator for {name}, got {matches}")
+    return matches[0]
+
+def _l0_v2_stiffness_for_joint(name: str) -> float:
+    return float(_l0_v2_actuator_for_joint(name).stiffness)
+
+def _l0_v2_damping_for_joint(name: str) -> float:
+    return float(_l0_v2_actuator_for_joint(name).damping)
+
+def _l0_v2_stiffness_for_joints(joint_names: Iterable[str]) -> np.ndarray:
+    return np.array([_l0_v2_stiffness_for_joint(name) for name in joint_names],
+                    dtype=np.float32)
+
+def _l0_v2_damping_for_joints(joint_names: Iterable[str]) -> np.ndarray:
+    return np.array([_l0_v2_damping_for_joint(name) for name in joint_names],
+                    dtype=np.float32)
+
+def _tn_table_for_joint(name: str):
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_MOTOR_TN_TABLES
+    from src.assets.robots.l0_v2.l0_v2_constants import l0_v2_motor_type_for_joint
+
+    return L0_V2_MOTOR_TN_TABLES[l0_v2_motor_type_for_joint(name)]
+
+def _tn_torque_limit_for_joint(name: str, joint_vel: float) -> float:
+    table = _tn_table_for_joint(name)
+    return float(
+        np.interp(
+            abs(joint_vel),
+            np.asarray(table.speed, dtype=np.float64),
+            np.asarray(table.torque, dtype=np.float64),
+            left=table.torque[0],
+            right=table.torque[-1],
+        )
+    )
+
+def _clip_torque_with_constant_limits(
+    torque: np.ndarray,
+    joint_names: Iterable[str],
+) -> np.ndarray:
+    limits = np.array([_torque_limit_for_joint(name) for name in joint_names],
+                      dtype=np.float64)
+    return np.clip(torque, -limits, limits)
+
+def _clip_torque_with_tn_limits(
+    torque: np.ndarray,
+    joint_vel: np.ndarray,
+    joint_names: Iterable[str],
+) -> np.ndarray:
+    joint_names = tuple(joint_names)
+    if torque.shape != joint_vel.shape:
+        raise ValueError(
+            f"torque shape {torque.shape} does not match joint velocity shape "
+            f"{joint_vel.shape}"
+        )
+    limits = np.array(
+        [
+            min(_tn_torque_limit_for_joint(name, vel), _torque_limit_for_joint(name))
+            for name, vel in zip(joint_names, joint_vel, strict=True)
+        ],
+        dtype=np.float64,
+    )
+    return np.clip(torque, -limits, limits)
+
+def _clip_torque_for_sim2sim(
+    torque: np.ndarray,
+    joint_vel: np.ndarray,
+    joint_names: Iterable[str],
+    *,
+    use_tn_limits: bool,
+) -> np.ndarray:
+    if use_tn_limits:
+        return _clip_torque_with_tn_limits(torque, joint_vel, joint_names)
+    return _clip_torque_with_constant_limits(torque, joint_names)
 
 def _motor_velocity_limit_for_joint(name: str) -> float:
-    for key, motor_type in _JOINT_MOTOR_TYPES.items():
-        if key in name:
-            return _MOTOR_SPEED_LIMITS_RAD_S[motor_type]
-    return 20.0
+    from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_ACTION_VELOCITY_LIMIT
+
+    return _match_l0_v2_regex_value(name, L0_V2_ACTION_VELOCITY_LIMIT)
 
 def _rate_limit_target_position(
     desired: np.ndarray,
@@ -184,35 +265,117 @@ def _rate_limit_target_position(
     max_delta = velocity_limits * dt
     return previous + np.clip(desired - previous, -max_delta, max_delta)
 
+def _select_target_position(
+    desired: np.ndarray,
+    previous: np.ndarray,
+    velocity_limits: np.ndarray,
+    dt: float,
+    *,
+    target_rate_limit: bool,
+) -> np.ndarray:
+    if not target_rate_limit:
+        return desired.copy()
+    return _rate_limit_target_position(desired, previous, velocity_limits, dt)
+
+def _apply_joint_velocity_hard_limit(
+    qvel: np.ndarray,
+    velocity_limits: np.ndarray,
+) -> None:
+    joint_vel = qvel[6:]
+    if joint_vel.shape != velocity_limits.shape:
+        raise ValueError(
+            f"joint velocity shape {joint_vel.shape} does not match "
+            f"limit shape {velocity_limits.shape}"
+        )
+    np.clip(joint_vel, -velocity_limits, velocity_limits, out=joint_vel)
+
+def _create_heatmap_logs(enabled: bool, max_steps: int) -> HeatmapLogs | None:
+    if not enabled:
+        return None
+    return HeatmapLogs(
+        torques=np.zeros((max_steps, NUM_ACTIONS), dtype=np.float64),
+        velocities=np.zeros((max_steps, NUM_ACTIONS), dtype=np.float64),
+    )
+
+def _write_heatmap_sample(logs: HeatmapLogs | None, step: int,
+                          torques: np.ndarray, velocities: np.ndarray) -> None:
+    if logs is None:
+        return
+    logs.torques[step] = torques
+    logs.velocities[step] = velocities
+
+def _plot_heatmap_logs(logs: HeatmapLogs | None, steps: int,
+                       output_dir: Path, prefix: str,
+                       *, use_tn_limits: bool) -> None:
+    if logs is None or steps <= 0:
+        return
+    from plot_sim2sim_heatmap import plot_joint_heatmaps
+
+    print("\nGenerating heatmaps...")
+    plot_joint_heatmaps(
+        logs.torques[:steps],
+        logs.velocities[:steps],
+        JOINT_NAMES_MJ,
+        _resolve(output_dir),
+        prefix,
+        envelope="tn" if use_tn_limits else "constant",
+    )
+    print(f"\nHeatmaps saved to {_resolve(output_dir)}")
+
 def _sensor(model, data, name: str) -> np.ndarray:
     sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
     s = int(model.sensor_adr[sid])
     return data.sensordata[s:s + int(model.sensor_dim[sid])].copy()
 
-def _find_onnx(run_dir: Path) -> Path:
+def _find_split_onnx(run_dir: Path) -> OnnxPaths | None:
+    policy_path = run_dir / "policy.onnx"
+    motion_path = run_dir / "motion.onnx"
+    if policy_path.exists() and motion_path.exists():
+        return OnnxPaths(policy_path=policy_path, motion_path=motion_path)
+    return None
+
+def _find_legacy_motion_policy_onnx(run_dir: Path) -> Path:
     cands = sorted(
         p for p in run_dir.glob("*.onnx")
-        if p.name != "policy.onnx" and not p.name.endswith(".data")
+        if p.name not in {"policy.onnx", "motion.onnx"} and not p.name.endswith(".data")
     )
     if not cands:
         raise FileNotFoundError(f"No ONNX in {run_dir}")
     return cands[-1]
 
-def _find_latest_onnx(root: Path) -> Path:
+def _find_onnx(run_dir: Path) -> Path:
+    return _find_legacy_motion_policy_onnx(run_dir)
+
+def _find_onnx_paths(run_dir: Path) -> OnnxPaths:
+    split = _find_split_onnx(run_dir)
+    if split is not None:
+        return split
+    return OnnxPaths(policy_path=_find_legacy_motion_policy_onnx(run_dir))
+
+def _find_latest_onnx_paths(root: Path) -> OnnxPaths:
     dirs = [p for p in root.iterdir() if p.is_dir()] if root.exists() else []
-    cands = []
+    cands: list[OnnxPaths] = []
     for d in dirs:
         try:
-            cands.append(_find_onnx(d))
+            cands.append(_find_onnx_paths(d))
         except FileNotFoundError:
             pass
     if not cands:
         raise FileNotFoundError(f"No ONNX under {root}")
-    return max(cands, key=lambda p: p.stat().st_mtime)
+    return max(
+        cands,
+        key=lambda p: max(
+            p.policy_path.stat().st_mtime,
+            p.motion_path.stat().st_mtime if p.motion_path is not None else 0.0,
+        ),
+    )
+
+def _find_latest_onnx(root: Path) -> Path:
+    return _find_latest_onnx_paths(root).policy_path
 
 # ── ONNX loader ──────────────────────────────────────────────────────────────
 
-def load_policy(path: Path) -> PolicyBundle:
+def load_policy(path: Path, motion_path: Path | None = None) -> PolicyBundle:
     import onnxruntime
     model = onnx.load(path)
     md = {p.key: p.value for p in model.metadata_props}
@@ -222,30 +385,69 @@ def load_policy(path: Path) -> PolicyBundle:
 
     jnames = md["joint_names"].split(",")
     dpos = _float_arr(md, "default_joint_pos")
-    stiff = _float_arr(md, "joint_stiffness")
-    damp = _float_arr(md, "joint_damping")
     asc = _float_arr(md, "action_scale")
     na = len(jnames)
+    # L0_V2 uses task-local software PD actuators. The generic ONNX exporter
+    # reads MuJoCo motor gain/bias metadata, which is 1/0 for these torque
+    # motors, so sim2sim must take the gains from the training actuator config.
+    stiff = _l0_v2_stiffness_for_joints(jnames)
+    damp = _l0_v2_damping_for_joints(jnames)
 
     sess = onnxruntime.InferenceSession(str(path))
+    motion_sess = onnxruntime.InferenceSession(str(motion_path)) if motion_path else None
     inames = {i.name for i in sess.get_inputs()}
     onames = {o.name for o in sess.get_outputs()}
-    for n in ("obs", "time_step"):
-        if n not in inames:
-            raise RuntimeError(f"Missing input '{n}'")
-    for n in ("actions", "joint_pos", "joint_vel", "body_pos_w", "body_quat_w"):
-        if n not in onames:
-            raise RuntimeError(f"Missing output '{n}'")
+    if "obs" not in inames:
+        raise RuntimeError(f"Missing input 'obs' in {path}")
+    if "actions" not in onames:
+        raise RuntimeError(f"Missing output 'actions' in {path}")
+    ref_input_names = inames
+    ref_output_names = onames
+    ref_path = path
+    if motion_sess is not None:
+        ref_input_names = {i.name for i in motion_sess.get_inputs()}
+        ref_output_names = {o.name for o in motion_sess.get_outputs()}
+        ref_path = motion_path
+    else:
+        if "time_step" not in inames:
+            raise RuntimeError(
+                f"Missing input 'time_step' in {path}; pass --motion-path for split ONNX"
+            )
+    if "time_step" not in ref_input_names:
+        raise RuntimeError(f"Missing input 'time_step' in {ref_path}")
+    for n in ("joint_pos", "joint_vel", "body_pos_w", "body_quat_w"):
+        if n not in ref_output_names:
+            raise RuntimeError(f"Missing output '{n}' in {ref_path}")
 
     odim = next(i for i in sess.get_inputs() if i.name == "obs").shape[-1]
     layout = ObsLayout.from_names(
         md["observation_names"].split(","), num_actions=na, mc_dim=na * 2,
     )
     return PolicyBundle(
-        path=path, session=sess, metadata=md, obs_dim=int(odim),
+        path=path, session=sess, motion_path=motion_path, motion_session=motion_sess,
+        metadata=md, obs_dim=int(odim),
         joint_names=jnames, default_pos=dpos, stiffness=stiff,
         damping=damp, action_scale=asc, layout=layout,
     )
+
+def _time_step_input(time_step: int) -> dict[str, np.ndarray]:
+    return {"time_step": np.array([[float(time_step)]], np.float32)}
+
+def run_motion_reference(bundle: PolicyBundle, time_step: int):
+    session = bundle.motion_session or bundle.session
+    feed = _time_step_input(time_step)
+    if bundle.motion_session is None:
+        feed["obs"] = np.zeros((1, bundle.obs_dim), np.float32)
+    return session.run(
+        ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
+        feed,
+    )
+
+def run_policy_actions(bundle: PolicyBundle, obs: np.ndarray, time_step: int) -> np.ndarray:
+    feed = {"obs": obs.reshape(1, -1).astype(np.float32)}
+    if bundle.motion_session is None:
+        feed.update(_time_step_input(time_step))
+    return bundle.session.run(["actions"], feed)[0].reshape(-1).astype(np.float32)
 
 # ── Init state helpers ───────────────────────────────────────────────────────
 
@@ -274,15 +476,22 @@ def _load_recovery(file: Path, rng, state_id=None):
 # ── Core simulation ──────────────────────────────────────────────────────────
 
 def run(args):
-    pol_path = _resolve(args.policy_path) if args.policy_path else (
-        _find_onnx(_resolve(args.run_dir)) if args.run_dir else
-        _find_latest_onnx(_resolve(args.log_root))
-    )
+    if args.policy_path:
+        onnx_paths = OnnxPaths(
+            policy_path=_resolve(args.policy_path),
+            motion_path=_resolve(args.motion_path) if args.motion_path else None,
+        )
+    elif args.run_dir:
+        onnx_paths = _find_onnx_paths(_resolve(args.run_dir))
+    else:
+        onnx_paths = _find_latest_onnx_paths(_resolve(args.log_root))
+    pol_path = onnx_paths.policy_path
+    motion_path = onnx_paths.motion_path
     xml_path = _resolve(args.xml_path)
     if not xml_path.exists():
         raise FileNotFoundError(f"MJCF not found: {xml_path}")
 
-    b = load_policy(pol_path)
+    b = load_policy(pol_path, motion_path)
     if sorted(b.joint_names) != sorted(JOINT_NAMES_MJ):
         raise RuntimeError("ONNX joint names don't match MJCF")
 
@@ -293,11 +502,7 @@ def run(args):
 
     rng = np.random.default_rng(args.seed)
     start = max(0, args.start_step)
-    m0 = b.session.run(
-        ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
-        {"obs": np.zeros((1, b.obs_dim), np.float32),
-         "time_step": np.array([[float(start)]], np.float32)},
-    )
+    m0 = run_motion_reference(b, start)
     rp0, rq0 = m0[2][0, 0], m0[3][0, 0]
 
     rec_id = None
@@ -320,12 +525,13 @@ def run(args):
     dq = _isaac_to_mj(b.default_pos, b.joint_names, JOINT_NAMES_MJ)
     kp = _isaac_to_mj(b.stiffness, b.joint_names, JOINT_NAMES_MJ)
     kd = _isaac_to_mj(b.damping, b.joint_names, JOINT_NAMES_MJ)
-    tl = np.array([_torque_limit_for_joint(j) for j in JOINT_NAMES_MJ], dtype=np.float64)
     vl = np.array([_motor_velocity_limit_for_joint(j) for j in JOINT_NAMES_MJ],
                   dtype=np.float64)
 
     max_steps = int(args.duration_s / CONTROL_DT) if args.duration_s else args.max_steps
     max_steps = max(1, max_steps)
+    heatmap_logs = _create_heatmap_logs(args.plot_heatmap, max_steps)
+    heatmap_steps = 0
 
     out = _resolve(args.out_root)
     rname = pol_path.parent.name
@@ -368,14 +574,20 @@ def run(args):
             t0 = time.time()
             for _ in range(CONTROL_DEC):
                 tau = _pd(tgt, d.qpos[7:], kp, np.zeros(NUM_ACTIONS), d.qvel[6:], kd)
-                d.ctrl[:] = np.clip(tau, -tl, tl)
+                d.ctrl[:] = _clip_torque_for_sim2sim(
+                    tau,
+                    d.qvel[6:],
+                    JOINT_NAMES_MJ,
+                    use_tn_limits=args.tn_limits,
+                )
                 mujoco.mj_step(mj, d)
+                if args.hard_joint_velocity_limit:
+                    _apply_joint_velocity_hard_limit(d.qvel, vl)
+                    mujoco.mj_forward(mj, d)
+            _write_heatmap_sample(heatmap_logs, t, d.ctrl, d.qvel[6:])
+            heatmap_steps = t + 1
 
-            ref = b.session.run(
-                ["joint_pos", "joint_vel", "body_pos_w", "body_quat_w"],
-                {"obs": np.zeros((1, b.obs_dim), np.float32),
-                 "time_step": np.array([[float(mt)]], np.float32)},
-            )
+            ref = run_motion_reference(b, mt)
             rjp, rjv = ref[0][0].astype(np.float32), ref[1][0].astype(np.float32)
             rbp, rbq = ref[2][0].astype(np.float32), ref[3][0].astype(np.float32)
 
@@ -397,13 +609,16 @@ def run(args):
             for n in b.layout.names:
                 obs[b.layout.slices[n]] = vals[n]
 
-            act = b.session.run(["actions"], {
-                "obs": obs.reshape(1, -1).astype(np.float32),
-                "time_step": np.array([[float(mt)]], np.float32),
-            })[0].reshape(-1).astype(np.float32)
+            act = run_policy_actions(b, obs, mt)
             desired_tgt = _isaac_to_mj(act * b.action_scale + b.default_pos,
                                        b.joint_names, JOINT_NAMES_MJ)
-            tgt = _rate_limit_target_position(desired_tgt, tgt, vl, CONTROL_DT)
+            tgt = _select_target_position(
+                desired_tgt,
+                tgt,
+                vl,
+                CONTROL_DT,
+                target_rate_limit=args.target_rate_limit,
+            )
 
             # Update ghost to reference pose
             if ghost_data is not None:
@@ -455,12 +670,21 @@ def run(args):
 
     if args.record:
         print(f"Video saved: {vpath}")
+    _plot_heatmap_logs(
+        heatmap_logs,
+        heatmap_steps,
+        args.heatmap_output_dir,
+        args.heatmap_prefix,
+        use_tn_limits=args.tn_limits,
+    )
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser("MuJoCo sim2sim for L0_V2 ONNX policies")
     p.add_argument("--policy-path", type=Path)
+    p.add_argument("--motion-path", type=Path,
+                   help="Reference-only ONNX for split policy/motion export")
     p.add_argument("--run-dir", type=Path)
     p.add_argument("--log-root", type=Path, default=DEFAULT_LOG_ROOT)
     p.add_argument("--xml-path", type=Path, default=DEFAULT_XML)
@@ -481,6 +705,20 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--recovery-state-id", type=int)
     p.add_argument("--show-ghost", action="store_true",
                    help="Overlay translucent reference-motion ghost")
+    p.add_argument("--no-target-rate-limit", dest="target_rate_limit",
+                   action="store_false",
+                   help="Use policy target joint positions directly without motor speed target-rate limiting")
+    p.set_defaults(target_rate_limit=True)
+    p.add_argument("--hard-joint-velocity-limit", action="store_true",
+                   help="Clamp MuJoCo actual joint velocities to per-joint motor velocity limits after every simulation step")
+    p.add_argument("--tn-limits", action="store_true",
+                   help="Clip actuator torques by the L0_V2 TN torque-speed curves instead of constant torque limits")
+    p.add_argument("--plot-heatmap", action="store_true",
+                   help="Save torque-vs-speed heatmaps after the sim2sim run")
+    p.add_argument("--heatmap-output-dir", type=Path,
+                   default=Path("figures/sim2sim_heatmaps"))
+    p.add_argument("--heatmap-prefix", type=str, default="sim2sim",
+                   help="Prefix for generated heatmap filenames")
     p.add_argument("--noise-pos", type=float, default=0.05)
     p.add_argument("--noise", type=float, default=0.1)
     return p

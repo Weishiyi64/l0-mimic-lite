@@ -298,29 +298,103 @@ Our training is divided into **three stages**:
 
 #### L0_V2 Training
 
-For L0_V2, first convert the L0_V2 qpos motion into the tracking-ready NPZ format:
+For L0_V2, first convert the L0_V2 qpos motion into the tracking-ready NPZ format if needed:
 ```bash
 python scripts/qpos_to_npz_l0_v2.py \
   --input-file motion/l0_v2/dance1_subject2_cleaned.npz \
   --output-name dance1_subject2_cleaned.npz
 ```
 
-Then launch the three-stage L0_V2 training pipeline:
+The current L0_V2 training setup uses the explicit TN-curve motor actuator, `wo_estimation` actor observations, and the feet-ground motion file below. Run from `unitree_rl_mjlab/`.
 
-- Stage 1: Enable the policy to roughly track motions and acquire basic fall recovery capabilities.
-  ```bash
-  python scripts/train.py L0_V2-Stage-I-wo_estimation --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive
-  ```
-- Stage 2: Improve the precision of motion tracking for the policy.
-  ```bash
-  python scripts/train.py L0_V2-Stage-II-wo_estimation --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
-  ```
-- Stage 3: Enhance robustness while keeping mimic/tracking training active and applying recovery finetune speed-spike suppression.
-  ```bash
-  python scripts/train.py L0_V2-Stage-III-wo_estimation --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
-  ```
+```bash
+cd unitree_rl_mjlab
 
-The `wo_estimation` tasks use a 114-dimensional actor observation from Stage 1 onward by removing `motion_anchor_pos_b` and `base_lin_vel` from the actor input. The L0_V2 speed penalties use recovery finetune velocity limits derived from the evaluated recovery policy, grouped symmetrically and rounded down to integer rad/s.
+MOTION_FILE="src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz"
+NUM_ENVS=8192
+```
+
+Stage 1 trains recovery + coarse tracking from scratch:
+
+```bash
+python scripts/train.py L0_V2-Stage-I-wo_estimation \
+  --motion-file="${MOTION_FILE}" \
+  --env.scene.num-envs="${NUM_ENVS}" \
+  --env.commands.motion.sampling-mode=adaptive \
+  --agent.logger=tensorboard \
+  --agent.max-iterations=30000 \
+  --agent.run-name=tn_explicit_motor_stage1
+```
+
+Stage 2 continues from a Stage 1 checkpoint and improves recovery-to-mimic tracking. Set `STAGE1_RUN` to the Stage 1 run directory name under `logs/rsl_rl/l0_v2_tracking/`.
+
+```bash
+STAGE1_RUN="<stage1_run_dir_name>"
+
+python scripts/train.py L0_V2-Stage-II-Handoff-wo_estimation \
+  --motion-file="${MOTION_FILE}" \
+  --env.scene.num-envs="${NUM_ENVS}" \
+  --env.commands.motion.sampling-mode=adaptive \
+  --env.observations.actor.nan-policy=sanitize \
+  --env.observations.critic.nan-policy=sanitize \
+  --agent.logger=tensorboard \
+  --agent.max-iterations=30000 \
+  --agent.resume=True \
+  --agent.load-run="${STAGE1_RUN}" \
+  --agent.load-checkpoint=model_29999.pt \
+  --agent.run-name=tn_oldstage2_align_woest
+```
+
+The current Stage 2 path is the aligned mixed-reset task. Keep its learning rate at the default `1.0e-3`, matching the `model_59998.pt` run archived under `logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/params/agent.yaml`. Do not add a lower `--agent.algorithm.learning-rate` override unless you are running a separate diagnostic continuation.
+
+```bash
+STAGE2_RUN="<stage2_run_dir_name>"
+
+python scripts/train.py L0_V2-Stage-II-Handoff-wo_estimation \
+  --motion-file="${MOTION_FILE}" \
+  --env.scene.num-envs="${NUM_ENVS}" \
+  --env.commands.motion.sampling-mode=adaptive \
+  --env.observations.actor.nan-policy=sanitize \
+  --env.observations.critic.nan-policy=sanitize \
+  --agent.logger=tensorboard \
+  --agent.max-iterations=30000 \
+  --agent.resume=True \
+  --agent.load-run="${STAGE2_RUN}" \
+  --agent.load-checkpoint=model_59998.pt \
+  --agent.run-name=tn_stage2_handoff_cont_default_lr_from_model59998 \
+  --resume-optimizer=False
+```
+
+The recommended first Stage 3 cut is flat-ground deployment stabilization only. `L0_V2-Stage-III-Stabilize-wo_estimation` keeps the Stage 2 mixed recovery/tracking reset setup, keeps `wo_estimation` and explicit TN motor limits, removes push/terrain randomization, and only strengthens smooth target/action and root settling penalties.
+
+```bash
+STAGE2_RUN="<stage2_run_dir_name>"
+
+python scripts/train.py L0_V2-Stage-III-Stabilize-wo_estimation \
+  --motion-file="${MOTION_FILE}" \
+  --env.scene.num-envs="${NUM_ENVS}" \
+  --env.commands.motion.sampling-mode=adaptive \
+  --env.observations.actor.nan-policy=sanitize \
+  --env.observations.critic.nan-policy=sanitize \
+  --agent.logger=tensorboard \
+  --agent.algorithm.learning-rate=3.0e-5 \
+  --agent.max-iterations=5000 \
+  --agent.resume=True \
+  --agent.load-run="${STAGE2_RUN}" \
+  --agent.load-checkpoint=model_<best_stage2>.pt \
+  --agent.run-name=tn_stage3_stabilize_flat_from_<ckpt> \
+  --resume-optimizer=False
+```
+
+`L0_V2-Stage-III-wo_estimation` is experimental and not the current first-use Stage 3 path. It uses task-conditioned terrain origins: recovery resets stay on the flat terrain column, while tracking/mimic resets can sample flat or small terrain. Run it only as a separate terrain adaptation experiment after the flat stabilization task is validated.
+
+Use TensorBoard to view the curves:
+
+```bash
+tensorboard --logdir logs/rsl_rl/l0_v2_tracking
+```
+
+The `wo_estimation` tasks remove `motion_anchor_pos_b` and `base_lin_vel` from the actor input. The explicit TN motor actuator clips PD torque by `min(constant_effort_limit, TN_curve(abs(joint_vel)))`; the action target velocity hard clamp is disabled in the current setup.
 
 The state-estimation variants are still registered for comparison:
 
@@ -329,6 +403,7 @@ The state-estimation variants are still registered for comparison:
 | Stage 1 | `L0_V2-Stage-I-wo_estimation` | `L0_V2-Stage-I` |
 | Stage 2 | `L0_V2-Stage-II-wo_estimation` | `L0_V2-Stage-II` |
 | Stage 3 | `L0_V2-Stage-III-wo_estimation` | `L0_V2-Stage-III` |
+| Stage 3 Stabilize | `L0_V2-Stage-III-Stabilize-wo_estimation` | - |
 
 You can check the available L0_V2 tasks with:
 
@@ -363,54 +438,54 @@ Use the same task ID that was used for training the checkpoint. For new 114d act
 | Stage | Play task |
 | ----- | --------- |
 | Stage 1 | `L0_V2-Stage-I-wo_estimation` |
-| Stage 2 | `L0_V2-Stage-II-wo_estimation` |
+| Current Stage 2 | `L0_V2-Stage-II-Handoff-wo_estimation` |
+| Legacy Stage 2 | `L0_V2-Stage-II-wo_estimation` |
 | Stage 3 | `L0_V2-Stage-III-wo_estimation` |
+| Stage 3 Stabilize | `L0_V2-Stage-III-Stabilize-wo_estimation` |
 
-The older full-observation task IDs can also be played if the checkpoint was trained with them: `L0_V2-Stage-I`, `L0_V2-Stage-II`, and `L0_V2-Stage-III`. `L0_V2-Stage-III-NoAnchorPosLinVelActor` is kept as a legacy alias for the Stage 3 actor without anchor position and base linear velocity.
-
-Interactive play with an explicit checkpoint:
+Interactive play with the locally archived final Stage 2 checkpoint:
 
 ```bash
 cd unitree_rl_mjlab
-python scripts/play.py L0_V2-Stage-I-wo_estimation \
-  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
-  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<run_name>/model_<iter>.pt \
+
+MUJOCO_GL=egl python scripts/play.py L0_V2-Stage-II-Handoff-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz \
+  --checkpoint-file=../logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/model_59998.pt \
   --num-envs=1 \
-  --viewer=auto \
-  --device=cuda:0
+  --device=cuda:0 \
+  --no-terminations \
+  --viewer=native
 ```
 
-Stage 2 and Stage 3 use the same command shape; only change the task ID and checkpoint path:
+For a newly trained run, only change the checkpoint path:
 
 ```bash
-python scripts/play.py L0_V2-Stage-II-wo_estimation \
-  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+python scripts/play.py L0_V2-Stage-II-Handoff-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz \
   --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage2_run>/model_<iter>.pt \
   --num-envs=1 \
-  --viewer=auto \
-  --device=cuda:0
-
-python scripts/play.py L0_V2-Stage-III-wo_estimation \
-  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
-  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_run>/model_<iter>.pt \
-  --num-envs=1 \
-  --viewer=auto \
-  --device=cuda:0
+  --device=cuda:0 \
+  --no-terminations \
+  --viewer=native
 ```
 
-For long visual inspection, disable terminations and optionally record a video:
+For a flat Stage 3 stabilization checkpoint, switch only the task id and checkpoint path:
 
 ```bash
-python scripts/play.py L0_V2-Stage-III-wo_estimation \
-  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
-  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_run>/model_<iter>.pt \
+python scripts/play.py L0_V2-Stage-III-Stabilize-wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz \
+  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<stage3_stabilize_run>/model_<iter>.pt \
   --num-envs=1 \
-  --viewer=auto \
-  --no-terminations=True \
-  --video=True \
-  --video-length=1000 \
-  --video-width=1280 \
-  --video-height=720
+  --device=cuda:0 \
+  --no-terminations \
+  --viewer=native
+```
+
+Trained tracking playback also exports G1-style deployment ONNX files:
+
+```text
+unitree_rl_mjlab/logs/rsl_rl/temp/exported/policy.onnx
+unitree_rl_mjlab/logs/rsl_rl/temp/exported/motion.onnx
 ```
 
 #### L0_V2 Evaluation
@@ -445,49 +520,74 @@ python scripts/eval_l0_v2_stage3_checkpoint.py \
 
 #### L0_V2 Sim2Sim
 
-The repository has two L0_V2 MuJoCo sim2sim entry points. Choose the script based on the ONNX policy type.
-
-Use `scripts/sim2sim_l0_v2.py` for the bundled motion-policy ONNX exported by the training runner. This ONNX includes the motion reference in the model and has both `obs` and `time_step` inputs, so no `--motion-file` is needed:
+Use `scripts/sim2sim_l0_v2.py` with the split policy/reference ONNX layout used by the G1 sim2sim tools. `policy.onnx` contains the actor and deployment metadata; `motion.onnx` contains the reference motion sampled by `time_step`. Running `scripts/play.py` on a trained tracking checkpoint writes this split pair under `logs/rsl_rl/temp/exported/`. The current local final Stage 2 archive paths are:
 
 ```bash
-python scripts/sim2sim_l0_v2.py \
-  --policy-path=logs/rsl_rl/l0_v2_tracking/<run_name>/<run_name>.onnx \
-  --viewer \
-  --show-ghost
+cd unitree_rl_mjlab
+
+POLICY_ONNX="../logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/onnx/policy.onnx"
+MOTION_ONNX="../logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/onnx/motion.onnx"
+XML_PATH="src/assets/robots/l0_v2/xmls/l0_v2_sim2sim.xml"
 ```
 
-If `--policy-path` is omitted, the script searches for the latest non-`policy.onnx` file under `logs/rsl_rl/l0_v2_tracking`. You can also point at a run directory:
+Motion-start sim2sim, matching the current TN-motor training setup:
 
 ```bash
 python scripts/sim2sim_l0_v2.py \
-  --run-dir=logs/rsl_rl/l0_v2_tracking/<run_name> \
+  --policy-path="${POLICY_ONNX}" \
+  --motion-path="${MOTION_ONNX}" \
+  --xml-path="${XML_PATH}" \
+  --init-mode=motion_start \
+  --duration-s=60 \
+  --tn-limits \
+  --no-target-rate-limit \
+  --viewer
+```
+
+Recovery-state sim2sim, also with TN limits:
+
+```bash
+python scripts/sim2sim_l0_v2.py \
+  --policy-path="${POLICY_ONNX}" \
+  --motion-path="${MOTION_ONNX}" \
+  --xml-path="${XML_PATH}" \
   --init-mode=recovery_state \
+  --recovery-init-file=src/assets/motions/l0_v2/robot_init_states_8192.pth \
   --recovery-state-id=0 \
-  --record \
-  --duration-s=20 \
-  --show-ghost
+  --duration-s=60 \
+  --tn-limits \
+  --no-target-rate-limit \
+  --viewer
 ```
 
-Use `scripts/sim2sim_l0_v2_actor.py` for actor-only `policy.onnx`. This policy does not contain the motion reference, so pass the L0_V2 motion NPZ explicitly:
+To compare against a looser sim2sim without TN-curve clipping, remove `--tn-limits`:
 
 ```bash
-python scripts/sim2sim_l0_v2_actor.py \
-  --policy-path=logs/l0_v2_exports/<run_name>/policy.onnx \
-  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
-  --viewer \
-  --show-ghost
+python scripts/sim2sim_l0_v2.py \
+  --policy-path="${POLICY_ONNX}" \
+  --motion-path="${MOTION_ONNX}" \
+  --xml-path="${XML_PATH}" \
+  --init-mode=motion_start \
+  --duration-s=60 \
+  --no-target-rate-limit \
+  --viewer
 ```
 
-You can also let the actor sim2sim script find the latest `policy.onnx` under `logs/l0_v2_exports`, or pass a run directory:
+To record a video instead of opening the viewer:
 
 ```bash
-python scripts/sim2sim_l0_v2_actor.py \
-  --run-dir=logs/l0_v2_exports/<run_name> \
-  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
+python scripts/sim2sim_l0_v2.py \
+  --policy-path="${POLICY_ONNX}" \
+  --motion-path="${MOTION_ONNX}" \
+  --xml-path="${XML_PATH}" \
   --init-mode=recovery_state \
+  --recovery-init-file=src/assets/motions/l0_v2/robot_init_states_8192.pth \
+  --recovery-state-id=0 \
+  --duration-s=12 \
+  --tn-limits \
+  --no-target-rate-limit \
   --record \
-  --duration-s=20 \
-  --show-ghost
+  --video-path=../logs/local_eval/model59998_recovery_state_tn.mp4
 ```
 
 Common sim2sim options:
@@ -496,12 +596,34 @@ Common sim2sim options:
 | ------ | ------- |
 | `--viewer` | Open an interactive MuJoCo viewer. |
 | `--record` | Save an MP4 under `logs/l0_v2_mujoco_eval` unless `--video-path` is set. |
+| `--motion-path=<path>` | Use a separate reference-motion ONNX with actor-only `policy.onnx`. Omit this for legacy bundled motion-policy ONNX files. |
 | `--init-mode=motion_start` | Start from the reference motion frame, with small noise. |
 | `--init-mode=recovery_state` | Start from a sampled recovery initial state in `robot_init_states_8192.pth`. |
 | `--recovery-state-id=<id>` | Use a deterministic recovery state instead of sampling one. |
 | `--start-step=<n>` | Start tracking from motion frame `n`. |
 | `--duration-s=<seconds>` | Run for a wall-clock motion duration; otherwise `--max-steps` is used. |
 | `--show-ghost` | Overlay the reference motion as a translucent ghost in viewer/recording. |
+| `--no-target-rate-limit` | Disable target joint-position rate limiting and use the policy target directly. |
+| `--tn-limits` | Clip torques by the L0_V2 TN torque-speed curves instead of constant per-joint torque limits. Omit it to test the looser constant-limit sim2sim. |
+| `--plot-heatmap` | Save per-joint torque-vs-speed heatmaps after the sim2sim run. |
+| `--heatmap-output-dir=<dir>` | Output directory for heatmap PNG files. Defaults to `figures/sim2sim_heatmaps`. |
+| `--heatmap-prefix=<name>` | Prefix for generated heatmap filenames. Defaults to `sim2sim`. |
+
+For older artifacts, keep using the bundled ONNX directly:
+
+```bash
+LEGACY_POLICY_ONNX="../logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/onnx/model_59998_motion_policy.onnx"
+python scripts/sim2sim_l0_v2.py \
+  --policy-path="${LEGACY_POLICY_ONNX}" \
+  --xml-path="${XML_PATH}" \
+  --init-mode=motion_start \
+  --duration-s=60 \
+  --tn-limits \
+  --no-target-rate-limit \
+  --viewer
+```
+
+The L0_V2 sim2sim controller is torque based. The policy output is converted to target joint positions, a PD controller computes actuator torques, and those torques are written to MuJoCo `<motor>` actuators. Use `--tn-limits --no-target-rate-limit` to match the current training distribution most closely.
 
 <table>
 <tr>

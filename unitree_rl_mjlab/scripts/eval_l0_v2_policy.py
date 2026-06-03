@@ -483,6 +483,15 @@ def parse_args() -> argparse.Namespace:
     help="Keep push_robot event if configured. Default removes it for clean eval.",
   )
   parser.add_argument(
+    "--eval-env-mode",
+    choices=("clean", "robust"),
+    default="clean",
+    help=(
+      "clean loads play config; robust loads training config so actuator delay, "
+      "PD gain randomization, and other sim2real events remain available."
+    ),
+  )
+  parser.add_argument(
     "--top-k-joints",
     type=int,
     default=8,
@@ -525,7 +534,7 @@ def configure_env(args: argparse.Namespace):
   from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
   from src.tasks.tracking.mdp import MotionCommandCfg
 
-  env_cfg = load_env_cfg(args.task_id, play=True)
+  env_cfg = load_env_cfg(args.task_id, play=args.eval_env_mode == "clean")
   agent_cfg = load_rl_cfg(args.task_id)
   env_cfg.scene.num_envs = args.num_envs
 

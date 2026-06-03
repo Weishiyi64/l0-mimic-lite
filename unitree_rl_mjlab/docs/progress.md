@@ -27,3 +27,419 @@
 - Ran `python -m unittest discover -s tests -p 'test_*.py'`; 27 unittest tests passed. Pytest-style function tests still require `pytest`, which is not installed in the active environment.
 - Ran `python -m compileall -q src tests scripts`; compilation completed with exit code 0.
 - Rechecked `python -m pytest --collect-only -q`; it still cannot run because the active Python environment does not have `pytest` installed.
+
+## 2026-05-25
+
+- Read `docs/AGENTS.md` and kept the implementation direction small and direct: no new framework, no broad refactor.
+- Diagnosed the L0_V2 rate-limited tracking regression as a combination of motor-speed target limiting, recovery-biased sampling, and absence of training-side recovery-to-tracking handoff.
+- Started Phase 9 to add a motion feasibility audit script, training-side sequential handoff support, and a new conservative Stage-II sequential task while preserving existing task ids.
+- Added `scripts/check_l0_v2_motion_feasibility.py`, `MotionStandingCommand` sequential handoff support, and new task ids `L0_V2-Stage-II-Sequential` / `L0_V2-Stage-II-Sequential-wo_estimation`.
+- Added `tests/test_l0_v2_sequential_handoff.py` covering the handoff counter, new task config facts, and motion feasibility summaries. Verified the test failed before implementation and passed after implementation.
+- Ran the feasibility audit on `src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz`; output was written under ignored `logs/l0_v2_motion_feasibility/`.
+- Verification: `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest tests/test_l0_v2_sequential_handoff.py` passed 3 tests; related config/action tests passed 11 tests; unittest discovery passed 30 tests; compileall passed.
+- Verification gap: `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m pytest -q tests` cannot run because `pytest` is not installed.
+- Synced the sequential handoff code, tests, docs, feasibility script, and existing warm-start checkpoint to remote host `192.168.1.70` under `/home/luvbot/jackzhang/beyondmimc_get_up`.
+- Verified the new sequential handoff unittest on the remote conda environment: `/home/luvbot/miniconda3/envs/unitree_rl_mjlab/bin/python -m unittest tests/test_l0_v2_sequential_handoff.py` passed 3 tests.
+- Launched a fresh remote training chain per request: `L0_V2-Stage-I-wo_estimation` for 30k iterations from scratch, then `L0_V2-Stage-II-Sequential-wo_estimation` for 30k iterations resumed from the Stage-I checkpoint.
+- First launch attempt failed with CUDA error 803 because the launch script injected an old NVIDIA `580.126.09` user-space library path while the system driver is `580.159.03`. Removed that override and confirmed PyTorch sees the RTX 4080 without `LD_LIBRARY_PATH`.
+- Active launch: PID `1768079`, log `logs/launch/l0v2_stage1_stage2_seq_20260525_205700.log`, Stage-I run name `stage1_scratch_wo_estimation_30k_2x_limit_20260525_205700`. Early check showed Stage-I at iteration `13/30000` and GPU compute process `1768083`.
+- Created branch `tn-explicit-motor-config` from clean `devel_zsj` after committing and pushing `dd42950`.
+- Read `docs/AGENTS.md` for this branch and kept the planned actuator change direct: no reward-only substitute, no generic motor framework, no broad refactor.
+- Confirmed `mjlab` has explicit `<motor>` actuator support through `IdealPdActuatorCfg` and a simple `DcMotorActuatorCfg`; the built-in DC motor curve is not enough to exactly represent the user-provided multi-point TN tables.
+- Added Phase 11 to `docs/task_plan.md` and recorded explicit TN motor planning findings.
+- Resolved the first grill question: explicit TN motor should use exact multi-point piecewise-linear curves, not the built-in single-line DC motor approximation.
+- Resolved the second grill question: TN torque clipping should be symmetric on torque sign and use `TN(abs(joint_vel))`.
+- Resolved the third grill question: because this work is isolated on `tn-explicit-motor-config`, replace the existing L0_V2 actuator config directly instead of registering additional TN-specific task ids.
+- Resolved the fourth grill question: remove the existing L0_V2 training-stage action target velocity hard constraint on this branch; explicit TN motor torque limits should govern actuator feasibility.
+- Resolved the fifth grill question: keep actual joint overspeed rewards using TN max-speed limits, but remove action target-rate and target-jerk overspeed rewards from L0_V2 configs on this branch.
+- Wrote implementation plan `docs/superpowers/plans/2026-05-25-explicit-tn-motor.md` with TDD tasks for the L0_V2 explicit TN actuator, config changes, tests, and verification.
+- Task 1 red check: `test_l0_v2_tn_actuator.py` fails as expected because `tn_actuator` and L0_V2 TN constants do not exist yet. Normal `git add` refused the new test because `unitree_rl_mjlab/tests` is ignored, so the planned test file needs `git add -f`.
+- Implemented explicit L0_V2 TN motor actuators, removed L0_V2 action target-rate hard constraints on this branch, kept actual joint overspeed rewards with TN max-speed limits, and removed target-rate/target-jerk overspeed rewards.
+- Verification: targeted L0_V2 TN/config/distillation tests passed 17 tests; unittest discovery passed 34 tests; compileall passed.
+- Synced branch `tn-explicit-motor-config` to remote host `192.168.0.17` under `/home/luvbot/jackzhang/beyondmimc_get_up`.
+- Remote verification on `192.168.0.17`: `python -m unittest tests/test_l0_v2_tn_actuator.py tests/test_l0_v2_wo_estimation_tasks.py tests/test_l0_v2_sequential_handoff.py` passed 17 tests, and `python -m compileall -q src tests scripts` passed.
+- Launched Stage-I TN explicit motor training on `192.168.0.17`: PID `187961`, run name `tn_explicit_motor_stage1_20260525_230832`, log `logs/launch/tn_explicit_motor_stage1_20260525_230832.out`, task `L0_V2-Stage-I-wo_estimation`, motion `dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz`, 8192 envs, adaptive sampling, 30000 iterations, NaN guard enabled.
+- Added remote watcher PID `397171` on `192.168.0.17` to wait for Stage-I PID `187961`, require `logs/rsl_rl/l0_v2_tracking/2026-05-25_23-08-36_tn_explicit_motor_stage1_20260525_230832/model_30000.pt`, then launch `L0_V2-Stage-II-wo_estimation` with run name `tn_explicit_motor_stage2_20260525_230832`, 8192 envs, adaptive sampling, 60000 max iterations, resume from the Stage-I checkpoint, and NaN guard enabled.
+- Evaluated current Stage-I checkpoint `model_22000.pt` on `192.168.0.17` with `eval_l0_v2_policy.py` using 128 envs and 500 steps. Recovery mode reached 100% final/ever standing success with final height ratio mean `0.993911`; tracking mode had body position error mean `0.074210`, joint position error mean `2.723787`, and no torque-limit violations; sequential mode reached 100% handoff with mean handoff time `0.693438s`, but post-handoff tracking remained coarse.
+- Stopped the remote Stage-II watcher before it could auto-launch, leaving the Stage-I run active. Added TN smooth-action training penalties to reduce post-getup foot jitter without restoring hard action velocity limits: stronger `action_rate_l2`, `soft_target_rate_overspeed`, and top-k `soft_target_jerk_overspeed` on L0_V2 Stage-I/II/III configs.
+- Synced the TN smooth-action config to `192.168.0.17` and verified `tests/test_l0_v2_wo_estimation_tasks.py` there. The old Stage-I run completed without starting Stage-II; its final checkpoint is `model_29999.pt` under `logs/rsl_rl/l0_v2_tracking/2026-05-25_23-08-36_tn_explicit_motor_stage1_20260525_230832/`.
+- Evaluated final Stage-I checkpoint `model_29999.pt` on `192.168.0.17` with recovery/tracking/sequential modes and recorded a 12s sequential play video. Recovery still reached 100% final standing success, pure tracking remained coarse with body position error mean `0.115422` and joint position error mean `3.546108`, and sequential handoff reached 100% with mean handoff time `0.719844s`. Pulled the summaries and video to local `logs/remote_artifacts/tn_explicit_final_model_29999_20260526_150544/`.
+- First attempt to resume new Stage-II from `model_29999.pt` with the smooth-action config failed before iteration 0: `action_rate_l2()` received an unsupported `recovery_scale` param. Added a regression test that checks Stage-I/II/III reward params against reward function signatures, then fixed L0_V2 smooth-action config to use `mdp.action_rate_l2_with_recovery_scale` with explicit `command_name="motion"`.
+- Verification after the fix: `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest tests/test_l0_v2_wo_estimation_tasks.py` passed 11 tests, full unittest discovery passed 35 tests, and `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m compileall -q src tests scripts` passed.
+- Synced the reward-param fix to `192.168.0.17` by copying the touched files into the existing dirty remote worktree, because the remote checkout was not on a clean `tn-explicit-motor-config` branch and `git pull --ff-only` was blocked by earlier local modifications. Remote verification passed `tests/test_l0_v2_wo_estimation_tasks.py` and compileall for the touched config/test files.
+- An initial corrected-code Stage-II launch used `--agent.max-iterations=60000`, which the runner interpreted as 60000 additional iterations from `model_29999.pt` and displayed as `30018/89999`; stopped it after the semantic mismatch was observed.
+- Active Stage-II resume on `192.168.0.17`: PID `595418`, run name `tn_smooth_stage2_from_model29999_30k_20260526_152220`, launch log `logs/launch/tn_smooth_stage2_from_model29999_30k_20260526_152220.out`, task `L0_V2-Stage-II-wo_estimation`, checkpoint `model_29999.pt`, `--agent.max-iterations=30000`. Fresh launch check showed `Learning iteration 30005/59999`, confirming approximately 30000 new Stage-II iterations rather than 60000.
+- Monitoring at `32770/59999` after about 1h27m runtime: process `595418` was still running on the RTX 4090 with about `10983 MiB` GPU memory and `75%` utilization. Recent training metrics showed mean reward around `47.86`, mean episode length `388.58`, tracking body position error around `0.0662`, tracking joint position error around `2.0494`, tracking joint velocity error around `15.5564`, soft target-rate overspeed metric around `0.1220`, and soft target-jerk overspeed around `2.9775`. Latest checkpoint observed: `model_32500.pt`.
+- Stage-II resume `tn_smooth_stage2_from_model29999_30k_20260526_152220` completed on `192.168.0.17`; process `595418` exited and the RTX 4090 returned to idle. Final observed checkpoint is `model_59998.pt`. The final log block at `59998/59999` showed mean reward `51.41`, mean episode length `385.01`, tracking body position error `0.0656`, tracking joint position error `2.2044`, tracking joint velocity error `18.0011`, soft target-rate overspeed `0.1714`, soft target-jerk overspeed `3.0177`, and no Traceback/CUDA/NaN guard errors.
+- Played `model_59998.pt` in a 12s sequential recovery-to-tracking rollout on `192.168.0.17` with EGL video recording. The checkpoint was trained with plain task `L0_V2-Stage-II-wo_estimation`; the play rollout used eval-side sequential logic to start as recovery and manually switch to tracking after the standing criterion, not a policy trained with `L0_V2-Stage-II-Sequential-wo_estimation`. Handoff happened at step `25` (about `0.5s`). Pulled the 1280x720, 50fps, 600-frame video to local `logs/remote_artifacts/tn_smooth_stage2_model59998_play_20260527/tn-smooth-stage2-model59998-sequential.mp4`.
+
+## 2026-05-27
+
+- Investigated the user's Stage-II question about recovery/tracking ratio and post-getup tracking collapse.
+- Confirmed the May 14 Stage-II checkpoint saved `tracking_standing_weight=(1.0, 1.0)`, i.e. 50/50 reset sampling with no curriculum.
+- Confirmed current source `L0_V2-Stage-II-wo_estimation` starts Stage II at 50/50 reset sampling and targets 20/80 tracking/recovery after the tracking-error curriculum becomes ready.
+- Confirmed plain Stage II does not hand off a recovery episode to tracking after standing; the separate `L0_V2-Stage-II-Sequential-wo_estimation` task is the config that trains in-episode recovery-to-tracking handoff.
+- Added Phase 13 to `docs/task_plan.md` and recorded the Stage-II post-getup tracking diagnosis in `docs/findings.md`.
+- Updated the planning docs with the next recommended experiment: stop extending plain Stage-II, train the behavior being evaluated by using or adding a tracking-compatible sequential Stage-II handoff config, and keep TN actuator plus soft target smoothing fixed for the next controlled comparison.
+- Launched a new tracking-compatible Stage-II run from the existing Stage-I checkpoint `model_29999.pt`, not from the plain Stage-II `model_59998.pt`: task `L0_V2-Stage-II-Sequential-wo_estimation`, run name `tn_seq_stage2_from_stage1_model29999_20260527_143539`, PID `672635`, launch log `logs/launch/tn_seq_stage2_from_stage1_model29999_20260527_143539.out`, `--agent.max-iterations=30000`, 8192 envs, adaptive sampling, tensorboard logger, NaN guard enabled.
+- Preflight for that run verified the remote sequential config: tracking/recovery reset sampling `(0.5, 0.5)`, no initial curriculum override, `sequential_handoff_enabled=True`, handoff threshold `0.8`, stable steps `25`, action target hard velocity limit `None`, and both `soft_target_rate_overspeed` and `soft_target_jerk_overspeed` enabled.
+- Early launch check at `30020/59999` showed the run healthy on the RTX 4090 with about `10978 MiB` GPU memory and `78%` utilization. The logged timestep fractions were tracking/recovery about `0.4985/0.5015`, unlike the previous plain Stage-II final `0.2287/0.7713`; early tracking joint position error was about `0.9299` while recovery joint position error was about `3.7100`.
+- Monitoring at `32906/59999` after about 1h30m runtime: process `672635` was still running on the RTX 4090 with about `10979 MiB` GPU memory and `78%` utilization. The latest checkpoint observed was `model_32500.pt`. Recent metrics showed tracking/recovery timestep fractions about `0.5057/0.4943`, tracking body position error `0.0381`, tracking joint position error `1.2953`, tracking joint velocity error `14.3874`, recovery body position error `0.1240`, recovery joint position error `4.2784`, mean reward `8.79`, mean episode length `174.54`, soft target-rate overspeed `0.2430`, and soft target-jerk overspeed `5.3325`.
+- Monitoring at `33980/59999` after about 2h03m runtime: process `672635` was still running on the RTX 4090 with about `10978 MiB` GPU memory and `80%` utilization. The latest checkpoint observed was `model_33500.pt`. Recent metrics showed tracking/recovery timestep fractions about `0.5285/0.4715`, tracking body position error `0.0387`, tracking joint position error `1.2575`, tracking joint velocity error `14.9593`, recovery body position error `0.1093`, recovery joint position error `4.1951`, mean reward `12.95`, mean episode length `227.70`, `tracking_failure` termination around `27.375`, `time_out` around `7.875`, soft target-rate overspeed `0.2490`, and soft target-jerk overspeed `5.5857`.
+- Monitoring at `35326/59999` after about 2h44m runtime: process `672635` was still running on the RTX 4090 with about `10978 MiB` GPU memory and `76%` utilization. The latest checkpoint observed was `model_35000.pt`. Recent metrics showed tracking/recovery timestep fractions about `0.4849/0.5151`, tracking body position error `0.0345`, tracking joint position error `1.1253`, tracking joint velocity error `13.8791`, recovery body position error `0.0992`, recovery joint position error `4.1682`, mean reward `27.70`, mean episode length `325.44`, `tracking_failure` termination around `14.5417`, `time_out` around `12.6667`, soft target-rate overspeed `0.1829`, and soft target-jerk overspeed `4.4040`.
+- Monitoring at `37152/59999` after about 3h40m runtime: process `672635` was still running on the RTX 4090 with about `10977 MiB` GPU memory and `80%` utilization. The latest checkpoint observed was `model_37000.pt`. Recent metrics showed tracking/recovery timestep fractions about `0.4981/0.5019`, tracking body position error `0.0369`, tracking joint position error `1.1667`, tracking joint velocity error `13.7607`, recovery body position error `0.1026`, recovery joint position error `5.1460`, mean reward `26.83`, mean episode length `284.07`, `tracking_failure` termination around `14.5000`, `time_out` around `12.1667`, soft target-rate overspeed `0.1539`, and soft target-jerk overspeed `3.7910`. No Traceback, CUDA error, runtime error, or NaN guard dump was observed in the launch log.
+- Played current sequential Stage-II checkpoint `model_40000.pt` on `192.168.0.17` with an explicit recovery-to-tracking handoff play setup: one env, no terminations, `sequential_handoff_enabled=True`, 25 stable handoff steps, and a 12s/600-frame EGL video. Pulled the 1280x720, 50fps video and logs to local `logs/remote_artifacts/tn_seq_stage2_model40000_play_20260527/`. Visual check showed the robot getting up and entering the tracking section without an immediate fall, but still with a low/squat stance and imperfect foot/reference tracking. A 128-env sequential eval on the same checkpoint showed 100% handoff, mean handoff time `0.697656s`, 92.1875% final standing success at 10s, post-handoff body position error mean `0.065823`, post-handoff joint position error mean `3.336060`, last-50 post-handoff joint position error mean `3.820645`, 0% torque over-limit samples, and 0.00997% actual joint velocity overspeed samples.
+- Stopped remote sequential Stage-II training PID `672635` on `192.168.0.17` per request. The process exited after `Learning iteration 41366/59999`; the RTX 4090 returned to idle, and the latest saved checkpoint observed was `model_41000.pt`. Recorded the post-getup jumping diagnosis in `docs/findings.md`: the current evidence points to a sharp post-handoff target/stabilization problem rather than a TN torque-limit violation.
+- Changed the next Stage-II config direction per user request: do not switch a get-up episode into tracking. Updated `L0_V2-Stage-II-Sequential*` on this branch to follow the G1-style mixed-reset pattern: `tracking_standing_weight=(0.5, 0.5)`, no initial curriculum override, and `sequential_handoff_enabled=False`. Verified the config change with a red/green update to `tests/test_l0_v2_sequential_handoff.py`, then ran related L0_V2 config tests and compile checks locally.
+- Synced the G1-style mixed-reset Stage-II config to `192.168.0.17`, verified the same 14 L0_V2 tests remotely, and launched a new Stage-II resume from Stage-I `model_29999.pt`: PID `676499`, task `L0_V2-Stage-II-Sequential-wo_estimation`, run name `tn_mixed_stage2_from_stage1_model29999_20260527_203434`, launch log `logs/launch/tn_mixed_stage2_from_stage1_model29999_20260527_203434.out`, `--agent.max-iterations=30000`. Early check showed `Learning iteration 30008/59999`, RTX 4090 memory about `10978 MiB`, and the expected fixed curriculum weights tracking/recovery `0.5/0.5` with `sequential_handoff_enabled=False`.
+- Monitoring at `35300/59999` after about 2h45m runtime: process `676499` was still running on the RTX 4090 with about `10979 MiB` GPU memory and `75%` utilization. The latest checkpoint observed was `model_35000.pt`. Recent metrics showed tracking/recovery timestep fractions about `0.5135/0.4865`, fixed curriculum weights tracking/recovery `0.5/0.5`, tracking body position error `0.0485`, tracking joint position error `2.4097`, tracking joint velocity error `15.7692`, recovery body position error `0.0830`, recovery joint position error `4.0549`, mean reward `31.49`, mean episode length `310.11`, `tracking_failure` termination around `13.6667`, `time_out` around `13.0000`, soft target-rate overspeed `0.1016`, and soft target-jerk overspeed `2.5999`. No Traceback, CUDA error, runtime error, or NaN guard dump was observed in the launch log.
+
+## 2026-05-28
+
+- Initialized file-based planning for the recovery-to-tracking handoff investigation.
+- Read root and nested `CONTEXT.md`, Stage-I recovery design summary, and searched for handoff-related code paths.
+- Found that the domain has a canonical term: "Sequential recovery-to-tracking handoff".
+- Inspected `MotionStandingCommand._update_sequential_handoff`, eval sequential handoff logic, Stage-II-Sequential config, and tests.
+- Important finding: Stage-II-Sequential currently does not enable in-env sequential handoff during training; it is a mixed-reset task despite the name.
+- User added a domain requirement: recovery environments must wait at least 4 seconds before tracking handoff, even if standing height already passes.
+- Updated glossary with "Handoff readiness".
+- Implemented the minimum executable handoff gate:
+  - Added a separate recovery elapsed counter on `MotionStandingCommand`.
+  - Added `compute_handoff_readiness`, requiring elapsed time, height, and optional root velocity gates before stable counts can increment.
+  - Added `L0_V2-Stage-II-Handoff-wo_estimation` as the explicit same-episode handoff task.
+  - Added small stabilization penalties for post-getup settling before handoff.
+- Synced the changed code/test files to the remote repo at `192.168.0.17:/home/luvbot/jackzhang/beyondmimc_get_up/unitree_rl_mjlab`.
+- Remote validation:
+  - `python -m py_compile` passed for changed code and test files in the `beyondmimc_mjlab` conda env.
+  - `PYTHONPATH=. python -m unittest tests.test_l0_v2_sequential_handoff` passed: 5 tests.
+- Launched handoff finetune from `model_59998.pt`:
+  - Task: `L0_V2-Stage-II-Handoff-wo_estimation`
+  - Run: `tn_handoff_stage2_from_model59998_20260528_121717`
+  - PID: `689251`
+- User corrected the experiment direction: remove extra logic not present in the older successful Stage-II config, including 4s dwell, velocity gates, and recovery-only objectives. Keep only `wo_estimation` and the current TN motor/smooth-target changes as intentional differences.
+- Killed the wrong handoff finetune PID `689251`.
+- Reverted the explicit handoff/dwell implementation in code:
+  - Removed `compute_handoff_readiness`, `recovery_elapsed_steps`, `sequential_handoff_min_recovery_time_s`, root velocity handoff gates, and recovery-settling penalty helpers.
+  - Restored `MotionStandingCommand` sequential handoff behavior to the original height/stable-count logic for any tasks that still explicitly enable it.
+  - Configured `L0_V2-Stage-II-Handoff-wo_estimation` to call the old Stage-II-style mixed-reset path with `has_state_estimation=False`.
+- Remote verification after the final alignment:
+  - `py_compile` passed for changed command, reward, config, registry, and test files.
+  - `PYTHONPATH=. python -m unittest tests.test_l0_v2_sequential_handoff` passed: 4 tests.
+  - Config print confirmed the removed gates/rewards are absent and the intended `wo_estimation`/TN settings are present.
+- User corrected the resume source again: start from the latest remote Stage-I checkpoint, not the Stage-II `model_59998.pt`.
+- User chose to align the current Stage-II-like run with the earliest successful Stage-II setup and remove newer logic that was not present there.
+- Stopped the wrong handoff/dwell direction:
+  - explicit 4s dwell before stable counts,
+  - root linear/angular velocity handoff gates,
+  - `compute_handoff_readiness`,
+  - separate `recovery_elapsed_steps`,
+  - recovery-only settle penalties,
+  - recovery-only upper-body height progress and standing-success rewards.
+- Updated `L0_V2-Stage-II-Handoff-wo_estimation` to be a compatibility task id for old Stage-II-like mixed resets, not an explicit in-episode handoff task.
+- Current active config facts:
+  - `tracking_standing_weight=(1.0, 1.0)`,
+  - `tracking_standing_weight_initial=None`,
+  - `sequential_handoff_enabled=False`,
+  - `has_state_estimation=False`,
+  - no actor `motion_anchor_pos_b` or `base_lin_vel`,
+  - no hard action target velocity limit,
+  - explicit TN motor plus soft actual-motor, target-rate, and target-jerk overspeed penalties still enabled.
+- Remote verification on `192.168.0.17` after the final alignment:
+  - `py_compile` passed for changed command, reward, config, registry, and test files.
+  - `PYTHONPATH=. python -m unittest tests.test_l0_v2_sequential_handoff` passed 4 tests.
+  - A config print confirmed removed dwell/velocity gate fields and recovery-only rewards are absent.
+- Killed the wrong finetune that had launched from Stage-II `model_59998.pt` with PID `689251`.
+- Launched the active finetune from the latest remote Stage-I checkpoint:
+  - Task: `L0_V2-Stage-II-Handoff-wo_estimation`
+  - Run: `tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014`
+  - PID: `693659`
+  - Log: `logs/launch/tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014.out`
+  - Train dir: `logs/rsl_rl/l0_v2_tracking/2026-05-28_16-20-18_tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014`
+  - Source checkpoint: `logs/rsl_rl/l0_v2_tracking/2026-05-25_23-08-36_tn_explicit_motor_stage1_20260525_230832/model_29999.pt`
+  - Early status check showed PID `693659` alive, `Learning iteration 30196/59999`, and latest checkpoint `model_30000.pt`.
+- Updated local docs to reflect the final active configuration and the superseded handoff/dwell attempt, then synced `docs/CONTEXT.md`, `docs/task_plan.md`, `docs/findings.md`, and `docs/progress.md` to the remote training repo on `192.168.0.17`.
+
+## 2026-05-29
+
+- Confirmed the aligned Stage-II run completed on `192.168.0.17`; PID `693659` exited, GPU returned to idle, and final checkpoint `model_59998.pt` was saved under `logs/rsl_rl/l0_v2_tracking/2026-05-28_16-20-18_tn_oldstage2_align_woest_from_stage1_model29999_20260528_162014/`.
+- Final training log at `59998/59999` showed mixed-reset tracking joint position error `0.8401`, tracking body position error `0.0319`, tracking anchor position error `0.2743`, tracking joint velocity error `8.7443`, and tracking failure around `1.7917`.
+- Ran final 128-env recovery-to-mimic sequential eval on `model_59998.pt` with `--mode sequential`, `--num-envs 128`, `--steps 500`, and `--keep-terminations`.
+- Final sequential eval results:
+  - handoff `100%`,
+  - final standing success `100%`,
+  - post-handoff joint position error mean `0.779144`,
+  - post-handoff joint position error last-50 mean `0.737528`,
+  - torque over-limit `0%`,
+  - actual joint velocity over-limit `0%`.
+- Recorded a 12s, 1280x720, 50fps, 600-frame single-env recovery-to-mimic video for `model_59998.pt`; the rollout handed off at step `32` (`0.64s`) and had post-handoff joint position error mean `0.710623`, last-50 mean `0.640849`.
+- Pulled final eval/video artifacts to local `logs/remote_artifacts/final_model59998_recovery_to_mimic_20260529/`.
+- Pulled local preservation copies of the source Stage-I and final Stage-II checkpoints plus TensorBoard curves:
+  - Stage-I source checkpoint: `logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage1/model_29999.pt`
+  - Stage-I event curve: `logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage1/events.out.tfevents.1779721751.luvbot-MS-7E06.187961.0`
+  - Stage-II final checkpoint: `logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/model_59998.pt`
+  - Stage-II event curve: `logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/stage2/events.out.tfevents.1779956444.luvbot-MS-7E06.693659.0`
+  - Params and launch logs for both runs were also copied.
+- Confirmed the archived `model_59998.pt` Stage-II run used `algorithm.learning_rate: 0.001`; future aligned Stage-II commands should match this default learning rate rather than the later diagnostic `1.0e-4` continuation.
+- Wrote `logs/remote_artifacts/stg1_stg2_final_ckpts_curves_20260529/MANIFEST.md` with remote source paths, local file paths, and SHA256 checksums for the two checkpoints and two event files.
+- Reworked `l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation` in `src/tasks/tracking/config/l0_v2/env_cfgs.py` from a one-liner delegate into a minimal robustness + strict tracking continuation of the active Stage-II handoff/aligned config.
+- Discovered that the existing G1 Stage-III `randomize_terrain` event is a no-op: the scene uses `terrain_type="plane"` with no terrain generator, so `terrain_origins` is `None` and `randomize_env_origins` returns immediately. The new Stage-III `wo_estimation` fixes this by configuring a proper `TerrainGeneratorCfg` with box-based sub-terrains.
+- Stage-III `wo_estimation` changes from active Stage-II handoff/aligned config:
+  - Inherits `L0_V2-Stage-II-Handoff-wo_estimation` first, preserving `tracking_standing_weight=(1.0, 1.0)`, `tracking_standing_weight_initial=None`, `sequential_handoff_enabled=False`, `wo_estimation`, explicit TN motor limits, disabled hard action target-rate clipping, and soft actual-motor / target-rate / target-jerk penalties.
+  - Added terrain generator: 4 box-based sub-terrains at 25% each — `BoxFlatTerrainCfg`, `BoxPyramidStairsTerrainCfg` (ascending, 0–0.05m step height, 0.3m step width, 3.0m platform), `BoxInvertedPyramidStairsTerrainCfg` (descending, same params), `BoxRandomGridTerrainCfg` (0.3m grid cells, 0–0.03m height bound that samples cell heights from `[-bound, +bound]`, 2.0m platform, merge_similar_heights=True). Grid layout 1×4, `max_init_terrain_level=0`.
+  - Added `randomize_terrain` event (reset mode).
+  - Added `push_robot` interval event with `VELOCITY_RANGE_ADD` (x/y ±0.75, z ±0.3, yaw ±1.17).
+  - Removed the misleading `reset_base` / `reset_robot_joints` event approach after review because command reset writes root/joint state later; reset robustness now uses `motion_cmd.pose_range` and `motion_cmd.velocity_range`.
+  - Tightened tracking reward weights: std reduced ~30%, weight increased +50% (body_pos 1.5/0.2, body_ori 1.5/0.3, body_lin_vel 1.5/0.7, body_ang_vel 1.5/2.0, root_pos 0.5/0.2, root_ori 0.5/0.3).
+  - Added `reward_center_of_mass` (weight 1.0, sigma 0.1).
+  - Removed `motion_anchor_pos_b` and `base_lin_vel` from actor observation (114d layout).
+  - Kept Stage-II handoff/aligned soft active motor overspeed, soft target-rate, soft target-jerk, termination conditions, and base penalties.
+  - Stg1 and Stg2 configs are unaffected (verified via import and config instantiation).
+- Used existing `VELOCITY_RANGE_ADD` constant from `tracking_standing_env_cfg.py` instead of adding a new `VELOCITY_RANGE_STRICT` constant (values are identical).
+- Fixed import path: `BoxFlatTerrainCfg` and `BoxPyramidStairsTerrainCfg` are in `mjlab.terrains.primitive_terrains`, not `mjlab.terrains.config`.
+- Verification after correction:
+  - `PYTHONPATH=. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest tests.test_l0_v2_wo_estimation_tasks -v` passed 11 tests.
+  - Manual execution of the pytest-style functions in `tests/test_l0_v2_stage3_novel_actor.py` passed 4/4 because local `pytest` is not installed.
+  - A one-env CPU `ManagerBasedRlEnv` smoke for `L0_V2-Stage-III-wo_estimation` created, reset, and stepped successfully with actor/critic observations and 17 active rewards.
+- Added `scripts/train.py --resume-optimizer {True,False}` so Stage-III can resume Stage-II policy/value/normalizer/iteration state without carrying Stage-II Adam optimizer moments into the terrain/reward distribution shift. Default remains `True` for existing training commands.
+- First Stage-III remote launch after the grid-height fix reached `Learning iteration 60003/89998` and saved `model_60000.pt`, but then stopped with actor observation NaNs after value loss spiked. A controlled 8192-env debug rollout from the same Stage-II checkpoint ran 300 steps without NaNs when no PPO updates were applied, pointing to update instability rather than immediate terrain/reset invalidity. Next launch should use `--resume-optimizer=False` and pass a short smoke run before the 30k run.
+- A 30-iteration remote smoke with `--resume-optimizer=False` and observation `nan-policy=warn` completed without per-term NaN warnings. Tracking joint-position error fell from roughly 1.35 to 1.10 over the smoke, but value loss remained very large, so the active 30k run should be monitored by checkpoint eval rather than trusted from early training scalars alone.
+- Active Stage-III 30k remote run: PID `713280`, run name `tn_stage3_robust_sanitize_noopt_from59998_20260529_124511`, run dir `logs/rsl_rl/l0_v2_tracking/2026-05-29_12-45-15_tn_stage3_robust_sanitize_noopt_from59998_20260529_124511`, launch log `logs/launch/tn_stage3_robust_sanitize_noopt_from59998_20260529_124511.out`. It resumes Stage-II `model_59998.pt`, uses `--resume-optimizer=False`, and sets actor/critic observation `nan-policy=sanitize` to prevent rare observation NaNs from killing the run.
+- Added monitor PID `713750` with log `logs/launch/tn_stage3_robust_sanitize_noopt_from59998_20260529_124511_eval_monitor.out`. It waits for `model_65000.pt`, `model_70000.pt`, `model_75000.pt`, `model_80000.pt`, `model_85000.pt`, and the final `model_89*.pt`, then runs CPU sequential recovery-to-mimic eval for each checkpoint and writes summaries under `logs/l0_v2_policy_eval/`.
+- The sanitize/noopt Stage-III run failed before `model_65000.pt`: it saved `model_60500.pt`, reached `Learning iteration 60576/89998`, then crashed during PPO update with `RuntimeError: normal expects all elements of std >= 0.0`. The monitor exited without eval because no `model_65000.pt` was produced. Late metrics showed tracking joint-position error around 1.55, recovery joint-position error rising to 30+, and many contact-match overflow warnings, so the all-at-once Stage-III distribution remains too hard even with optimizer reset and observation sanitization.
+- Changed `L0_V2-Stage-III-wo_estimation` to a conservative terrain-only finetune: inherit active Stage-II rewards and command reset ranges, explicitly remove inherited `push_robot`, add only low-difficulty terrain randomization, and keep `wo_estimation` actor layout. Local unittest, Stage-III actor checks, and 1-env terrain smoke passed after the change.
+- Remote terrain-only Stage-III smoke from final Stage-II `model_59998.pt` still degraded quickly and was stopped:
+  - Run: `tn_stage3_terrainonly_smoke_lr1e4_from59998_20260529_141744`
+  - PID `715158` was killed at roughly `602xx/60998` after tracking joint-position error rose from about `0.84` to `1.2296`, recovery joint-position error rose to `3.0993`, and `tracking_failure` rose to `29.75`.
+  - This isolates the remaining Stage-III problem to the terrain/recovery distribution shift, not to optimizer-state carryover alone.
+- Ran a same-checkpoint Stage-II-Handoff control smoke with the same low LR and optimizer reset:
+  - Run: `tn_stage2_handoff_smoke_lr1e4_from59998_diag_20260529_1426`
+  - Final checkpoint: `model_60097.pt`
+  - Tracking joint-position error stayed around `0.82-0.84`, recovery joint-position error stayed around `1.15-1.20`, value loss stayed near `0.04`, and tracking failure stayed around `1-2`.
+- Started the active 30k continuation from the stable Stage-II smoke checkpoint instead of continuing terrain Stage-III:
+  - Task: `L0_V2-Stage-II-Handoff-wo_estimation`
+  - Run: `tn_stage2_handoff_cont_lr1e4_from60097_20260529_1430`
+  - PID: `716322`
+  - Train dir: `logs/rsl_rl/l0_v2_tracking/2026-05-29_14-30-21_tn_stage2_handoff_cont_lr1e4_from60097_20260529_1430`
+  - Launch log: `logs/launch/tn_stage2_handoff_cont_lr1e4_from60097_20260529_1430.out`
+  - Source checkpoint: `logs/rsl_rl/l0_v2_tracking/2026-05-29_14-26-05_tn_stage2_handoff_smoke_lr1e4_from59998_diag_20260529_1426/model_60097.pt`
+  - Early status at `60106/89998`: tracking joint-position error `0.8232`, recovery joint-position error `1.1465`, value loss `0.0383`, tracking failure `1.6250`, GPU memory about `10.8GB`.
+- Added a lightweight 5k checkpoint monitor:
+  - PID: `717104`
+  - Log: `logs/launch/tn_stage2_handoff_cont_lr1e4_from60097_20260529_1430_5k_monitor.out`
+  - It waits for `model_65000.pt`, `model_70000.pt`, `model_75000.pt`, `model_80000.pt`, `model_85000.pt`, and final `model_89998.pt`/`model_89997.pt`, then snapshots key train-log metrics.
+- Later stopped that diagnostic continuation at latest full checkpoint `model_74000.pt`, pulled the checkpoint and exported ONNX to `logs/remote_artifacts/stage2_cont_model74000_20260529/`. Its `1.0e-4` learning rate is not the aligned Stage-II default; keep Stage-II aligned with the `model_59998.pt` run's `1.0e-3`.
+- Revised `L0_V2-Stage-III-wo_estimation` after the user suggested flat terrain for fall recovery and small terrain for mimic:
+  - Added `MotionStandingCommandCfg.task_conditioned_terrain_origins` and `recovery_terrain_type`.
+  - `MotionStandingCommand` now applies terrain origin selection after sampling `reset_standing_indices`, both at command initialization and command resample.
+  - Recovery resets are forced to terrain type `0` (flat).
+  - Tracking/mimic resets randomize over the configured terrain generator.
+  - Removed the Stage-III `randomize_terrain` reset event because reset events run before command reset and cannot know the newly sampled recovery/tracking mask.
+  - Kept Stage-II reward set, `tracking_standing_weight=(1.0, 1.0)`, `tracking_standing_weight_initial=None`, no push, no pose/velocity reset randomization, and `wo_estimation`.
+  - Terrain difficulty is flat-heavy and small: flat `0.50`, ascending stairs `0.15` with step height `0-0.03m`, descending stairs `0.15` with step height `0-0.03m`, random grid `0.20` with height bound `0-0.02m`.
+- Local verification for task-conditioned Stage-III:
+  - `PYTHONPATH=. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_wo_estimation_tasks -v` passed 11 tests.
+  - Manual execution of `tests/test_l0_v2_stage3_novel_actor.py` passed 5/5 tests.
+  - 8-env CPU smoke confirmed all recovery env terrain types are `0` while tracking envs can sample flat/small terrain.
+- User reset the Stage-III direction: current terrain Stage-III is not the first deployment-stability cut. First version should be `L0_V2-Stage-III-Stabilize-wo_estimation`, flat-ground action stabilization only, with no terrain.
+- Added `L0_V2-Stage-III-Stabilize-wo_estimation`:
+  - Inherits the active Stage-II-Handoff/aligned config with `has_state_estimation=False`, explicit TN motor, disabled hard target-rate clipping, and old Stage-II-like mixed reset sampling.
+  - Forces `cfg.scene.terrain` to plane and removes `push_robot` / `terrain` events.
+  - Keeps `tracking_standing_weight=(1.0, 1.0)`, `tracking_standing_weight_initial=None`, `sequential_handoff_enabled=False`, empty pose/velocity reset ranges, and no task-conditioned terrain origins.
+  - Strengthens action-rate, target-rate, target-jerk, and active motor overspeed penalties with a 60k-step warmup, and adds small root vertical velocity plus roll/pitch angular velocity penalties.
+- Added regression coverage for the flat Stage-III Stabilize task to `tests/test_l0_v2_wo_estimation_tasks.py`.
+- Local verification for Stage-III Stabilize:
+  - Single new unittest passed after the implementation.
+  - Full `unitree_rl_mjlab.tests.test_l0_v2_wo_estimation_tasks` passed 12 tests.
+  - Manual execution of `tests/test_l0_v2_stage3_novel_actor.py` passed 5/5 tests.
+  - `py_compile` passed for the touched reward/config/registry/test files.
+  - CPU config smoke confirmed plane terrain, no terrain/push events, 114d actor observation, 228d critic observation, and expected stabilization reward params.
+
+## 2026-05-29 tn-explict-mimic planning session
+
+- Created and switched to branch `tn-explict-mimic`.
+- Read existing L0_V2 tracking/standing configs, observation definitions, reward functions, registry entries, tests, robot TN actuator constants, and domain docs.
+- Resolved terminology in `docs/CONTEXT.md`:
+  - `Pure mimic task`
+  - `Full tracking actor observation`
+  - `Strict tracking reward profile`
+- Added Phase 21 to `docs/task_plan.md` for the pure mimic task plan.
+- Recorded findings that the new pure mimic task should derive from `l0_v2_flat_tracking_env_cfg()` / `MotionCommandCfg`, not from standing-stage configs, because the base tracking path already excludes fall recovery and keeps `motion_anchor_pos_b` plus `base_lin_vel`.
+
+## 2026-05-29 tn-explict-mimic implementation
+
+- Added `unitree_rl_mjlab/tests/test_l0_v2_pure_mimic.py` first and confirmed red:
+  - `PYTHONPATH=unitree_rl_mjlab:. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_pure_mimic -v`
+  - Failed because `L0_V2-Pure-Mimic` was not registered (`KeyError` / missing from `list_tasks()`), which was the expected missing behavior.
+- Implemented `L0_V2-Pure-Mimic`:
+  - Added `L0_V2_PURE_MIMIC_TRACKING_REWARD_PROFILE`.
+  - Added `_tighten_l0_v2_pure_mimic_tracking_rewards`.
+  - Added `l0_v2_flat_pure_mimic_env_cfg`.
+  - Registered the new task id in `src/tasks/tracking/config/l0_v2/__init__.py`.
+- The new task derives from `l0_v2_flat_tracking_env_cfg(has_state_estimation=True)`, so it uses `MotionCommandCfg`, full tracking actor observations, explicit TN motor actuators, and no target-rate hard clipping.
+- The new task removes `push_robot`, keeps startup randomization, and applies strict tracking reward weights/stds only to `L0_V2-Pure-Mimic`.
+- Focused pure mimic verification passed 4 tests:
+  - `PYTHONPATH=unitree_rl_mjlab:. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_pure_mimic -v`
+- Committed code/test change:
+  - `618149c feat: add L0_V2 pure mimic task`
+- Full focused L0_V2 regression passed 16 tests:
+  - `PYTHONPATH=unitree_rl_mjlab:. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_pure_mimic unitree_rl_mjlab.tests.test_l0_v2_wo_estimation_tasks -v`
+- Config smoke passed for train and play configs:
+  - Both reported `MotionCommandCfg`.
+  - Both actor layouts include `motion_anchor_pos_b` and `base_lin_vel`.
+  - Both configs omit `push_robot`.
+- `py_compile` passed for touched config/registry/test files.
+
+## 2026-05-29 pure mimic 30k training launch
+
+- User requested keeping work on branch `tn-explict-mimic` and training the pure mimic task for 30000 iterations with motion:
+  - `/data-ssd/zhang/luvbotic/KungFuAthleteBot/unitree_rl_mjlab/src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz`
+- Local environment was used because `docs/AGENTS.md` does not define a remote training server.
+- GPU preflight showed one NVIDIA RTX 4090 with only desktop/display processes before training.
+- A first background launch using `--gpu-ids 0` failed because `tyro` expects `--gpu-ids` as a list (`[INT,...]`) or the default; the final command omits `--gpu-ids`, using the default `[0]`.
+- A 1-env / 1-iteration smoke showed top-level `--motion-file` does not populate `MotionCommandCfg.motion_file` before `ManagerBasedRlEnv` builds commands. The working launch path is `--env.commands.motion.motion-file <path>`.
+- The 1-env smoke confirmed:
+  - `MotionCommand`
+  - actor observation shape `(120,)`
+  - actor terms include `motion_anchor_pos_b` and `base_lin_vel`
+  - strict tracking reward weights are active
+- Official 30000-iteration run launched with `setsid`:
+  - PID: `2994002`
+  - Run name: `tn_pure_mimic_footlock_smooth_30k_20260529_223534`
+  - Launch log: `logs/launch/tn_pure_mimic_footlock_smooth_30k_20260529_223534.out`
+  - Run directory: `logs/rsl_rl/l0_v2_tracking/2026-05-29_22-35-37_tn_pure_mimic_footlock_smooth_30k_20260529_223534`
+  - Command uses `L0_V2-Pure-Mimic`, `--env.scene.num-envs 8192`, `--agent.max-iterations 30000`, and the footlock-smooth motion file through `--env.commands.motion.motion-file`.
+- Launch verification:
+  - GPU compute process PID `2994002` used about `10108 MiB`.
+  - Training reached at least `Learning iteration 12/30000`.
+  - At iteration 12, reported steps/sec was about `102275`, but ETA was still about `17:01:52`; monitor progress before assuming a shorter runtime.
+
+## 2026-05-30 pure mimic training completion and policy recording
+
+- Completed the local 30000-iteration pure mimic run:
+  - PID `2994002` exited normally.
+  - Final checkpoint: `logs/rsl_rl/l0_v2_tracking/2026-05-29_22-35-37_tn_pure_mimic_footlock_smooth_30k_20260529_223534/model_29999.pt`
+  - Final log block at `Learning iteration 29999/30000` showed mean reward `55.60`, mean episode length `495.20`, body position error `0.0196`, joint position error `0.5380`, body linear velocity error `0.2575`, and body angular velocity error `1.5580`.
+- Added `scripts/record_l0_v2_policy_motion.py` to record an `L0_V2` policy rollout into a reusable motion `.npz` with `qpos`, `root_state_w`, joint/body pose, and joint/body velocity fields.
+- Verification for the recorder:
+  - `PYTHONPATH=. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_record_l0_v2_policy_motion -v` passed 2 tests.
+  - `PYTHONPATH=. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m py_compile unitree_rl_mjlab/scripts/record_l0_v2_policy_motion.py unitree_rl_mjlab/tests/test_record_l0_v2_policy_motion.py` passed.
+  - A 20-frame smoke recording from `model_28500.pt` wrote `/tmp/l0_v2_policy_motion_smoke.npz` and loaded with the local `MotionLoader` contract.
+- Recorded the final pure mimic policy rollout from `model_29999.pt`:
+  - Output: `src/assets/motions/l0_v2/dance1_subject2_pure_mimic_policy_30k_recorded.npz`
+  - Frames: `6574`
+  - FPS: `50`
+  - Duration: `131.48s`
+  - Size: about `11M`
+- Loader compatibility check for the final recorded motion passed:
+  - `qpos` shape `(6574, 28)`
+  - `root_state_w` shape `(6574, 13)`
+  - `joint_pos` / `joint_vel` shapes `(6574, 21)`
+  - `body_pos_w` / `body_quat_w` / body velocity shapes use `22` bodies
+  - `MotionLoader` read all `6574` frames and finite checks passed for `joint_pos` and `body_pos_w`.
+
+## 2026-06-02 staged sim2real actuator robustness
+
+- User corrected the implementation target: add sim2real robustness to Stage-I/II/III tasks, not to `L0_V2-Pure-Mimic`.
+- Added failing tests first for:
+  - TN curve torque clipping with `tn_torque_scale`.
+  - `L0_V2_SIM2REAL_ARTICULATION` wrapping explicit TN actuators with `DelayedActuatorCfg`.
+  - All L0_V2 Stage-I/II/III training task ids using delayed sim2real actuators plus reset-time `actuator_pd_gains` and `actuator_delay` events.
+  - All staged play configs staying deterministic with plain explicit TN actuator configs and no actuator randomization events.
+- Implemented staged sim2real actuator path:
+  - `L0V2TnMotorActuatorCfg.tn_torque_scale_range`.
+  - Per-reset TN torque scale sampling inside `L0V2TnMotorActuator.reset`.
+  - `L0_V2_SIM2REAL_ARTICULATION` with delayed command targets `("position", "velocity", "effort")` and lag range `(0, 5)`.
+  - `_apply_l0_v2_staged_sim2real_overrides` for Stage-I/II/III training configs.
+  - `L0_V2-Checkpoint` opts out through `enable_sim2real_robustness=False`.
+- Verification:
+  - `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_tn_actuator unitree_rl_mjlab.tests.test_l0_v2_wo_estimation_tasks -v` passed 22 tests.
+  - `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m compileall -q ...` passed for touched source/test paths.
+  - `/home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_pure_mimic -v` passed 4 tests, confirming pure mimic stayed outside the staged randomization path.
+  - Direct Python harness for `tests/test_l0_v2_stage3_novel_actor.py` passed all 5 pytest-style test functions because `pytest` is not installed in the active conda env.
+- Documented the real-motor IdealPD gap after reading the deployment path:
+  - Matching deployment `kp/kd` to simulated `stiffness/damping` means the command is equivalent, not that the real motor response is dynamically identical.
+  - The remaining response gap can come from policy/low-level holds, overrun skips, CAN latency, protocol quantization, motor-side saturation, reduction transforms, feedback filtering, and stale feedback.
+
+## 2026-06-02 Stage-II front-down recovery repair
+
+- Launched a local Stage-II sim2real continuation from `logs/remote_artifacts/no_com_stage2_stage3_artifacts_20260602_143059/stage2/model_59998.pt` with:
+  - task `L0_V2-Stage-II-Handoff-wo_estimation`,
+  - run name `tn_sim2real_stage2_from_no_com_model59998_10k_20260602_144756`,
+  - motion `src/assets/motions/l0_v2/dance1_subject2_pure_mimic_policy_30k_recorded.npz`,
+  - 8192 envs, `--agent.max-iterations=10000`, `--agent.algorithm.learning-rate=3.0e-4`, and `--resume-optimizer=False`.
+- A normal `nohup`/`setsid` launch was reclaimed by the local execution environment, so the final persistent launch used a user-level transient systemd service:
+  - `stg2-sim2real-tn-sim2real-stage2-from-no-com-model59998-10k-20260602-144756.service`.
+- The run started at `Learning iteration 59998/69998`; it confirmed active sim2real events `actuator_delay` and `actuator_pd_gains`, plus startup `base_com`, `encoder_bias`, `foot_friction`, and interval `push_robot`.
+- Monitoring later showed the run healthy around iteration `61212/69998`, with mean reward about `31.49`, mean episode length about `488.62`, and saved checkpoints `model_60000.pt`, `model_60500.pt`, and `model_61000.pt`.
+- User reported front-down recovery weakened. Log inspection supported the diagnosis: recovery fraction stayed near 50%, but front-down/roll success metrics stayed near zero while `soft_target_jerk_overspeed_penalty_scale` approached full strength.
+- Implemented Stage-II Handoff repair:
+  - Kept recovery/tracking mixed resets at 50/50 via `tracking_standing_weight=(1.0, 1.0)`.
+  - Set `recovery_front_up_weight=0.2`, making front-down starts 80% of recovery resets.
+  - Set `action_rate_l2.recovery_scale=0.5`.
+  - Added `recovery_scale` support to `penalty_action_target_jerk_overspeed` and set `soft_target_jerk_overspeed.recovery_scale=0.35`.
+  - Added `penalty_recovery_post_standing_fall` with standing threshold `0.8`, fall threshold `0.65`, and weight `-6.0`.
+  - Added Stage-II front/back head contact sensors and bounded head contact force penalties:
+    - `head_front_ground_contact` on `neck_roll_link_collision_[01]`;
+    - `head_back_ground_contact` on `neck_roll_link_collision_[23]`;
+    - 5N deadband, `force_scale=50.0`, bounded exponential cost, `force_aggregation=max`, `max_scaled_cost=1.0`, weight `-1.0`.
+- Verification:
+  - Config inspection confirmed 50/50 reset weights, front-down fraction `0.8`, action-rate recovery scale `0.5`, target-jerk recovery scale `0.35`, and post-standing fall params.
+  - Config inspection confirmed both head front/back contact sensors and rewards with bounded exponential cost params.
+  - `PYTHONPATH=unitree_rl_mjlab:. /home/shibo/anaconda3/envs/unitree_rl_mjlab/bin/python -m unittest unitree_rl_mjlab.tests.test_l0_v2_wo_estimation_tasks` passed 17 tests.
+- Important runtime note: the already-running systemd training service loaded the old config. Stop and restart from a selected checkpoint before expecting the front-down repair and head-contact penalties to affect training.
+- Stopped the old systemd training service and confirmed no `scripts/train.py` process remained.
+- Relaunched the repaired Stage-II sim2real finetune from the same `model_59998.pt` checkpoint:
+  - Service: `stg2-frontdown-repair-tn-frontdown-repair-stage2-from-no-com-model59998-10k-20260602-163822.service`.
+  - Run name: `tn_frontdown_repair_stage2_from_no_com_model59998_10k_20260602_163822`.
+  - Launch log: `logs/launch/tn_frontdown_repair_stage2_from_no_com_model59998_10k_20260602_163822.out`.
+  - Command kept `L0_V2-Stage-II-Handoff-wo_estimation`, 8192 envs, `--agent.max-iterations=10000`, `--agent.algorithm.learning-rate=3.0e-4`, `--resume-optimizer=False`, and NaN guard enabled.
+  - Config preflight confirmed sim2real was preserved: events `actuator_delay`, `actuator_pd_gains`, `base_com`, `encoder_bias`, `foot_friction`, and `push_robot`; actuator delay lag range `(0, 5)` and PD gain range `(0.95, 1.05)`.
+  - Early log reached `Learning iteration 60004/69998`, with new reward terms visible for `penalty_head_front_ground_contact_force`, `penalty_head_back_ground_contact_force`, and `penalty_recovery_post_standing_fall`.
+
+## 2026-06-03 Stage-II pressure eval comparison
+
+- The repaired Stage-II sim2real finetune completed locally. Final checkpoint:
+  - `logs/rsl_rl/l0_v2_tracking/2026-06-02_16-38-26_tn_frontdown_repair_stage2_from_no_com_model59998_10k_20260602_163822/model_69997.pt`.
+- Ran clean recovery eval for final `model_69997.pt`:
+  - Summary: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_recovery_20260603_102133/summary.json`.
+  - 256/256 recovery envs succeeded, including 128/128 front-down envs; front-down ever-roll success was `100%`.
+  - Torque over-limit was `0%`, actual joint velocity over-limit was `0.000186%`, and active overspeed samples were `0`.
+- Ran clean sequential recovery-to-mimic eval for final `model_69997.pt`:
+  - Summary: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_sequential_20260603_102219/summary.json`.
+  - Handoff was `256/256`, final standing was `100%`, mean handoff time was `0.979609s`, and post-handoff joint position error last-50 mean was `0.410215`.
+- Ran same-seed baseline clean evals for source `model_59998.pt`:
+  - Recovery summary: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_recovery_20260603_110124/summary.json`.
+  - Sequential summary: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_sequential_20260603_110209/summary.json`.
+  - Baseline already had recovery standing `100%`, front-down standing `100%`, front-down ever-roll `100%`, sequential handoff `100%`, and sequential final standing `100%`.
+- Ran pressure evals with `--keep-push` and terminations disabled:
+  - `model_59998.pt` recovery: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_recovery_push_20260603_112551/summary.json`.
+  - `model_69997.pt` recovery: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_recovery_push_20260603_112627/summary.json`.
+  - `model_59998.pt` sequential: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_sequential_push_20260603_112703/summary.json`.
+  - `model_69997.pt` sequential: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_sequential_push_20260603_112741/summary.json`.
+  - Both checkpoints kept `100%` recovery/front-down/sequential success, but `model_59998.pt` had lower target-rate over-limit percentages, fewer overspeed samples, faster handoff, and lower post-handoff tracking errors.
+- Ran hard pressure evals with `--keep-push --keep-terminations`:
+  - `model_59998.pt` recovery: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_recovery_push_term_20260603_114435/summary.json`.
+  - `model_69997.pt` recovery: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_recovery_push_term_20260603_114510/summary.json`.
+  - `model_59998.pt` sequential: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_sequential_push_term_20260603_114548/summary.json`.
+  - `model_69997.pt` sequential: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_sequential_push_term_20260603_114629/summary.json`.
+  - Neither checkpoint triggered terminations (`done_pct_over_steps_envs=0.0`, `episodes_done_count=0` for recovery and sequential).
+  - Hard sequential still favored `model_59998.pt`: handoff mean/max `0.852s / 1.34s` vs `0.962s / 5.50s`, post-handoff joint position error mean `0.411883` vs `0.446690`, target-rate max ratio `6.025208` vs `9.747640`, and active overspeed samples `0` vs `1`.
+- Current deployment recommendation: try `model_59998.pt` first and keep `model_69997.pt` as a secondary comparison. The 10k sim2real finetune preserved recovery/handoff ability but did not produce cleaner pressure-eval behavior than the source checkpoint.
+
+## 2026-06-03 Canonical L0_V2 registry cleanup
+
+- Continued the code organization pass started by Claude and accepted ADR 0002's canonical L0_V2 task set.
+- Kept the public registry to 9 ids:
+  - `L0_V2_mimic`;
+  - Stage I/II/III full and `wo_estimation`;
+  - `L0_V2-Stage-III-Distill`;
+  - `L0_V2-Checkpoint`.
+- Renamed the active Stage-II factory from the misleading handoff name to `l0_v2_flat_tracking_standing_env_cfg_stage_II_canonical`; its behavior remains mixed recovery/tracking resets with `sequential_handoff_enabled=False`.
+- Removed unregistered retired factories for Stage-II sequential, velocity-polish Stage-III, Stage-III novel actor alias, and terrain-adaptation Stage-III.
+- Removed the now-dead task-conditioned terrain-origin branch from `MotionStandingCommand` and deleted its unit test.
+- Updated `CONTEXT.md`, ADR 0002, and `task_plan.md` so current wording points at canonical Stage-II/III ids rather than retired compatibility ids.
+- User clarified that repository test files are intermediate cleanup scaffolding, so `unitree_rl_mjlab/tests` was deleted, including tracked tests, ignored tests, and `__pycache__` files.
+- Removed the unregistered generic `l0_v2_flat_tracking_standing_env_cfg` factory and the dead `_remove_actor_anchor_pos_and_lin_vel` helper from `env_cfgs.py`.
+- Added `_configure_standing_playback` to collapse repeated play-mode setup across Stage-I, Stage-II, Stage-III stabilize, and Stage-III distill factories.
+- Updated ADR 0002 and `task_plan.md` so current verification expectations no longer depend on maintaining the deleted test scaffolding.
+- Verification after deleting tests: `python -m compileall -q src scripts` passed; direct train/play instantiation of the five L0_V2 env factories passed; importing `src.tasks.tracking.config.l0_v2` passed and registered the canonical task module.

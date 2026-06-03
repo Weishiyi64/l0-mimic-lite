@@ -1,14 +1,18 @@
 """L0_V2 humanoid constants."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import mujoco
 
 from src import SRC_PATH
-from mjlab.actuator import BuiltinPositionActuatorCfg
+from mjlab.actuator import DelayedActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.os import update_assets
 from mjlab.utils.spec_config import CollisionCfg
+
+from src.assets.robots.l0_v2.tn_actuator import L0V2TnMotorActuatorCfg
+from src.assets.robots.l0_v2.tn_actuator import TnMotorTable
 
 ##
 # MJCF and assets.
@@ -87,89 +91,197 @@ EFFORT_LIMIT_4340P = 27
 EFFORT_LIMIT_4310P = 12.5
 EFFORT_LIMIT_EC2806 = 12
 
-L0_V2_ACTUATOR_HIP_PITCH = BuiltinPositionActuatorCfg(
+L0_V2_JOINT_TORQUE_LIMITS: dict[str, float] = {
+  "left_hip_pitch_joint": 36.0,
+  "left_hip_roll_joint": 27.0,
+  "left_hip_yaw_joint": 12.5,
+  "left_knee_joint": 36.0,
+  "left_ankle_pitch_joint": 14.0,
+  "left_ankle_roll_joint": 12.0,
+  "right_hip_pitch_joint": 36.0,
+  "right_hip_roll_joint": 27.0,
+  "right_hip_yaw_joint": 12.5,
+  "right_knee_joint": 36.0,
+  "right_ankle_pitch_joint": 14.0,
+  "right_ankle_roll_joint": 12.0,
+  "left_shoulder_pitch_joint": 5.5,
+  "left_shoulder_roll_joint": 5.5,
+  "left_elbow_roll_joint": 5.5,
+  "right_shoulder_pitch_joint": 5.5,
+  "right_shoulder_roll_joint": 5.5,
+  "right_elbow_roll_joint": 5.5,
+  "neck_yaw_joint": 12.0,
+  "neck_pitch_joint": 12.0,
+  "neck_roll_joint": 12.0,
+}
+
+L0_V2_MOTOR_TN_TABLES: dict[str, TnMotorTable] = {
+  "DM4340P": TnMotorTable(
+    speed=(0.0, 3.768, 10.472),
+    torque=(27.0, 9.0, 0.0),
+    max_speed=10.472,
+  ),
+  "DM4310P": TnMotorTable(
+    speed=(0.0, 12.566, 20.944),
+    torque=(12.5, 12.5, 0.0),
+    max_speed=20.944,
+  ),
+  "RS00": TnMotorTable(
+    speed=(0.0, 4.712, 32.777),
+    torque=(14.0, 14.0, 0.0),
+    max_speed=32.777,
+  ),
+  "EC2806": TnMotorTable(
+    speed=(0.00, 0.31, 10.79, 15.50, 19.58, 21.666),
+    torque=(12.0, 12.0, 9.0, 6.0, 3.0, 0.0),
+    max_speed=21.666,
+  ),
+  "RS06": TnMotorTable(
+    speed=(0.0, 26.180, 53.407),
+    torque=(36.0, 36.0, 0.0),
+    max_speed=53.407,
+  ),
+  "RS05": TnMotorTable(
+    speed=(0.0, 7.330, 50.265),
+    torque=(5.5, 5.5, 0.0),
+    max_speed=50.265,
+  ),
+}
+
+L0_V2_JOINT_MOTOR_TYPES: dict[str, str] = {
+  "hip_roll": "DM4340P",
+  "hip_yaw": "DM4310P",
+  "ankle_pitch": "RS00",
+  "ankle_roll": "EC2806",
+  "hip_pitch": "RS06",
+  "knee": "RS06",
+  "shoulder_pitch": "RS05",
+  "shoulder_roll": "RS05",
+  "elbow_roll": "RS05",
+  "neck_yaw": "EC2806",
+  "neck_pitch": "EC2806",
+  "neck_roll": "EC2806",
+}
+
+
+def l0_v2_motor_type_for_joint(joint_name: str) -> str:
+  matches = [
+    motor_type
+    for joint_key, motor_type in L0_V2_JOINT_MOTOR_TYPES.items()
+    if joint_key in joint_name
+  ]
+  if len(matches) != 1:
+    raise ValueError(f"Expected one L0_V2 motor type for {joint_name}, got {matches}")
+  return matches[0]
+
+
+L0_V2_ACTUATOR_HIP_PITCH = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_hip_pitch_joint",),
   stiffness=STIFFNESS_HIP_PITCH,
   damping=DAMPING_HIP_PITCH,
   effort_limit=EFFORT_LIMIT_RS06,
   armature=ARMATURE_HIP_PITCH,
+  motor_type="RS06",
+  tn_table=L0_V2_MOTOR_TN_TABLES["RS06"],
 )
-L0_V2_ACTUATOR_HIP_ROLL = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_HIP_ROLL = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_hip_roll_joint",),
   stiffness=STIFFNESS_HIP_ROLL,
   damping=DAMPING_HIP_ROLL,
   effort_limit=EFFORT_LIMIT_4340P,
   armature=ARMATURE_HIP_ROLL,
+  motor_type="DM4340P",
+  tn_table=L0_V2_MOTOR_TN_TABLES["DM4340P"],
 )
-L0_V2_ACTUATOR_HIP_YAW = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_HIP_YAW = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_hip_yaw_joint",),
   stiffness=STIFFNESS_HIP_YAW,
   damping=DAMPING_HIP_YAW,
   effort_limit=EFFORT_LIMIT_4310P,
   armature=ARMATURE_HIP_YAW,
+  motor_type="DM4310P",
+  tn_table=L0_V2_MOTOR_TN_TABLES["DM4310P"],
 )
-L0_V2_ACTUATOR_KNEE = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_KNEE = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_knee_joint",),
   stiffness=STIFFNESS_KNEE,
   damping=DAMPING_KNEE,
   effort_limit=EFFORT_LIMIT_RS06,
   armature=ARMATURE_KNEE,
+  motor_type="RS06",
+  tn_table=L0_V2_MOTOR_TN_TABLES["RS06"],
 )
-L0_V2_ACTUATOR_ANKLE_PITCH = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_ANKLE_PITCH = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_ankle_pitch_joint",),
   stiffness=STIFFNESS_ANKLE_PITCH,
   damping=DAMPING_ANKLE_PITCH,
   effort_limit=EFFORT_LIMIT_RS00,
   armature=ARMATURE_ANKLE_PITCH,
+  motor_type="RS00",
+  tn_table=L0_V2_MOTOR_TN_TABLES["RS00"],
 )
-L0_V2_ACTUATOR_ANKLE_ROLL = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_ANKLE_ROLL = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_ankle_roll_joint",),
   stiffness=STIFFNESS_ANKLE_ROLL,
   damping=DAMPING_ANKLE_ROLL,
   effort_limit=EFFORT_LIMIT_EC2806,
   armature=ARMATURE_ANKLE_ROLL,
+  motor_type="EC2806",
+  tn_table=L0_V2_MOTOR_TN_TABLES["EC2806"],
 )
-L0_V2_ACTUATOR_SHOULDER_PITCH = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_SHOULDER_PITCH = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_shoulder_pitch_joint",),
   stiffness=STIFFNESS_SHOULDER_PITCH,
   damping=DAMPING_SHOULDER_PITCH,
   effort_limit=EFFORT_LIMIT_RS05,
   armature=ARMATURE_SHOULDER_PITCH,
+  motor_type="RS05",
+  tn_table=L0_V2_MOTOR_TN_TABLES["RS05"],
 )
-L0_V2_ACTUATOR_SHOULDER_ROLL = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_SHOULDER_ROLL = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_shoulder_roll_joint",),
   stiffness=STIFFNESS_SHOULDER_ROLL,
   damping=DAMPING_SHOULDER_ROLL,
   effort_limit=EFFORT_LIMIT_RS05,
   armature=ARMATURE_SHOULDER_ROLL,
+  motor_type="RS05",
+  tn_table=L0_V2_MOTOR_TN_TABLES["RS05"],
 )
-L0_V2_ACTUATOR_ELBOW_ROLL = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_ELBOW_ROLL = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_elbow_roll_joint",),
   stiffness=STIFFNESS_ELBOW_ROLL,
   damping=DAMPING_ELBOW_ROLL,
   effort_limit=EFFORT_LIMIT_RS05,
   armature=ARMATURE_ELBOW_ROLL,
+  motor_type="RS05",
+  tn_table=L0_V2_MOTOR_TN_TABLES["RS05"],
 )
-L0_V2_ACTUATOR_NECK_YAW = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_NECK_YAW = L0V2TnMotorActuatorCfg(
   target_names_expr=("neck_yaw_joint",),
   stiffness=STIFFNESS_NECK_YAW,
   damping=DAMPING_NECK_YAW,
   effort_limit=EFFORT_LIMIT_EC2806,
   armature=ARMATURE_NECK_YAW,
+  motor_type="EC2806",
+  tn_table=L0_V2_MOTOR_TN_TABLES["EC2806"],
 )
-L0_V2_ACTUATOR_NECK_PITCH = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_NECK_PITCH = L0V2TnMotorActuatorCfg(
   target_names_expr=("neck_pitch_joint",),
   stiffness=STIFFNESS_NECK_PITCH,
   damping=DAMPING_NECK_PITCH,
   effort_limit=EFFORT_LIMIT_EC2806,
   armature=ARMATURE_NECK_PITCH,
+  motor_type="EC2806",
+  tn_table=L0_V2_MOTOR_TN_TABLES["EC2806"],
 )
-L0_V2_ACTUATOR_NECK_ROLL = BuiltinPositionActuatorCfg(
+L0_V2_ACTUATOR_NECK_ROLL = L0V2TnMotorActuatorCfg(
   target_names_expr=("neck_roll_joint",),
   stiffness=STIFFNESS_NECK_ROLL,
   damping=DAMPING_NECK_ROLL,
   effort_limit=EFFORT_LIMIT_EC2806,
   armature=ARMATURE_NECK_ROLL,
+  motor_type="EC2806",
+  tn_table=L0_V2_MOTOR_TN_TABLES["EC2806"],
 )
 
 ##
@@ -226,6 +338,33 @@ L0_V2_ARTICULATION = EntityArticulationInfoCfg(
   soft_joint_pos_limit_factor=0.9,
 )
 
+L0_V2_SIM2REAL_DELAY_LAG_RANGE = (0, 5)
+L0_V2_SIM2REAL_PD_GAIN_RANGE = (0.95, 1.05)
+L0_V2_SIM2REAL_TN_TORQUE_SCALE_RANGE = (0.95, 1.05)
+
+
+def _make_l0_v2_sim2real_actuator(
+  actuator: L0V2TnMotorActuatorCfg,
+) -> DelayedActuatorCfg:
+  return DelayedActuatorCfg(
+    base_cfg=replace(
+      actuator,
+      tn_torque_scale_range=L0_V2_SIM2REAL_TN_TORQUE_SCALE_RANGE,
+    ),
+    delay_target=("position", "velocity", "effort"),
+    delay_min_lag=L0_V2_SIM2REAL_DELAY_LAG_RANGE[0],
+    delay_max_lag=L0_V2_SIM2REAL_DELAY_LAG_RANGE[1],
+  )
+
+
+L0_V2_SIM2REAL_ARTICULATION = EntityArticulationInfoCfg(
+  actuators=tuple(
+    _make_l0_v2_sim2real_actuator(actuator)
+    for actuator in L0_V2_ARTICULATION.actuators
+  ),
+  soft_joint_pos_limit_factor=0.9,
+)
+
 
 def get_l0_v2_robot_cfg() -> EntityCfg:
   """Get a fresh L0_V2 robot configuration instance."""
@@ -237,13 +376,22 @@ def get_l0_v2_robot_cfg() -> EntityCfg:
   )
 
 
+def get_l0_v2_sim2real_robot_cfg() -> EntityCfg:
+  """Get an L0_V2 robot config with training-time sim2real actuator robustness."""
+  return EntityCfg(
+    init_state=HOME_KEYFRAME,
+    collisions=(FULL_COLLISION,),
+    spec_fn=get_spec,
+    articulation=L0_V2_SIM2REAL_ARTICULATION,
+  )
+
+
 L0_V2_ACTION_SCALE: dict[str, float] = {}
 for actuator in L0_V2_ARTICULATION.actuators:
-  assert isinstance(actuator, BuiltinPositionActuatorCfg)
+  assert isinstance(actuator, L0V2TnMotorActuatorCfg)
   effort = actuator.effort_limit
   stiffness = actuator.stiffness
   names = actuator.target_names_expr
-  assert effort is not None
   for name in names:
     if stiffness:
       L0_V2_ACTION_SCALE[name] = 0.25 * effort / stiffness
@@ -263,22 +411,19 @@ L0_V2_ACTION_EFFORT_LIMIT: dict[str, float] = {
   "neck_roll_joint": EFFORT_LIMIT_EC2806,
 }
 
-# Recovery finetune velocity limits from
-# logs/l0_v2_policy_eval/stg7_model_128000_recovery_20260520_101245.
-# Values are the left-right symmetric max observed joint speed, floored to rad/s.
 L0_V2_ACTION_VELOCITY_LIMIT: dict[str, float] = {
-  ".*_hip_pitch_joint": 16.0,
-  ".*_hip_roll_joint": 8.0,
-  ".*_hip_yaw_joint": 16.0,
-  ".*_knee_joint": 23.0,
-  ".*_ankle_pitch_joint": 33.0,
-  ".*_ankle_roll_joint": 14.0,
-  ".*_shoulder_pitch_joint": 26.0,
-  ".*_shoulder_roll_joint": 17.0,
-  ".*_elbow_roll_joint": 22.0,
-  "neck_yaw_joint": 13.0,
-  "neck_pitch_joint": 10.0,
-  "neck_roll_joint": 10.0,
+  ".*_hip_pitch_joint": L0_V2_MOTOR_TN_TABLES["RS06"].max_speed,
+  ".*_hip_roll_joint": L0_V2_MOTOR_TN_TABLES["DM4340P"].max_speed,
+  ".*_hip_yaw_joint": L0_V2_MOTOR_TN_TABLES["DM4310P"].max_speed,
+  ".*_knee_joint": L0_V2_MOTOR_TN_TABLES["RS06"].max_speed,
+  ".*_ankle_pitch_joint": L0_V2_MOTOR_TN_TABLES["RS00"].max_speed,
+  ".*_ankle_roll_joint": L0_V2_MOTOR_TN_TABLES["EC2806"].max_speed,
+  ".*_shoulder_pitch_joint": L0_V2_MOTOR_TN_TABLES["RS05"].max_speed,
+  ".*_shoulder_roll_joint": L0_V2_MOTOR_TN_TABLES["RS05"].max_speed,
+  ".*_elbow_roll_joint": L0_V2_MOTOR_TN_TABLES["RS05"].max_speed,
+  "neck_yaw_joint": L0_V2_MOTOR_TN_TABLES["EC2806"].max_speed,
+  "neck_pitch_joint": L0_V2_MOTOR_TN_TABLES["EC2806"].max_speed,
+  "neck_roll_joint": L0_V2_MOTOR_TN_TABLES["EC2806"].max_speed,
 }
 
 

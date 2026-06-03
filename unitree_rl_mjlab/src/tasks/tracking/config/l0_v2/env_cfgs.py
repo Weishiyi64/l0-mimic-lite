@@ -1,24 +1,29 @@
 """L0_V2 flat tracking and fall-recovery environment configurations."""
 
 from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
 from mjlab.tasks.tracking.mdp import MotionCommandCfg
+from mjlab.terrains import TerrainEntityCfg
 from src.assets.robots import (
   L0_V2_ACTION_EFFORT_LIMIT,
   L0_V2_ACTION_SCALE,
   L0_V2_ACTION_VELOCITY_LIMIT,
+  L0_V2_SIM2REAL_DELAY_LAG_RANGE,
+  L0_V2_SIM2REAL_PD_GAIN_RANGE,
   get_l0_v2_robot_cfg,
+  get_l0_v2_sim2real_robot_cfg,
 )
 from src.tasks.tracking import mdp
 from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
 from src.tasks.tracking.mdp import MotionStandingCommandCfg
 from src.tasks.tracking.tracking_env_cfg import make_tracking_env_cfg
 from src.tasks.tracking.tracking_standing_env_cfg import (
-  make_tracking_standing_env_cfg,
   make_tracking_standing_env_cfg_1307_stage_II,
   make_tracking_standing_env_cfg_l0_v2_stage_I,
 )
@@ -49,77 +54,30 @@ TRACKED_BODY_NAMES = (
   "neck_roll_link",
 )
 FOOT_GEOM_REGEX = r"^(left|right)_ankle_roll_link_collision$"
+HEAD_GEOM_REGEX = r"^neck_roll_link_collision_[0-4]$"
+HEAD_FRONT_GEOM_REGEX = r"^neck_roll_link_collision_[01]$"
+HEAD_BACK_GEOM_REGEX = r"^neck_roll_link_collision_[23]$"
 INIT_STATE_FILE = "src/assets/motions/l0_v2/robot_init_states_8192.pth"
-STAGE_III_LEG_SPEED_JOINT_NAMES = (
-  "right_knee_joint",
-  "left_knee_joint",
-  "left_hip_roll_joint",
-  "right_hip_roll_joint",
-  "left_hip_pitch_joint",
+L0_V2_SMOOTH_ACTION_RATE_WEIGHT = -1.2e-1
+L0_V2_SOFT_TARGET_RATE_WEIGHT = -5.0e-2
+L0_V2_SOFT_TARGET_JERK_WEIGHT = -8.0e-2
+L0_V2_SOFT_TARGET_EXCESS_CAP = 4.0
+STAGE_III_STABILIZE_ACTION_RATE_WEIGHT = -1.8e-1
+STAGE_III_STABILIZE_TARGET_RATE_WEIGHT = -1.2e-1
+STAGE_III_STABILIZE_TARGET_JERK_WEIGHT = -2.0e-1
+STAGE_III_STABILIZE_ACTIVE_MOTOR_WEIGHT = -3.0e-1
+STAGE_III_STABILIZE_WARMUP_STEPS = 60000
+STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME = (
+  "_stage_iii_stabilize_smooth_curriculum_start_step"
 )
-STAGE_III_CRITICAL_SPEED_JOINT_NAMES = (
-  "right_knee_joint",
-  "right_hip_roll_joint",
-  "left_hip_roll_joint",
-  "left_hip_pitch_joint",
-  "right_hip_pitch_joint",
-  "left_knee_joint",
-)
-STAGE_III_SHOULDER_SPEED_JOINT_NAMES = (
-  "right_shoulder_pitch_joint",
-  "left_shoulder_pitch_joint",
-  "left_shoulder_roll_joint",
-  "right_shoulder_roll_joint",
-)
-STAGE_III_FINETUNE_GLOBAL_SPIKE_JOINT_NAMES = (
-  "left_hip_roll_joint",
-  "right_hip_roll_joint",
-  "left_hip_pitch_joint",
-  "right_hip_pitch_joint",
-  "right_knee_joint",
-  "left_knee_joint",
-  "left_shoulder_pitch_joint",
-  "right_shoulder_pitch_joint",
-  "left_shoulder_roll_joint",
-  "right_shoulder_roll_joint",
-  "left_elbow_roll_joint",
-  "right_elbow_roll_joint",
-)
-STAGE_III_FINETUNE_LEG_POLISH_JOINT_NAMES = (
-  "left_hip_roll_joint",
-  "right_hip_roll_joint",
-  "left_hip_pitch_joint",
-  "right_hip_pitch_joint",
-  "right_knee_joint",
-  "left_knee_joint",
-)
-STAGE_III_FINETUNE_ARM_POLISH_JOINT_NAMES = (
-  "left_shoulder_pitch_joint",
-  "right_shoulder_pitch_joint",
-  "left_shoulder_roll_joint",
-  "right_shoulder_roll_joint",
-  "left_elbow_roll_joint",
-  "right_elbow_roll_joint",
-)
-STAGE_III_SPEED_CURRICULUM_START_SCALE = 0.05
-STAGE_III_SPEED_CURRICULUM_END_SCALE = 1.0
-STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD = 0.9
-STAGE_III_SPEED_CURRICULUM_EMA_ALPHA = 0.001
-STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS = 240000
-STAGE_III_SPEED_CURRICULUM_START_STEP_NAME = "_stage_iii_speed_curriculum_start_step"
-STAGE_III_POLISH_CURRICULUM_START_SCALE = 0.25
-STAGE_III_POLISH_CURRICULUM_WARMUP_STEPS = 48000
-STAGE_III_POLISH_CURRICULUM_START_STEP_NAME = "_stage_iii_polish_curriculum_start_step"
-STAGE_III_FINETUNE_SPEED_CURRICULUM_START_SCALE = 0.85
-STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME = (
-  "_stage_iii_finetune_speed_curriculum_start_step"
-)
-STAGE_III_FINETUNE_CORE_SPIKE_CURRICULUM_START_STEP_NAME = (
-  "_stage_iii_finetune_core_spike_curriculum_start_step"
-)
-STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME = (
-  "_stage_iii_finetune_global_spike_curriculum_start_step"
-)
+L0_V2_PURE_MIMIC_TRACKING_REWARD_PROFILE = {
+  "motion_global_root_pos": {"weight": 0.8, "std": 0.20},
+  "motion_global_root_ori": {"weight": 0.8, "std": 0.30},
+  "motion_body_pos": {"weight": 1.5, "std": 0.20},
+  "motion_body_ori": {"weight": 1.5, "std": 0.30},
+  "motion_body_lin_vel": {"weight": 1.5, "std": 0.70},
+  "motion_body_ang_vel": {"weight": 1.5, "std": 2.00},
+}
 STAGE_I_ACTION_VELOCITY_LIMIT: dict[str, float] = {
   joint_pattern: limit * 2.0
   for joint_pattern, limit in L0_V2_ACTION_VELOCITY_LIMIT.items()
@@ -181,29 +139,43 @@ def _apply_common_l0_v2_overrides(
   return cfg
 
 
-def _remove_actor_anchor_pos_and_lin_vel(
+def _apply_l0_v2_staged_sim2real_overrides(
   cfg: ManagerBasedRlEnvCfg,
   play: bool,
 ) -> None:
-  actor_terms = {
-    k: v
-    for k, v in cfg.observations["actor"].terms.items()
-    if k not in ("motion_anchor_pos_b", "base_lin_vel")
-  }
-  cfg.observations["actor"] = ObservationGroupCfg(
-    terms=actor_terms,
-    concatenate_terms=True,
-    enable_corruption=not play,
+  if play:
+    return
+
+  cfg.scene.entities = {"robot": get_l0_v2_sim2real_robot_cfg()}
+  actuator_asset_cfg = SceneEntityCfg("robot")
+  cfg.events["actuator_pd_gains"] = EventTermCfg(
+    func=dr.pd_gains,
+    mode="reset",
+    params={
+      "asset_cfg": actuator_asset_cfg,
+      "kp_range": L0_V2_SIM2REAL_PD_GAIN_RANGE,
+      "kd_range": L0_V2_SIM2REAL_PD_GAIN_RANGE,
+      "operation": "scale",
+    },
+  )
+  cfg.events["actuator_delay"] = EventTermCfg(
+    func=dr.sync_actuator_delays,
+    mode="reset",
+    params={
+      "asset_cfg": actuator_asset_cfg,
+      "lag_range": L0_V2_SIM2REAL_DELAY_LAG_RANGE,
+    },
   )
 
 
 def _set_training_stage_velocity_hard_constraint(
   cfg: ManagerBasedRlEnvCfg,
-  velocity_limit: dict[str, float] = L0_V2_ACTION_VELOCITY_LIMIT,
+  velocity_limit: dict[str, float] | None = None,
 ) -> None:
+  del velocity_limit
   joint_pos_action = cfg.actions["joint_pos"]
   assert isinstance(joint_pos_action, RateLimitedJointPositionActionCfg)
-  joint_pos_action.velocity_limit = velocity_limit
+  joint_pos_action.velocity_limit = None
   joint_pos_action.velocity_limit_curriculum_start_multiplier = None
   joint_pos_action.velocity_limit_curriculum_end_multiplier = None
 
@@ -231,6 +203,18 @@ def _set_standing_command(cfg: ManagerBasedRlEnvCfg) -> MotionStandingCommandCfg
     "right_shoulder_roll_link",
   )
   return motion_cmd
+
+
+def _configure_standing_playback(
+  cfg: ManagerBasedRlEnvCfg,
+  motion_cmd: MotionStandingCommandCfg,
+  tracking_standing_weight: tuple[float, float],
+) -> None:
+  cfg.terminations.pop("tracking_failure", None)
+  motion_cmd.tracking_standing_weight = tracking_standing_weight
+  motion_cmd.pose_range = {}
+  motion_cmd.velocity_range = {}
+  motion_cmd.sampling_mode = "start"
 
 
 def _set_ee_body_termination(cfg: ManagerBasedRlEnvCfg) -> None:
@@ -267,191 +251,133 @@ def _add_soft_motor_speed_penalty(cfg: ManagerBasedRlEnvCfg) -> None:
   )
 
 
-def _add_stage_iii_speed_refinement_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
+def _add_smooth_target_penalties(cfg: ManagerBasedRlEnvCfg) -> None:
+  """Keep TN motor training physical without hard clipping action targets."""
   motion_cmd = cfg.commands["motion"]
   assert isinstance(motion_cmd, MotionStandingCommandCfg)
-  cfg.rewards["soft_active_motor_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_active_motor_overspeed_with_success_curriculum,
-    weight=-0.2,
-    params={
-      "asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 1.0,
-      "power_deadband_w": 0.0,
-      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
-      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
-      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
-      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
-      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
-      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
-      "recovery_only": True,
-    },
-  )
-  cfg.rewards["soft_leg_motor_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_active_motor_overspeed_with_success_curriculum,
-    weight=-0.7,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_LEG_SPEED_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 1.0,
-      "power_deadband_w": 0.0,
-      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
-      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
-      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
-      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
-      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
-      "curriculum_state_name": "_soft_leg_speed_success_ema",
-      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
-      "log_prefix": "soft_leg_speed",
-      "recovery_only": True,
-    },
-  )
-  cfg.rewards["soft_shoulder_motor_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_active_motor_overspeed_with_success_curriculum,
-    weight=-0.2,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_SHOULDER_SPEED_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "effort_limit": L0_V2_ACTION_EFFORT_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 1.0,
-      "power_deadband_w": 0.0,
-      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
-      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
-      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
-      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
-      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
-      "curriculum_state_name": "_soft_shoulder_speed_success_ema",
-      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
-      "log_prefix": "soft_shoulder_speed",
-      "recovery_only": True,
-    },
-  )
+
+  if "action_rate_l2" in cfg.rewards:
+    action_rate = cfg.rewards["action_rate_l2"]
+    action_rate.func = mdp.action_rate_l2_with_recovery_scale
+    action_rate.weight = L0_V2_SMOOTH_ACTION_RATE_WEIGHT
+    action_rate.params = {"command_name": "motion", "recovery_scale": 1.0}
+
+  common_params = {
+    "action_name": "joint_pos",
+    "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
+    "joint_names": (".*",),
+    "command_name": "motion",
+    "body_names": motion_cmd.upper_body_height_body_names,
+    "excess_cap": L0_V2_SOFT_TARGET_EXCESS_CAP,
+    "start_scale": 0.25,
+    "end_scale": 1.0,
+    "success_threshold": 0.8,
+    "ema_alpha": 0.01,
+    "warmup_steps": 0,
+  }
   cfg.rewards["soft_target_rate_overspeed"] = RewardTermCfg(
     func=mdp.penalty_action_target_rate_overspeed,
-    weight=-0.02,
+    weight=L0_V2_SOFT_TARGET_RATE_WEIGHT,
     params={
-      "action_name": "joint_pos",
-      "joint_names": (".*",),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
+      **common_params,
       "velocity_margin": 1.0,
-      "excess_cap": 3.0,
-      "recovery_only": True,
-      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
-      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
-      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
-      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
-      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
-      "curriculum_state_name": "_soft_target_rate_success_ema",
-      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
-      "log_prefix": "action_target_rate_overspeed",
+      "log_prefix": "soft_target_rate_overspeed",
     },
   )
-  cfg.rewards["soft_leg_target_rate_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_action_target_rate_overspeed,
-    weight=-0.04,
+  cfg.rewards["soft_target_jerk_overspeed"] = RewardTermCfg(
+    func=mdp.penalty_action_target_jerk_overspeed,
+    weight=L0_V2_SOFT_TARGET_JERK_WEIGHT,
     params={
-      "action_name": "joint_pos",
-      "joint_names": STAGE_III_LEG_SPEED_JOINT_NAMES,
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 1.0,
-      "excess_cap": 3.0,
-      "recovery_only": True,
-      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
-      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
-      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
-      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
-      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
-      "curriculum_state_name": "_soft_leg_target_rate_success_ema",
-      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
-      "log_prefix": "leg_action_target_rate_overspeed",
+      **common_params,
+      "jerk_margin": 1.0,
+      "aggregation": "topk_mean",
+      "top_k": 3,
+      "log_prefix": "soft_target_jerk_overspeed",
     },
   )
-  cfg.rewards["soft_shoulder_target_rate_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_action_target_rate_overspeed,
-    weight=-0.02,
+
+
+def _set_stage_i_archived_smoothness_profile(cfg: ManagerBasedRlEnvCfg) -> None:
+  action_rate = cfg.rewards["action_rate_l2"]
+  action_rate.func = mdp.action_rate_l2_with_recovery_scale
+  action_rate.weight = -0.08
+  action_rate.params = {"command_name": "motion", "recovery_scale": 0.75}
+  cfg.rewards.pop("soft_target_rate_overspeed", None)
+  cfg.rewards.pop("soft_target_jerk_overspeed", None)
+
+
+def _add_stage_i_head_ground_contact_penalty(cfg: ManagerBasedRlEnvCfg) -> None:
+  head_ground_contact_cfg = ContactSensorCfg(
+    name="head_ground_contact",
+    primary=ContactMatch(mode="geom", pattern=HEAD_GEOM_REGEX, entity="robot"),
+    secondary=ContactMatch(mode="body", pattern="terrain"),
+    fields=("found", "force"),
+    reduce="netforce",
+    num_slots=1,
+    history_length=4,
+  )
+  cfg.scene.sensors = (*tuple(cfg.scene.sensors or ()), head_ground_contact_cfg)
+  cfg.rewards["penalty_head_ground_contact_force"] = RewardTermCfg(
+    func=mdp.head_ground_contact_force_cost,
+    weight=-1.0,
     params={
-      "action_name": "joint_pos",
-      "joint_names": STAGE_III_SHOULDER_SPEED_JOINT_NAMES,
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
       "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 1.0,
-      "excess_cap": 3.0,
-      "recovery_only": True,
-      "start_scale": STAGE_III_SPEED_CURRICULUM_START_SCALE,
-      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
-      "success_threshold": STAGE_III_SPEED_CURRICULUM_SUCCESS_THRESHOLD,
-      "ema_alpha": STAGE_III_SPEED_CURRICULUM_EMA_ALPHA,
-      "warmup_steps": STAGE_III_SPEED_CURRICULUM_WARMUP_STEPS,
-      "curriculum_state_name": "_soft_shoulder_target_rate_success_ema",
-      "curriculum_start_step_name": STAGE_III_SPEED_CURRICULUM_START_STEP_NAME,
-      "log_prefix": "shoulder_action_target_rate_overspeed",
+      "sensor_name": "head_ground_contact",
+      "force_deadband": 5.0,
+      "force_scale": 50.0,
+      "max_scaled_cost": 10.0,
     },
   )
-  cfg.rewards["soft_critical_joint_velocity_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
-    weight=-1.2,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_CRITICAL_SPEED_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 1.0,
-      "excess_cap": 4.0,
-      "recovery_only": True,
-      "start_scale": STAGE_III_POLISH_CURRICULUM_START_SCALE,
-      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": STAGE_III_POLISH_CURRICULUM_WARMUP_STEPS,
-      "curriculum_state_name": "_soft_critical_joint_velocity_success_ema",
-      "curriculum_start_step_name": STAGE_III_POLISH_CURRICULUM_START_STEP_NAME,
-      "log_prefix": "critical_joint_velocity_overspeed",
-    },
+
+
+def _add_stage_ii_head_ground_contact_penalties(cfg: ManagerBasedRlEnvCfg) -> None:
+  head_contact_specs = (
+    ("front", HEAD_FRONT_GEOM_REGEX),
+    ("back", HEAD_BACK_GEOM_REGEX),
   )
-  cfg.rewards["soft_critical_target_rate_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_action_target_rate_overspeed,
-    weight=-0.08,
-    params={
-      "action_name": "joint_pos",
-      "joint_names": STAGE_III_CRITICAL_SPEED_JOINT_NAMES,
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 1.0,
-      "excess_cap": 2.0,
-      "recovery_only": True,
-      "start_scale": STAGE_III_POLISH_CURRICULUM_START_SCALE,
-      "end_scale": STAGE_III_SPEED_CURRICULUM_END_SCALE,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": STAGE_III_POLISH_CURRICULUM_WARMUP_STEPS,
-      "curriculum_state_name": "_soft_critical_target_rate_success_ema",
-      "curriculum_start_step_name": STAGE_III_POLISH_CURRICULUM_START_STEP_NAME,
-      "log_prefix": "critical_target_rate_overspeed",
-    },
-  )
+  existing_sensor_names = {sensor.name for sensor in tuple(cfg.scene.sensors or ())}
+  new_sensors = []
+  for region_name, geom_regex in head_contact_specs:
+    sensor_name = f"head_{region_name}_ground_contact"
+    if sensor_name in existing_sensor_names:
+      continue
+    new_sensors.append(
+      ContactSensorCfg(
+        name=sensor_name,
+        primary=ContactMatch(mode="geom", pattern=geom_regex, entity="robot"),
+        secondary=ContactMatch(mode="body", pattern="terrain"),
+        fields=("found", "force"),
+        reduce="netforce",
+        num_slots=1,
+        history_length=4,
+      )
+    )
+  cfg.scene.sensors = (*tuple(cfg.scene.sensors or ()), *new_sensors)
+
+  for region_name, _geom_regex in head_contact_specs:
+    sensor_name = f"head_{region_name}_ground_contact"
+    cfg.rewards[f"penalty_head_{region_name}_ground_contact_force"] = RewardTermCfg(
+      func=mdp.head_ground_contact_force_cost,
+      weight=-1.0,
+      params={
+        "command_name": "motion",
+        "sensor_name": sensor_name,
+        "force_deadband": 5.0,
+        "force_scale": 50.0,
+        "max_scaled_cost": 1.0,
+        "cost_mode": "bounded_exponential",
+        "force_aggregation": "max",
+      },
+    )
+
+
+def _tighten_l0_v2_pure_mimic_tracking_rewards(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  for reward_name, profile in L0_V2_PURE_MIMIC_TRACKING_REWARD_PROFILE.items():
+    reward = cfg.rewards[reward_name]
+    reward.weight = profile["weight"]
+    reward.params["std"] = profile["std"]
 
 
 def _add_simple_getup_support_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
@@ -485,300 +411,6 @@ def _add_simple_getup_support_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
   })
 
 
-def _set_stage_iii_finetune_speed_polish_curriculum(
-  cfg: ManagerBasedRlEnvCfg,
-) -> None:
-  for reward_name in (
-    "soft_active_motor_overspeed",
-    "soft_leg_motor_overspeed",
-    "soft_shoulder_motor_overspeed",
-    "soft_target_rate_overspeed",
-    "soft_leg_target_rate_overspeed",
-    "soft_shoulder_target_rate_overspeed",
-  ):
-    params = cfg.rewards[reward_name].params
-    params["start_scale"] = STAGE_III_FINETUNE_SPEED_CURRICULUM_START_SCALE
-    params["success_threshold"] = 0.85
-    params["ema_alpha"] = 0.002
-    params["warmup_steps"] = 0
-    params["curriculum_start_step_name"] = (
-      STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
-    )
-
-
-def _add_stage_iii_finetune_core_spike_rewards(
-  cfg: ManagerBasedRlEnvCfg,
-) -> None:
-  motion_cmd = cfg.commands["motion"]
-  assert isinstance(motion_cmd, MotionStandingCommandCfg)
-  cfg.rewards["soft_critical_topk_joint_velocity_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
-    weight=-1.8,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_CRITICAL_SPEED_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 0.95,
-      "excess_cap": 4.0,
-      "aggregation": "topk_mean",
-      "top_k": 2,
-      "recovery_only": True,
-      "start_scale": 0.7,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_soft_critical_topk_velocity_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_CORE_SPIKE_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "critical_topk_joint_velocity_overspeed",
-    },
-  )
-
-
-def _add_stage_iii_finetune_global_spike_rewards(
-  cfg: ManagerBasedRlEnvCfg,
-) -> None:
-  motion_cmd = cfg.commands["motion"]
-  assert isinstance(motion_cmd, MotionStandingCommandCfg)
-  motion_cmd.tracking_standing_weight = (0.2, 0.8)
-  motion_cmd.tracking_standing_weight_initial = (0.2, 0.8)
-  motion_cmd.tracking_curriculum_weight_step = 0.0
-  cfg.rewards["soft_remaining_spike_max_velocity_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
-    weight=-3.2,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_FINETUNE_GLOBAL_SPIKE_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 0.9,
-      "excess_cap": 4.0,
-      "aggregation": "max",
-      "recovery_only": True,
-      "start_scale": 0.9,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_soft_remaining_spike_velocity_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "remaining_spike_velocity_overspeed",
-    },
-  )
-  cfg.rewards["soft_global_topk_joint_velocity_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
-    weight=-2.4,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_FINETUNE_GLOBAL_SPIKE_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 0.9,
-      "excess_cap": 4.0,
-      "aggregation": "topk_mean",
-      "top_k": 3,
-      "recovery_only": True,
-      "start_scale": 0.85,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_soft_global_topk_velocity_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "global_topk_joint_velocity_overspeed",
-    },
-  )
-  cfg.rewards["soft_remaining_spike_target_jerk_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_action_target_jerk_overspeed,
-    weight=-0.08,
-    params={
-      "action_name": "joint_pos",
-      "joint_names": STAGE_III_FINETUNE_GLOBAL_SPIKE_JOINT_NAMES,
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "jerk_margin": 0.75,
-      "excess_cap": 3.0,
-      "aggregation": "topk_mean",
-      "top_k": 3,
-      "recovery_only": True,
-      "start_scale": 0.85,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_soft_remaining_spike_target_jerk_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_GLOBAL_SPIKE_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "remaining_spike_target_jerk_overspeed",
-    },
-  )
-
-
-def _add_stage_iii_finetune_velocity_polish_rewards(
-  cfg: ManagerBasedRlEnvCfg,
-) -> None:
-  motion_cmd = cfg.commands["motion"]
-  assert isinstance(motion_cmd, MotionStandingCommandCfg)
-  motion_cmd.tracking_standing_weight = (0.2, 0.8)
-  motion_cmd.tracking_standing_weight_initial = (0.2, 0.8)
-  motion_cmd.tracking_curriculum_weight_step = 0.0
-
-  cfg.rewards["soft_stage_iii_finetune_leg_max_velocity_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
-    weight=-4.0,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_FINETUNE_LEG_POLISH_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 0.85,
-      "excess_cap": 4.0,
-      "aggregation": "max",
-      "recovery_only": True,
-      "start_scale": 0.95,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_stage_iii_finetune_leg_velocity_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "stage_iii_finetune_leg_velocity_overspeed",
-    },
-  )
-  cfg.rewards["soft_stage_iii_finetune_leg_topk_velocity_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
-    weight=-2.8,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_FINETUNE_LEG_POLISH_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 0.9,
-      "excess_cap": 4.0,
-      "aggregation": "topk_mean",
-      "top_k": 3,
-      "recovery_only": True,
-      "start_scale": 0.9,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_stage_iii_finetune_leg_topk_velocity_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "stage_iii_finetune_leg_topk_velocity_overspeed",
-    },
-  )
-  cfg.rewards["soft_stage_iii_finetune_arm_max_velocity_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
-    weight=-5.0,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_FINETUNE_ARM_POLISH_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 0.55,
-      "excess_cap": 4.0,
-      "aggregation": "max",
-      "recovery_only": True,
-      "start_scale": 0.8,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_stage_iii_finetune_arm_velocity_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "stage_iii_finetune_arm_velocity_overspeed",
-    },
-  )
-  cfg.rewards["soft_stage_iii_finetune_arm_topk_velocity_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_joint_velocity_overspeed_with_success_curriculum,
-    weight=-3.6,
-    params={
-      "asset_cfg": SceneEntityCfg(
-        "robot",
-        joint_names=STAGE_III_FINETUNE_ARM_POLISH_JOINT_NAMES,
-      ),
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "velocity_margin": 0.6,
-      "excess_cap": 4.0,
-      "aggregation": "topk_mean",
-      "top_k": 3,
-      "recovery_only": True,
-      "start_scale": 0.75,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_stage_iii_finetune_arm_topk_velocity_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "stage_iii_finetune_arm_topk_velocity_overspeed",
-    },
-  )
-  cfg.rewards["soft_stage_iii_finetune_arm_target_jerk_overspeed"] = RewardTermCfg(
-    func=mdp.penalty_action_target_jerk_overspeed,
-    weight=-0.12,
-    params={
-      "action_name": "joint_pos",
-      "joint_names": STAGE_III_FINETUNE_ARM_POLISH_JOINT_NAMES,
-      "velocity_limit": L0_V2_ACTION_VELOCITY_LIMIT,
-      "command_name": "motion",
-      "body_names": motion_cmd.upper_body_height_body_names,
-      "jerk_margin": 0.55,
-      "excess_cap": 3.0,
-      "aggregation": "topk_mean",
-      "top_k": 3,
-      "recovery_only": True,
-      "start_scale": 0.75,
-      "end_scale": 1.0,
-      "success_threshold": 0.85,
-      "ema_alpha": 0.002,
-      "warmup_steps": 0,
-      "curriculum_state_name": "_stage_iii_finetune_arm_target_jerk_success_ema",
-      "curriculum_start_step_name": (
-        STAGE_III_FINETUNE_SPEED_CURRICULUM_START_STEP_NAME
-      ),
-      "log_prefix": "stage_iii_finetune_arm_target_jerk_overspeed",
-    },
-  )
-
-
 def l0_v2_flat_tracking_env_cfg(
   has_state_estimation: bool = True,
   play: bool = False,
@@ -797,22 +429,16 @@ def l0_v2_flat_tracking_env_cfg(
   return cfg
 
 
-def l0_v2_flat_tracking_standing_env_cfg(
-  has_state_estimation: bool = True,
+def l0_v2_flat_pure_mimic_env_cfg(
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  cfg = make_tracking_standing_env_cfg()
-  motion_cmd = _set_standing_command(cfg)
-  _set_ee_body_termination(cfg)
-  cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
-
-  if play:
-    cfg.terminations.pop("tracking_failure", None)
-    motion_cmd.tracking_standing_weight = (1.0, 0.0)
-    motion_cmd.pose_range = {}
-    motion_cmd.velocity_range = {}
-    motion_cmd.sampling_mode = "start"
-
+  """L0_V2 pure mimic task with full tracking observations and strict rewards."""
+  cfg = l0_v2_flat_tracking_env_cfg(
+    has_state_estimation=True,
+    play=play,
+  )
+  cfg.events.pop("push_robot", None)
+  _tighten_l0_v2_pure_mimic_tracking_rewards(cfg)
   return cfg
 
 
@@ -820,23 +446,24 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_I(
   has_state_estimation: bool = True,
   play: bool = False,
   enable_velocity_hard_constraint: bool = True,
+  enable_sim2real_robustness: bool = True,
 ) -> ManagerBasedRlEnvCfg:
   cfg = make_tracking_standing_env_cfg_l0_v2_stage_I()
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+  if enable_sim2real_robustness:
+    _apply_l0_v2_staged_sim2real_overrides(cfg, play)
   if enable_velocity_hard_constraint:
     _set_training_stage_velocity_hard_constraint(
       cfg,
       velocity_limit=STAGE_I_ACTION_VELOCITY_LIMIT,
     )
+  _set_stage_i_archived_smoothness_profile(cfg)
+  _add_stage_i_head_ground_contact_penalty(cfg)
 
   if play:
-    cfg.terminations.pop("tracking_failure", None)
-    motion_cmd.tracking_standing_weight = (0.0, 1.0)
-    motion_cmd.pose_range = {}
-    motion_cmd.velocity_range = {}
-    motion_cmd.sampling_mode = "start"
+    _configure_standing_playback(cfg, motion_cmd, (0.0, 1.0))
 
   return cfg
 
@@ -849,94 +476,132 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_II(
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, has_state_estimation, play)
+  _apply_l0_v2_staged_sim2real_overrides(cfg, play)
   _set_training_stage_velocity_hard_constraint(cfg)
   _add_simple_getup_support_rewards(cfg)
   _add_soft_motor_speed_penalty(cfg)
+  _add_smooth_target_penalties(cfg)
+  if not play:
+    _add_stage_ii_head_ground_contact_penalties(cfg)
 
   if play:
-    cfg.terminations.pop("tracking_failure", None)
-    motion_cmd.tracking_standing_weight = (1.0, 0.0)
-    motion_cmd.pose_range = {}
-    motion_cmd.velocity_range = {}
-    motion_cmd.sampling_mode = "start"
+    _configure_standing_playback(cfg, motion_cmd, (1.0, 0.0))
 
   return cfg
 
 
-def l0_v2_flat_tracking_standing_env_cfg_stage_I_no_speedlimit(
+def l0_v2_flat_tracking_standing_env_cfg_stage_II_canonical(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  return l0_v2_flat_tracking_standing_env_cfg_stage_I(
-    has_state_estimation=has_state_estimation,
-    play=play,
-    enable_velocity_hard_constraint=False,
-  )
-
-
-def l0_v2_flat_tracking_standing_env_cfg_stage_II_no_speedlimit(
-  has_state_estimation: bool = True,
-  play: bool = False,
-) -> ManagerBasedRlEnvCfg:
+  """Canonical Stage-II mixed recovery/tracking reset config."""
   cfg = l0_v2_flat_tracking_standing_env_cfg_stage_II(
     has_state_estimation=has_state_estimation,
     play=play,
   )
-  action = cfg.actions["joint_pos"]
-  assert isinstance(action, RateLimitedJointPositionActionCfg)
-  action.velocity_limit = None
-  action.velocity_limit_curriculum_start_multiplier = None
-  action.velocity_limit_curriculum_end_multiplier = None
-  cfg.rewards.pop("soft_active_motor_overspeed", None)
+  if play:
+    return cfg
+
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+  motion_cmd.tracking_standing_weight = (1.0, 1.0)
+  motion_cmd.tracking_standing_weight_initial = None
+  motion_cmd.tracking_curriculum_body_pos_threshold = None
+  motion_cmd.tracking_curriculum_anchor_pos_threshold = None
+  motion_cmd.recovery_front_up_weight = 0.2
+  motion_cmd.sequential_handoff_enabled = False
+  action_rate = cfg.rewards["action_rate_l2"]
+  action_rate.params["recovery_scale"] = 0.5
+  target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
+  target_jerk.params["recovery_scale"] = 0.35
+  cfg.rewards["penalty_recovery_post_standing_fall"] = RewardTermCfg(
+    func=mdp.penalty_recovery_post_standing_fall,
+    weight=-6.0,
+    params={
+      "command_name": "motion",
+      "body_names": motion_cmd.upper_body_height_body_names,
+      "standing_height_ratio_threshold": 0.8,
+      "fall_height_ratio_threshold": 0.65,
+    },
+  )
+  cfg.rewards.pop("reward_recovery_upper_body_height_progress", None)
+  cfg.rewards.pop("reward_recovery_standing_success", None)
   return cfg
 
 
-def l0_v2_flat_tracking_standing_env_cfg_stage_III(
+def _add_stage_iii_stabilize_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
+  action_rate = cfg.rewards["action_rate_l2"]
+  action_rate.weight = STAGE_III_STABILIZE_ACTION_RATE_WEIGHT
+  action_rate.params = {"command_name": "motion", "recovery_scale": 1.25}
+
+  active_motor = cfg.rewards["soft_active_motor_overspeed"]
+  active_motor.weight = STAGE_III_STABILIZE_ACTIVE_MOTOR_WEIGHT
+  active_motor.params["velocity_margin"] = 0.95
+  active_motor.params["start_scale"] = 0.35
+  active_motor.params["warmup_steps"] = STAGE_III_STABILIZE_WARMUP_STEPS
+  active_motor.params["curriculum_start_step_name"] = (
+    STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME
+  )
+
+  target_rate = cfg.rewards["soft_target_rate_overspeed"]
+  target_rate.weight = STAGE_III_STABILIZE_TARGET_RATE_WEIGHT
+  target_rate.params["velocity_margin"] = 0.8
+  target_rate.params["start_scale"] = 0.35
+  target_rate.params["warmup_steps"] = STAGE_III_STABILIZE_WARMUP_STEPS
+  target_rate.params["curriculum_start_step_name"] = (
+    STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME
+  )
+
+  target_jerk = cfg.rewards["soft_target_jerk_overspeed"]
+  target_jerk.weight = STAGE_III_STABILIZE_TARGET_JERK_WEIGHT
+  target_jerk.params["jerk_margin"] = 0.6
+  target_jerk.params["top_k"] = 5
+  target_jerk.params["start_scale"] = 0.35
+  target_jerk.params["warmup_steps"] = STAGE_III_STABILIZE_WARMUP_STEPS
+  target_jerk.params["curriculum_start_step_name"] = (
+    STAGE_III_STABILIZE_CURRICULUM_START_STEP_NAME
+  )
+
+  cfg.rewards["penalty_root_vertical_velocity"] = RewardTermCfg(
+    func=mdp.penalty_root_vertical_velocity,
+    weight=-0.03,
+    params={"command_name": "motion", "velocity_margin": 0.15},
+  )
+  cfg.rewards["penalty_root_roll_pitch_ang_vel"] = RewardTermCfg(
+    func=mdp.penalty_root_roll_pitch_ang_vel,
+    weight=-0.03,
+    params={"command_name": "motion", "angular_velocity_margin": 0.3},
+  )
+
+
+def l0_v2_flat_tracking_standing_env_cfg_stage_III_stabilize(
   has_state_estimation: bool = True,
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
-  del has_state_estimation
-  cfg = make_tracking_standing_env_cfg_1307_stage_II()
-  motion_cmd = _set_standing_command(cfg)
-  _set_ee_body_termination(cfg)
-  cfg = _apply_common_l0_v2_overrides(cfg, True, play)
-  _set_training_stage_velocity_hard_constraint(cfg)
-  _remove_actor_anchor_pos_and_lin_vel(cfg, play)
-  _add_simple_getup_support_rewards(cfg)
-  _add_stage_iii_speed_refinement_rewards(cfg)
-  _set_stage_iii_finetune_speed_polish_curriculum(cfg)
-  _add_stage_iii_finetune_core_spike_rewards(cfg)
-  _add_stage_iii_finetune_global_spike_rewards(cfg)
-  _add_stage_iii_finetune_velocity_polish_rewards(cfg)
+  """Stage-III flat-ground deployment stabilization finetune."""
+  cfg = l0_v2_flat_tracking_standing_env_cfg_stage_II_canonical(
+    has_state_estimation=has_state_estimation,
+    play=play,
+  )
+  motion_cmd = cfg.commands["motion"]
+  assert isinstance(motion_cmd, MotionStandingCommandCfg)
+
+  cfg.scene.terrain = TerrainEntityCfg(terrain_type="plane")
+  cfg.events.pop("push_robot", None)
+  cfg.events.pop("terrain", None)
+  motion_cmd.tracking_standing_weight = (1.0, 1.0)
+  motion_cmd.tracking_standing_weight_initial = None
+  motion_cmd.sequential_handoff_enabled = False
+  motion_cmd.pose_range = {}
+  motion_cmd.velocity_range = {}
+
+  if not play:
+    _add_stage_iii_stabilize_rewards(cfg)
 
   if play:
-    cfg.terminations.pop("tracking_failure", None)
-    motion_cmd.tracking_standing_weight = (1.0, 0.0)
-    motion_cmd.pose_range = {}
-    motion_cmd.velocity_range = {}
-    motion_cmd.sampling_mode = "start"
+    _configure_standing_playback(cfg, motion_cmd, (1.0, 0.0))
 
   return cfg
-
-
-def l0_v2_flat_tracking_standing_env_cfg_stage_III_novel_actor(
-  has_state_estimation: bool = True,
-  play: bool = False,
-) -> ManagerBasedRlEnvCfg:
-  return l0_v2_flat_tracking_standing_env_cfg_stage_III(
-    has_state_estimation=has_state_estimation,
-    play=play,
-  )
-
-
-def l0_v2_flat_tracking_standing_env_cfg_stage_III_wo_estimation(
-  has_state_estimation: bool = True,
-  play: bool = False,
-) -> ManagerBasedRlEnvCfg:
-  return l0_v2_flat_tracking_standing_env_cfg_stage_III(
-    has_state_estimation=has_state_estimation,
-    play=play,
-  )
 
 
 _DISTILL_STUDENT_DROPPED_TERMS = ("motion_anchor_pos_b", "base_lin_vel")
@@ -958,6 +623,7 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(
   motion_cmd = _set_standing_command(cfg)
   _set_ee_body_termination(cfg)
   cfg = _apply_common_l0_v2_overrides(cfg, True, play)
+  _apply_l0_v2_staged_sim2real_overrides(cfg, play)
 
   full_terms = dict(cfg.observations["actor"].terms)
   missing = [t for t in _DISTILL_STUDENT_DROPPED_TERMS if t not in full_terms]
@@ -983,10 +649,6 @@ def l0_v2_flat_tracking_standing_env_cfg_stage_III_distill(
     )
 
   if play:
-    cfg.terminations.pop("tracking_failure", None)
-    motion_cmd.tracking_standing_weight = (1.0, 0.0)
-    motion_cmd.pose_range = {}
-    motion_cmd.velocity_range = {}
-    motion_cmd.sampling_mode = "start"
+    _configure_standing_playback(cfg, motion_cmd, (1.0, 0.0))
 
   return cfg

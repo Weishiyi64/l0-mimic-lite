@@ -290,6 +290,41 @@ def penalty_recovery_low_upper_body_height(
   penalty = torch.relu(height_ratio_threshold - height_ratio)
   return penalty * _recovery_getup_mask(command)
 
+def penalty_recovery_post_standing_fall(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  body_names: tuple[str, ...],
+  standing_height_ratio_threshold: float = 0.8,
+  fall_height_ratio_threshold: float = 0.65,
+  state_name: str = "_recovery_post_standing_has_stood",
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  height_ratio = _upper_body_height_ratio(command, body_names)
+  getup_mask = _recovery_getup_mask(command).bool()
+  has_stood = getattr(env, state_name, None)
+  if has_stood is None or has_stood.shape != height_ratio.shape:
+    has_stood = torch.zeros_like(height_ratio, dtype=torch.bool)
+
+  time_steps = getattr(command, "time_steps", None)
+  if time_steps is not None:
+    has_stood = torch.where(time_steps <= 1, torch.zeros_like(has_stood), has_stood)
+
+  standing_now = getup_mask & (height_ratio >= standing_height_ratio_threshold)
+  has_stood = has_stood | standing_now
+  falling_after_standing = (
+    has_stood
+    & getup_mask
+    & (height_ratio < fall_height_ratio_threshold)
+  )
+  setattr(env, state_name, has_stood.detach())
+
+  penalty = torch.relu(fall_height_ratio_threshold - height_ratio)
+  fall_rate = falling_after_standing.to(dtype=height_ratio.dtype).mean()
+  log = getattr(env, "extras", {}).get("log")
+  if log is not None:
+    log["Metrics/recovery/post_standing_fall_rate"] = fall_rate.detach()
+  return penalty * falling_after_standing.to(dtype=penalty.dtype)
+
 def reward_recovery_roll_to_front_up(
   env: ManagerBasedRlEnv,
   command_name: str,
@@ -409,6 +444,26 @@ def penalty_xy_rate_before_stand(
   error = torch.norm(command.prev_anchor_pos[...,:2] - command.robot_anchor_pos_w[...,:2], dim=1)
   diff = torch.norm((command.body_pos_relative_w[:, command.shoulders_indexes, 2] - command.robot_body_pos_w[:, command.shoulders_indexes, 2]), dim=-1)
   return torch.where(diff > stand_threshold, error, torch.tensor(0.0, device=error.device, dtype=error.dtype))
+
+def penalty_root_vertical_velocity(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  velocity_margin: float = 0.0,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  z_vel = command.robot_anchor_lin_vel_w[:, 2].abs()
+  return torch.square(torch.relu(z_vel - float(velocity_margin)))
+
+def penalty_root_roll_pitch_ang_vel(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  angular_velocity_margin: float = 0.0,
+) -> torch.Tensor:
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  roll_pitch_ang_vel = torch.norm(command.robot_anchor_ang_vel_w[:, :2], dim=-1)
+  return torch.square(
+    torch.relu(roll_pitch_ang_vel - float(angular_velocity_margin))
+  )
   
 def penalty_action_rate_before_stand(
   env: ManagerBasedRlEnv,
@@ -432,6 +487,46 @@ def knee_ground_contact_cost_before_stand(
   force = torch.norm(sensor.data.force, dim=-1)
   error = torch.sum(force, dim=1)
   return torch.where(diff > stand_threshold, error, torch.tensor(0.0, device=error.device, dtype=error.dtype))
+
+def head_ground_contact_force_cost(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  sensor_name: str,
+  force_deadband: float = 5.0,
+  force_scale: float = 50.0,
+  max_scaled_cost: float = 10.0,
+  cost_mode: str = "linear_clipped",
+  force_aggregation: str = "sum",
+) -> torch.Tensor:
+  """Penalize heavy head-terrain contact during recovery.
+
+  The deadband lets light grazing contact pass, while the scaled force makes
+  head impacts expensive enough to discourage using the head as support.
+  """
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  sensor: ContactSensor = env.scene[sensor_name]
+  force = sensor.data.force_history if sensor.data.force_history is not None else sensor.data.force
+  assert force is not None
+  force_mag = torch.norm(force, dim=-1)
+  excess_force = torch.relu(force_mag - float(force_deadband))
+  if cost_mode == "linear_clipped":
+    scaled = excess_force / float(force_scale)
+  elif cost_mode == "bounded_exponential":
+    scaled = 1.0 - torch.exp(-excess_force / float(force_scale))
+  else:
+    raise ValueError(f"Unsupported head contact cost mode: {cost_mode}")
+
+  reduce_dims = tuple(range(1, scaled.ndim))
+  if not reduce_dims:
+    cost = scaled
+  elif force_aggregation == "sum":
+    cost = scaled.sum(dim=reduce_dims)
+  elif force_aggregation == "max":
+    cost = scaled.amax(dim=reduce_dims)
+  else:
+    raise ValueError(f"Unsupported head contact force aggregation: {force_aggregation}")
+  cost = torch.clamp(cost, max=float(max_scaled_cost))
+  return cost * _recovery_mask(command)
 
 def penalty_hip_roll_yaw_before_stand(
   env: ManagerBasedRlEnv,
@@ -969,6 +1064,7 @@ def penalty_action_target_jerk_overspeed(
   top_k: int = 1,
   start_scale: float = 1.0,
   end_scale: float = 1.0,
+  recovery_scale: float = 1.0,
   success_threshold: float = 0.8,
   ema_alpha: float = 0.02,
   warmup_steps: int = 0,
@@ -1020,6 +1116,13 @@ def penalty_action_target_jerk_overspeed(
     command = cast(MotionCommand, env.command_manager.get_term(command_name))
     if recovery_only:
       cost = cost * _recovery_mask(command).to(dtype=cost.dtype)
+    if recovery_scale != 1.0:
+      recovery_mask = _recovery_mask(command).bool()
+      cost = torch.where(
+        recovery_mask,
+        cost * recovery_scale,
+        cost,
+      )
     if body_names:
       getup_mask = _recovery_getup_mask(command).bool()
       if torch.any(getup_mask):

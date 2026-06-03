@@ -31,6 +31,25 @@ _DESIRED_FRAME_COLORS = ((1.0, 0.5, 0.5), (0.5, 1.0, 0.5), (0.5, 0.5, 1.0))
 RECOVERY_PHASE_ROLL = 0
 RECOVERY_PHASE_GETUP = 1
 
+
+def update_sequential_handoff_state(
+  *,
+  height_ratio: torch.Tensor,
+  recovery_mask: torch.Tensor,
+  stable_counts: torch.Tensor,
+  threshold: float,
+  stable_steps: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """Advance recovery-to-tracking handoff counters for standing envs."""
+  standing = recovery_mask.bool() & (height_ratio >= float(threshold))
+  next_counts = torch.where(
+    standing,
+    stable_counts + 1,
+    torch.zeros_like(stable_counts),
+  )
+  handoff = recovery_mask.bool() & (next_counts >= max(1, int(stable_steps)))
+  return next_counts, handoff
+
 def minmaxnorm(value):
     return (value - value.min()) / (value.max() - value.min())
 
@@ -693,7 +712,11 @@ class MotionStandingCommand(MotionCommand):
       device=self.device,
       dtype=torch.long,
     )
-
+    self._sequential_handoff_stable_counts = torch.zeros(
+      self.num_envs,
+      device=self.device,
+      dtype=torch.long,
+    )
   def _update_metrics(self):
     super()._update_metrics()
 
@@ -716,16 +739,25 @@ class MotionStandingCommand(MotionCommand):
       self.metrics[f"tracking/{metric_name}"] = self._masked_metric(metric, tracking_mask)
 
     if self.upper_body_height_indexes:
+      target_height = self.body_pos_relative_w[
+        :, self.upper_body_height_indexes, 2
+      ].mean(dim=-1)
+      current_height = self.robot_body_pos_w[
+        :, self.upper_body_height_indexes, 2
+      ].mean(dim=-1)
       upper_body_height_error = torch.abs(
-        self.body_pos_relative_w[:, self.upper_body_height_indexes, 2]
-        - self.robot_body_pos_w[:, self.upper_body_height_indexes, 2]
-      ).mean(dim=-1)
+        target_height - current_height
+      )
       self.metrics["error_upper_body_height"] = upper_body_height_error
       self.metrics["recovery/error_upper_body_height"] = self._masked_metric(
         upper_body_height_error, recovery_mask
       )
       self.metrics["tracking/error_upper_body_height"] = self._masked_metric(
         upper_body_height_error, tracking_mask
+      )
+      self._update_sequential_handoff(
+        current_height / target_height.clamp_min(1.0e-6),
+        recovery_mask,
       )
 
     weight_sum = self._current_tracking_standing_weight.sum().clamp_min(1.0e-6)
@@ -776,6 +808,31 @@ class MotionStandingCommand(MotionCommand):
       num_samples=num_samples,
       replacement=True,
     ).bool()
+
+  def _update_sequential_handoff(
+    self,
+    height_ratio: torch.Tensor,
+    recovery_mask: torch.Tensor,
+  ) -> None:
+    if not self.cfg.sequential_handoff_enabled:
+      return
+    getup_recovery_mask = recovery_mask & (self.recovery_phase == RECOVERY_PHASE_GETUP)
+    self._sequential_handoff_stable_counts, handoff_mask = (
+      update_sequential_handoff_state(
+        height_ratio=height_ratio,
+        recovery_mask=getup_recovery_mask,
+        stable_counts=self._sequential_handoff_stable_counts,
+        threshold=self.cfg.sequential_handoff_height_ratio_threshold,
+        stable_steps=self.cfg.sequential_handoff_stable_steps,
+      )
+    )
+    if not torch.any(handoff_mask):
+      return
+
+    self.is_standing_task[handoff_mask] = False
+    self._sequential_handoff_stable_counts[handoff_mask] = 0
+    if self.cfg.sequential_handoff_reset_time_steps:
+      self.time_steps[handoff_mask] = 0
 
   def _update_tracking_curriculum(self, tracking_mask: torch.Tensor) -> None:
     if self.cfg.tracking_standing_weight_initial is None:
@@ -993,6 +1050,7 @@ class MotionStandingCommand(MotionCommand):
     self.recovery_roll_alignment[env_ids] = self.recovery_front_z[env_ids]
     self.recovery_roll_min_alignment[env_ids] = self.recovery_front_z[env_ids]
     self.recovery_roll_success_event[env_ids] = 0.0
+    self._sequential_handoff_stable_counts[env_ids] = 0
     init_phase = _recovery_phase_from_front_z(
       sampled_init_front_z,
       self.cfg.recovery_front_up_threshold,
@@ -1084,6 +1142,10 @@ class MotionStandingCommandCfg(MotionCommandCfg):
   recovery_front_up_threshold: float = 0.5
   recovery_roll_success_threshold: float = 0.5
   recovery_roll_body_names: tuple[str, ...] = ()
+  sequential_handoff_enabled: bool = False
+  sequential_handoff_height_ratio_threshold: float = 0.8
+  sequential_handoff_stable_steps: int = 25
+  sequential_handoff_reset_time_steps: bool = True
 
   def build(self, env: ManagerBasedRlEnv) -> MotionStandingCommand:
     return MotionStandingCommand(self, env)

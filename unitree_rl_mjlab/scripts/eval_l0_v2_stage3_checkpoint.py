@@ -23,7 +23,7 @@ def parse_args() -> argparse.Namespace:
   parser = argparse.ArgumentParser(
     description="Evaluate one L0_V2 Stage-III checkpoint."
   )
-  parser.add_argument("--task-id", default="L0_V2-Stage-III-NoAnchorPosLinVelActor")
+  parser.add_argument("--task-id", default="L0_V2-Stage-III-wo_estimation")
   parser.add_argument("--motion-file", required=True)
   parser.add_argument("--checkpoint-file", required=True)
   parser.add_argument("--out-dir", required=True)

@@ -33,6 +33,7 @@ class TrainConfig:
   torchrunx_log_dir: str | None = None
   gpu_ids: list[int] | Literal["all"] | None = field(default_factory=lambda: [0])
   teacher_checkpoint: str | None = None
+  resume_optimizer: bool = True
 
   @staticmethod
   def from_task(task_id: str) -> "TrainConfig":
@@ -135,7 +136,17 @@ def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
   runner.add_git_repo_to_log(__file__)
   if resume_path is not None:
     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
-    runner.load(str(resume_path))
+    load_cfg = None
+    if not cfg.resume_optimizer:
+      load_cfg = {
+        "actor": True,
+        "critic": True,
+        "optimizer": False,
+        "iteration": True,
+        "rnd": True,
+      }
+      print("[INFO]: Resume optimizer disabled; loading policy/value state only.")
+    runner.load(str(resume_path), load_cfg=load_cfg)
 
   # Only write config files from rank 0 to avoid race conditions.
   if rank == 0:
