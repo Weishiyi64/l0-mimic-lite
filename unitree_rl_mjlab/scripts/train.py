@@ -13,13 +13,13 @@ import tyro
 from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
 from mjlab.rl import MjlabOnPolicyRunner, RslRlBaseRunnerCfg, RslRlVecEnvWrapper
 from mjlab.tasks.registry import list_tasks, load_env_cfg, load_rl_cfg, load_runner_cls
-# from mjlab.tasks.tracking.mdp import MotionCommandCfg
+from mjlab.tasks.tracking.mdp import MotionCommandCfg as MjlabMotionCommandCfg
 from mjlab.utils.gpu import select_gpus
 from mjlab.utils.os import dump_yaml, get_checkpoint_path
 from mjlab.utils.torch import configure_torch_backends
 from mjlab.utils.wrappers import VideoRecorder
 
-from src.tasks.tracking.mdp import MotionCommandCfg
+from src.tasks.tracking.mdp import MotionCommandCfg as LocalMotionCommandCfg
 
 @dataclass(frozen=True)
 class TrainConfig:
@@ -66,7 +66,7 @@ def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
 
   # Check if this is a tracking task by checking for motion command.
   is_tracking_task = "motion" in cfg.env.commands and isinstance(
-    cfg.env.commands["motion"], MotionCommandCfg
+    cfg.env.commands["motion"], (MjlabMotionCommandCfg, LocalMotionCommandCfg)
   )
 
   if is_tracking_task:
@@ -76,7 +76,7 @@ def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
     if not motion_path.exists():
       raise FileNotFoundError(f"Motion file not found: {motion_path}")
     motion_cmd = cfg.env.commands["motion"]
-    assert isinstance(motion_cmd, MotionCommandCfg)
+    assert isinstance(motion_cmd, (MjlabMotionCommandCfg, LocalMotionCommandCfg))
     motion_cmd.motion_file = str(motion_path)
     print(f"[INFO] Using motion file: {motion_cmd.motion_file}")
 
