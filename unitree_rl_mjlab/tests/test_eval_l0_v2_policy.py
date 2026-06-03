@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import argparse
 from pathlib import Path
 import unittest
 
@@ -115,6 +116,31 @@ class EvalL0V2PolicyTest(unittest.TestCase):
       handoff,
       torch.tensor([False, False, True, False]),
     )
+
+  def test_configure_env_can_keep_training_randomizations_for_robust_eval(self):
+    module = load_eval_module()
+    args = argparse.Namespace(
+      task_id="L0_V2-Stage-II-Handoff-wo_estimation",
+      motion_file="src/assets/motions/l0_v2/dance1_subject2_pure_mimic_policy_30k_recorded.npz",
+      num_envs=4,
+      mode="sequential",
+      eval_env_mode="robust",
+      keep_terminations=True,
+      keep_push=True,
+    )
+
+    env_cfg, _agent_cfg = module.configure_env(args)
+
+    self.assertIn("actuator_pd_gains", env_cfg.events)
+    self.assertIn("actuator_delay", env_cfg.events)
+    self.assertIn("push_robot", env_cfg.events)
+    self.assertNotEqual(env_cfg.terminations, {})
+
+    clean_args = argparse.Namespace(**{**vars(args), "eval_env_mode": "clean"})
+    clean_env_cfg, _agent_cfg = module.configure_env(clean_args)
+
+    self.assertNotIn("actuator_pd_gains", clean_env_cfg.events)
+    self.assertNotIn("actuator_delay", clean_env_cfg.events)
 
 
 if __name__ == "__main__":

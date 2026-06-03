@@ -395,3 +395,33 @@
   - Command kept `L0_V2-Stage-II-Handoff-wo_estimation`, 8192 envs, `--agent.max-iterations=10000`, `--agent.algorithm.learning-rate=3.0e-4`, `--resume-optimizer=False`, and NaN guard enabled.
   - Config preflight confirmed sim2real was preserved: events `actuator_delay`, `actuator_pd_gains`, `base_com`, `encoder_bias`, `foot_friction`, and `push_robot`; actuator delay lag range `(0, 5)` and PD gain range `(0.95, 1.05)`.
   - Early log reached `Learning iteration 60004/69998`, with new reward terms visible for `penalty_head_front_ground_contact_force`, `penalty_head_back_ground_contact_force`, and `penalty_recovery_post_standing_fall`.
+
+## 2026-06-03 Stage-II pressure eval comparison
+
+- The repaired Stage-II sim2real finetune completed locally. Final checkpoint:
+  - `logs/rsl_rl/l0_v2_tracking/2026-06-02_16-38-26_tn_frontdown_repair_stage2_from_no_com_model59998_10k_20260602_163822/model_69997.pt`.
+- Ran clean recovery eval for final `model_69997.pt`:
+  - Summary: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_recovery_20260603_102133/summary.json`.
+  - 256/256 recovery envs succeeded, including 128/128 front-down envs; front-down ever-roll success was `100%`.
+  - Torque over-limit was `0%`, actual joint velocity over-limit was `0.000186%`, and active overspeed samples were `0`.
+- Ran clean sequential recovery-to-mimic eval for final `model_69997.pt`:
+  - Summary: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_sequential_20260603_102219/summary.json`.
+  - Handoff was `256/256`, final standing was `100%`, mean handoff time was `0.979609s`, and post-handoff joint position error last-50 mean was `0.410215`.
+- Ran same-seed baseline clean evals for source `model_59998.pt`:
+  - Recovery summary: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_recovery_20260603_110124/summary.json`.
+  - Sequential summary: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_sequential_20260603_110209/summary.json`.
+  - Baseline already had recovery standing `100%`, front-down standing `100%`, front-down ever-roll `100%`, sequential handoff `100%`, and sequential final standing `100%`.
+- Ran pressure evals with `--keep-push` and terminations disabled:
+  - `model_59998.pt` recovery: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_recovery_push_20260603_112551/summary.json`.
+  - `model_69997.pt` recovery: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_recovery_push_20260603_112627/summary.json`.
+  - `model_59998.pt` sequential: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_sequential_push_20260603_112703/summary.json`.
+  - `model_69997.pt` sequential: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_sequential_push_20260603_112741/summary.json`.
+  - Both checkpoints kept `100%` recovery/front-down/sequential success, but `model_59998.pt` had lower target-rate over-limit percentages, fewer overspeed samples, faster handoff, and lower post-handoff tracking errors.
+- Ran hard pressure evals with `--keep-push --keep-terminations`:
+  - `model_59998.pt` recovery: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_recovery_push_term_20260603_114435/summary.json`.
+  - `model_69997.pt` recovery: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_recovery_push_term_20260603_114510/summary.json`.
+  - `model_59998.pt` sequential: `logs/l0_v2_policy_eval/no_com_stage2_model_59998_sequential_push_term_20260603_114548/summary.json`.
+  - `model_69997.pt` sequential: `logs/l0_v2_policy_eval/tn_frontdown_repair_model_69997_sequential_push_term_20260603_114629/summary.json`.
+  - Neither checkpoint triggered terminations (`done_pct_over_steps_envs=0.0`, `episodes_done_count=0` for recovery and sequential).
+  - Hard sequential still favored `model_59998.pt`: handoff mean/max `0.852s / 1.34s` vs `0.962s / 5.50s`, post-handoff joint position error mean `0.411883` vs `0.446690`, target-rate max ratio `6.025208` vs `9.747640`, and active overspeed samples `0` vs `1`.
+- Current deployment recommendation: try `model_59998.pt` first and keep `model_69997.pt` as a secondary comparison. The 10k sim2real finetune preserved recovery/handoff ability but did not produce cleaner pressure-eval behavior than the source checkpoint.

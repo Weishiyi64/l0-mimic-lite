@@ -233,3 +233,28 @@
   - The center head collision sphere `neck_roll_link_collision_4` is intentionally excluded from these front/back penalties.
 - Stage-II head contact cost uses a 5N deadband and bounded exponential shape: `cost = 1 - exp(-(force - 5) / 50)` for force above deadband. The history/contact aggregation is `max`, `max_scaled_cost=1.0`, and reward weight is `-1.0`, so each front/back head penalty is bounded by `-1`.
 - The old systemd training run was still active after code edits, but it had already loaded the old config. Any run meant to use these repair changes must be restarted from a checkpoint after the code change.
+
+## 2026-06-03 Stage-II Sim2Real Finetune Checkpoint Comparison
+
+- The repaired Stage-II sim2real finetune completed from `model_59998.pt` to final checkpoint `model_69997.pt` in run `tn_frontdown_repair_stage2_from_no_com_model59998_10k_20260602_163822`.
+- Same-seed clean evals, push evals, and hard push+termination evals were run for both `model_59998.pt` and `model_69997.pt` using `L0_V2-Stage-II-Handoff-wo_estimation`, the recorded pure-mimic motion, 256 envs, 500-step recovery, and 700-step sequential recovery-to-mimic.
+- Clean recovery and clean sequential evals showed no success-rate gain from the 10k finetune because the source `model_59998.pt` was already saturated:
+  - `model_59998.pt`: recovery standing `100%`, front-down standing `100%`, front-down ever-roll `100%`, sequential handoff `100%`, sequential final standing `100%`.
+  - `model_69997.pt`: recovery standing `100%`, front-down standing `100%`, front-down ever-roll `100%`, sequential handoff `100%`, sequential final standing `100%`.
+- In clean sequential eval, `model_59998.pt` had lower post-handoff errors and faster handoff than `model_69997.pt`:
+  - handoff mean/max time `0.854s / 1.86s` vs `0.980s / 6.36s`;
+  - post-handoff anchor position error mean `0.1631` vs `0.2242`;
+  - post-handoff body position error mean `0.0127` vs `0.0148`;
+  - post-handoff joint position error mean `0.4132` vs `0.4444`.
+- In push eval with terminations disabled, both checkpoints again kept `100%` recovery/front-down/sequential success, but `model_59998.pt` stayed cleaner:
+  - recovery target-rate over-limit `0.726%` vs `1.097%`, action-rate mean `0.02345` vs `0.03821`, overspeed samples `0` vs `4`;
+  - sequential handoff mean/max time `0.851s / 1.30s` vs `0.973s / 5.10s`;
+  - sequential target-rate over-limit `0.606%` vs `0.867%`, overspeed samples `0` vs `7`, active overspeed samples `0` vs `1`.
+- In the harder push+termination eval, neither checkpoint triggered task terminations (`done_pct_over_steps_envs=0.0`, `episodes_done_count=0` for both recovery and sequential), so both passed the success/failure check.
+- The hard push+termination eval still favored `model_59998.pt` for deployment cleanliness:
+  - Recovery: `model_59998.pt` had action-rate mean `0.02355`, target-rate max ratio `6.02`, target-rate over-limit `0.726%`, actual joint velocity over-limit `0.000037%`, and one passive overspeed sample. `model_69997.pt` had action-rate mean `0.04087`, target-rate max ratio `8.74`, target-rate over-limit `1.175%`, actual joint velocity over-limit `0.000446%`, and 12 passive overspeed samples.
+  - Sequential: `model_59998.pt` had handoff mean/max time `0.852s / 1.34s`, post-handoff anchor/body/joint position error means `0.1583 / 0.0127 / 0.4119`, target-rate max ratio `6.03`, target-rate over-limit `0.609%`, and no active overspeed. `model_69997.pt` had handoff mean/max time `0.962s / 5.50s`, post-handoff anchor/body/joint position error means `0.2167 / 0.0150 / 0.4467`, target-rate max ratio `9.75`, target-rate over-limit `0.893%`, and one active overspeed sample.
+- The `model_69997.pt` hard sequential active-overspeed sample occurred on `left_ankle_pitch_joint`: actual-velocity max ratio `1.244`, active overspeed max ratio `1.107`, mechanical-power max ratio `1.047`, and per-joint mechanical-power-over-limit percentage `0.000558%`. This is rare, but it is aligned with the real-robot risk around ankle target spikes, touchdown instability, and support-foot slip.
+- Interpretation: the 10k sim2real finetune preserved recovery and handoff capability under the repaired objective, but did not improve clean or push robustness relative to `model_59998.pt`. It made `model_69997.pt` more conservative in some recovery tail cases but also more aggressive at action/target-rate and ankle motor boundaries.
+- Deployment recommendation from these evals is to try `model_59998.pt` before `model_69997.pt`. Use `model_69997.pt` as a secondary comparison checkpoint, not as the primary deployment candidate, unless real-world trials contradict the sim pressure eval.
+- If `model_59998.pt` still slips on the real robot, the next intervention should be deployment action smoothing / target-rate limiting / action-hold ablations and motor-response logging, not simply continuing the `model_69997.pt` sim2real finetune.
