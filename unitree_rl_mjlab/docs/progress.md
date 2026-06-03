@@ -456,3 +456,11 @@
 - Verification: `python -m compileall -q src scripts` passed; direct config checks confirmed `L0_V2_mimic_wo_estimation` uses `MotionCommandCfg`, has no recovery/standing rewards, drops the two actor state-estimation terms, keeps train-side `actuator_delay`, `actuator_pd_gains`, `base_com`, `encoder_bias`, `foot_friction`, and `push_robot`, and removes actuator/push perturbations under `play=True`; `scripts/list_envs.py --keyword L0_V2` listed 10 tasks including `L0_V2_mimic_wo_estimation`.
 - Fixed `scripts/train.py` tracking-task detection so it accepts both upstream `mjlab.tasks.tracking.mdp.MotionCommandCfg` and local standing `MotionCommandCfg` subclasses. Without this, pure mimic tasks did not receive the CLI `--motion-file` path.
 - Smoke verification for `L0_V2_mimic_wo_estimation` with 16 envs and 1 iteration passed using `dance1_subject2_pure_mimic_policy_30k_recorded.npz`; it reached learning iteration `0/1` with actor observation shape `114` and train-side sim2real events active.
+- Started a 30000-iteration local training run using the action reference recorded from `L0_V2_mimic`:
+  - Task: `L0_V2_mimic_wo_estimation`
+  - Motion: `src/assets/motions/l0_v2/dance1_subject2_pure_mimic_policy_30k_recorded.npz`
+  - Service: `l0v2-mimic-woest-4096env-30k-20260603.service`
+  - Run name: `l0v2_mimic_woest_from_mimic_ref_4096env_30k_20260603`
+  - Launch log: `logs/launch/l0v2_mimic_woest_from_mimic_ref_4096env_30k_20260603.out`
+  - The requested 8192-env launch was killed by kernel OOM during initialization (`python` RSS about 12.3GB with swap full), so the active run uses 4096 envs while keeping 30000 iterations.
+  - Early check reached about `14/30000`, with GPU memory around `6115 MiB` on the RTX 4090.
