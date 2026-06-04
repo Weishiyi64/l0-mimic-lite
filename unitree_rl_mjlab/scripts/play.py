@@ -18,7 +18,13 @@ from mjlab.utils.torch import configure_torch_backends
 from mjlab.utils.wrappers import VideoRecorder
 from mjlab.viewer import NativeMujocoViewer, ViserPlayViewer
 
-from src.tasks.tracking.mdp import MotionCommandCfg
+from mjlab.tasks.tracking.mdp import MotionCommandCfg as MjlabMotionCommandCfg
+
+from src.tasks.tracking.mdp import MotionCommandCfg as SrcMotionCommandCfg
+
+# A task counts as a tracking task if its motion command is either the mjlab
+# base class or our custom subclass-free variant.
+MotionCommandCfg = (MjlabMotionCommandCfg, SrcMotionCommandCfg)
 
 
 @dataclass(frozen=True)

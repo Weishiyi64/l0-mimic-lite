@@ -652,6 +652,58 @@ def _advance_curriculum_weight(
   next_weight = current + step
   return torch.where(delta.abs() <= max_step, target, next_weight)
 
+
+def _valid_terrain_type_ids(
+  terrain_type_ids: tuple[int, ...],
+  num_terrain_types: int,
+) -> torch.Tensor:
+  valid_ids = sorted({
+    int(i)
+    for i in terrain_type_ids
+    if 0 <= int(i) < num_terrain_types
+  })
+  if not valid_ids:
+    valid_ids = [0]
+  return torch.tensor(valid_ids, dtype=torch.long)
+
+
+def _sample_task_conditioned_terrain_types(
+  recovery_mask: torch.Tensor,
+  *,
+  num_terrain_types: int,
+  recovery_terrain_type_ids: tuple[int, ...],
+  tracking_terrain_type_ids: tuple[int, ...],
+  device: str | torch.device,
+) -> torch.Tensor:
+  recovery_ids = _valid_terrain_type_ids(
+    recovery_terrain_type_ids,
+    num_terrain_types,
+  ).to(device)
+  tracking_ids = _valid_terrain_type_ids(
+    tracking_terrain_type_ids or tuple(range(num_terrain_types)),
+    num_terrain_types,
+  ).to(device)
+  terrain_types = torch.empty(recovery_mask.numel(), device=device, dtype=torch.long)
+  recovery_local_ids = torch.where(recovery_mask)[0]
+  tracking_local_ids = torch.where(~recovery_mask)[0]
+  if recovery_local_ids.numel() > 0:
+    choices = torch.randint(
+      0,
+      recovery_ids.numel(),
+      (recovery_local_ids.numel(),),
+      device=device,
+    )
+    terrain_types[recovery_local_ids] = recovery_ids[choices]
+  if tracking_local_ids.numel() > 0:
+    choices = torch.randint(
+      0,
+      tracking_ids.numel(),
+      (tracking_local_ids.numel(),),
+      device=device,
+    )
+    terrain_types[tracking_local_ids] = tracking_ids[choices]
+  return terrain_types
+
 class MotionStandingCommand(MotionCommand):
   cfg: MotionStandingCommandCfg
   _env: ManagerBasedRlEnv
@@ -909,6 +961,29 @@ class MotionStandingCommand(MotionCommand):
 
     reset_standing_indices = self._sample_recovery_mask(env_ids.numel())
     self.is_standing_task[env_ids] = reset_standing_indices
+    if self.cfg.task_conditioned_terrain_origins:
+      terrain = getattr(self._env.scene, "_terrain", None)
+      terrain_origins = getattr(terrain, "terrain_origins", None)
+      env_origins = getattr(terrain, "env_origins", None)
+      if terrain is not None and terrain_origins is not None and env_origins is not None:
+        _num_rows, num_cols = terrain_origins.shape[:2]
+        terrain_levels = torch.zeros(
+          env_ids.numel(),
+          device=self.device,
+          dtype=torch.long,
+        )
+        terrain_types = _sample_task_conditioned_terrain_types(
+          reset_standing_indices,
+          num_terrain_types=num_cols,
+          recovery_terrain_type_ids=self.cfg.recovery_terrain_type_ids,
+          tracking_terrain_type_ids=self.cfg.tracking_terrain_type_ids,
+          device=self.device,
+        )
+        if hasattr(terrain, "terrain_levels"):
+          terrain.terrain_levels[env_ids] = terrain_levels
+        if hasattr(terrain, "terrain_types"):
+          terrain.terrain_types[env_ids] = terrain_types
+        terrain.env_origins[env_ids] = terrain_origins[terrain_levels, terrain_types]
 
     root_pos = self.body_pos_w[:, 0].clone()
     root_ori = self.body_quat_w[:, 0].clone()
@@ -1146,6 +1221,9 @@ class MotionStandingCommandCfg(MotionCommandCfg):
   sequential_handoff_height_ratio_threshold: float = 0.8
   sequential_handoff_stable_steps: int = 25
   sequential_handoff_reset_time_steps: bool = True
+  task_conditioned_terrain_origins: bool = False
+  recovery_terrain_type_ids: tuple[int, ...] = (0,)
+  tracking_terrain_type_ids: tuple[int, ...] = ()
 
   def build(self, env: ManagerBasedRlEnv) -> MotionStandingCommand:
     return MotionStandingCommand(self, env)

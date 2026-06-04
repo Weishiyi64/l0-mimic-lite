@@ -341,29 +341,47 @@ L0_V2_ARTICULATION = EntityArticulationInfoCfg(
 L0_V2_SIM2REAL_DELAY_LAG_RANGE = (0, 5)
 L0_V2_SIM2REAL_PD_GAIN_RANGE = (0.95, 1.05)
 L0_V2_SIM2REAL_TN_TORQUE_SCALE_RANGE = (0.95, 1.05)
+L0_V2_STAGE_III_SIM2REAL_DELAY_LAG_RANGE = (0, 8)
+L0_V2_STAGE_III_SIM2REAL_PD_GAIN_RANGE = (0.90, 1.10)
+L0_V2_STAGE_III_SIM2REAL_TN_TORQUE_SCALE_RANGE = (0.90, 1.10)
 
 
 def _make_l0_v2_sim2real_actuator(
   actuator: L0V2TnMotorActuatorCfg,
+  *,
+  delay_lag_range: tuple[int, int] = L0_V2_SIM2REAL_DELAY_LAG_RANGE,
+  tn_torque_scale_range: tuple[float, float] = L0_V2_SIM2REAL_TN_TORQUE_SCALE_RANGE,
 ) -> DelayedActuatorCfg:
   return DelayedActuatorCfg(
     base_cfg=replace(
       actuator,
-      tn_torque_scale_range=L0_V2_SIM2REAL_TN_TORQUE_SCALE_RANGE,
+      tn_torque_scale_range=tn_torque_scale_range,
     ),
     delay_target=("position", "velocity", "effort"),
-    delay_min_lag=L0_V2_SIM2REAL_DELAY_LAG_RANGE[0],
-    delay_max_lag=L0_V2_SIM2REAL_DELAY_LAG_RANGE[1],
+    delay_min_lag=delay_lag_range[0],
+    delay_max_lag=delay_lag_range[1],
   )
 
 
-L0_V2_SIM2REAL_ARTICULATION = EntityArticulationInfoCfg(
-  actuators=tuple(
-    _make_l0_v2_sim2real_actuator(actuator)
-    for actuator in L0_V2_ARTICULATION.actuators
-  ),
-  soft_joint_pos_limit_factor=0.9,
-)
+def make_l0_v2_sim2real_articulation(
+  *,
+  delay_lag_range: tuple[int, int] = L0_V2_SIM2REAL_DELAY_LAG_RANGE,
+  tn_torque_scale_range: tuple[float, float] = L0_V2_SIM2REAL_TN_TORQUE_SCALE_RANGE,
+) -> EntityArticulationInfoCfg:
+  return EntityArticulationInfoCfg(
+    actuators=tuple(
+      _make_l0_v2_sim2real_actuator(
+        actuator,
+        delay_lag_range=delay_lag_range,
+        tn_torque_scale_range=tn_torque_scale_range,
+      )
+      for actuator in L0_V2_ARTICULATION.actuators
+    ),
+    soft_joint_pos_limit_factor=0.9,
+  )
+
+
+L0_V2_SIM2REAL_ARTICULATION = make_l0_v2_sim2real_articulation()
 
 
 def get_l0_v2_robot_cfg() -> EntityCfg:
@@ -383,6 +401,19 @@ def get_l0_v2_sim2real_robot_cfg() -> EntityCfg:
     collisions=(FULL_COLLISION,),
     spec_fn=get_spec,
     articulation=L0_V2_SIM2REAL_ARTICULATION,
+  )
+
+
+def get_l0_v2_stronger_sim2real_robot_cfg() -> EntityCfg:
+  """Get an L0_V2 robot config with Stage-III stronger sim2real robustness."""
+  return EntityCfg(
+    init_state=HOME_KEYFRAME,
+    collisions=(FULL_COLLISION,),
+    spec_fn=get_spec,
+    articulation=make_l0_v2_sim2real_articulation(
+      delay_lag_range=L0_V2_STAGE_III_SIM2REAL_DELAY_LAG_RANGE,
+      tn_torque_scale_range=L0_V2_STAGE_III_SIM2REAL_TN_TORQUE_SCALE_RANGE,
+    ),
   )
 
 
