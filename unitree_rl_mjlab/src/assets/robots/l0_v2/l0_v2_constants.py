@@ -122,9 +122,10 @@ L0_V2_MOTOR_TN_TABLES: dict[str, TnMotorTable] = {
     max_speed=10.472,
   ),
   "DM4310P": TnMotorTable(
-    speed=(0.0, 12.566, 20.944),
+    # DM-J4310P-2EC @48V: 拐点(额定)120rpm=12.566rad/s, 空载最大450rpm=47.124rad/s
+    speed=(0.0, 12.566, 47.124),
     torque=(12.5, 12.5, 0.0),
-    max_speed=20.944,
+    max_speed=47.124,
   ),
   "RS00": TnMotorTable(
     speed=(0.0, 4.712, 32.777),
