@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Generic, TypeVar
 
@@ -67,9 +68,28 @@ def clip_effort_by_tn_table(
   joint_torque_limit: torch.Tensor,
   tn_torque_scale: torch.Tensor | float = 1.0,
 ) -> torch.Tensor:
-  tn_limit = interpolate_tn_torque(joint_vel, table) * tn_torque_scale
-  limit = torch.minimum(tn_limit, joint_torque_limit.abs())
-  return torch.clamp(effort, min=-limit, max=limit)
+  """四象限分别限幅:
+  - 驱动(τ 与 ω 同号):沿 TN 曲线随转速下垂(电压/反电势受限)。
+  - 制动(τ 与 ω 反号):平顶在峰值/电流上限,不随转速衰减。
+
+  设 ``TN_CLIP_MODE=symmetric`` 可回退到旧的对称限幅(改 TN 曲线之前的行为),
+  便于前后对比;默认 ``quadrant`` 使用四象限限幅。
+  """
+  if os.environ.get("TN_CLIP_MODE", "quadrant").lower() == "symmetric":
+    # 旧行为:正负方向都按 TN 下垂值对称限幅。
+    tn_limit = interpolate_tn_torque(joint_vel, table) * tn_torque_scale
+    limit = torch.minimum(tn_limit, joint_torque_limit.abs())
+    return torch.clamp(effort, min=-limit, max=limit)
+  # 峰值(电流限)力矩幅值,制动方向用。
+  peak = joint_torque_limit.abs() * tn_torque_scale
+  # 驱动方向:TN 下垂,且不超过峰值。
+  drive = torch.minimum(
+    interpolate_tn_torque(joint_vel, table) * tn_torque_scale, peak
+  )
+  moving_pos = joint_vel >= 0.0
+  pos_lim = torch.where(moving_pos, drive, peak)  # +τ 上限
+  neg_lim = torch.where(moving_pos, peak, drive)  # -τ 上限
+  return torch.clamp(effort, min=-neg_lim, max=pos_lim)
 
 
 L0V2TnMotorCfgT = TypeVar("L0V2TnMotorCfgT", bound="L0V2TnMotorActuatorCfg")
