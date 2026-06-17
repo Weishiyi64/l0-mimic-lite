@@ -690,7 +690,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--xml-path", type=Path, default=DEFAULT_XML)
     p.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
     p.add_argument("--video-path", type=Path)
-    p.add_argument("--max-steps", type=int, default=1500)
+    p.add_argument("--max-steps", type=int, default=6000)
     p.add_argument("--duration-s", type=float)
     p.add_argument("--start-step", type=int, default=0)
     p.add_argument("--viewer", action="store_true")

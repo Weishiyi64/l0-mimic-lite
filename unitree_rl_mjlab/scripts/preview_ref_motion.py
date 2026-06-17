@@ -518,6 +518,54 @@ def _print_frame(index: int, qpos: np.ndarray) -> None:
   )
 
 
+def _build_robot_model(xml_file: Path, add_floor: bool) -> object:
+  """Load the robot MuJoCo model, optionally injecting a visual ground plane.
+
+  The floor is added in-memory via ``MjSpec`` so the on-disk robot XML (used by
+  training) stays untouched. The plane is non-colliding (contype/conaffinity 0),
+  so it is purely visual; previews only ``mj_forward`` a fixed qpos and never
+  step physics, hence it cannot affect anything. Falls back to a plain load if
+  the spec edit fails for any reason.
+  """
+  import mujoco
+
+  if not add_floor:
+    return mujoco.MjModel.from_xml_path(str(xml_file))
+
+  try:
+    spec = mujoco.MjSpec.from_file(str(xml_file))
+    tex = spec.add_texture()
+    tex.name = "preview_grid_tex"
+    tex.type = mujoco.mjtTexture.mjTEXTURE_2D
+    tex.builtin = mujoco.mjtBuiltin.mjBUILTIN_CHECKER
+    tex.rgb1 = [0.2, 0.3, 0.4]
+    tex.rgb2 = [0.1, 0.2, 0.3]
+    tex.width = 300
+    tex.height = 300
+    mat = spec.add_material()
+    mat.name = "preview_grid_mat"
+    mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "preview_grid_tex"
+    mat.texrepeat = [5, 5]
+    mat.texuniform = True
+    mat.reflectance = 0.2
+    floor = spec.worldbody.add_geom()
+    floor.name = "preview_floor"
+    floor.type = mujoco.mjtGeom.mjGEOM_PLANE
+    floor.size = [0, 0, 0.05]
+    floor.material = "preview_grid_mat"
+    floor.contype = 0
+    floor.conaffinity = 0
+    light = spec.worldbody.add_light()
+    light.type = mujoco.mjtLightType.mjLIGHT_DIRECTIONAL
+    light.pos = [0, 0, 3]
+    light.dir = [0, 0, -1]
+    light.diffuse = [0.6, 0.6, 0.6]
+    return spec.compile()
+  except Exception as exc:  # pragma: no cover - defensive fallback
+    print(f"[WARN] Could not inject preview floor ({exc}); loading XML as-is.")
+    return mujoco.MjModel.from_xml_path(str(xml_file))
+
+
 def _preview_motion(
   xml_file: Path,
   motion: PreviewMotion,
@@ -527,6 +575,7 @@ def _preview_motion(
   center_xy: bool,
   zero_z: bool,
   print_every: int,
+  add_floor: bool = True,
 ) -> None:
   import mujoco
   import mujoco.viewer
@@ -536,7 +585,7 @@ def _preview_motion(
   if print_every <= 0:
     raise ValueError(f"--print-every must be positive, got {print_every}")
 
-  model = mujoco.MjModel.from_xml_path(str(xml_file))
+  model = _build_robot_model(xml_file, add_floor=add_floor)
   data = mujoco.MjData(model)
   if motion.qpos.shape[1] != model.nq:
     raise ValueError(
@@ -749,6 +798,14 @@ def main() -> None:
     action="store_true",
     help="Only validate and print motion stats; do not open the viewer.",
   )
+  parser.add_argument(
+    "--no-floor",
+    action="store_true",
+    help=(
+      "Disable the visual ground plane injected in robot mode. The floor is "
+      "added in-memory and never touches the on-disk robot XML."
+    ),
+  )
   args = parser.parse_args()
 
   default_motion_file, default_xml_file = DEFAULT_FILES[args.robot]
@@ -800,6 +857,7 @@ def main() -> None:
       center_xy=args.center_xy,
       zero_z=args.zero_z,
       print_every=args.print_every,
+      add_floor=not args.no_floor,
     )
 
 
