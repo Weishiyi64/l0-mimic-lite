@@ -216,3 +216,19 @@ wandb/
 /unitree_rl_mjlab/tests/
 /unitree_rl_mjlab/figures/
 /videos
+/unitree_rl_mjlab/videos/
+
+# Large binary media and motion data — generated/large, keep out of git.
+*.mp4
+*.mov
+*.avi
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.npz
+*.pkl
+
+# Local agent/tooling scratch.
+.superpowers/
+
