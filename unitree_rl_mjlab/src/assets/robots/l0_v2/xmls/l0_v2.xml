@@ -98,7 +98,7 @@
               <geom name="left_knee_link_collision" pos="0 0 -0.085" quat="0.9950041652780258 0.0 0.09983341664682815 0.0" type="cylinder" size="0.025 0.03" class="collision" />
               <geom name="left_knee_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="default_material" type="mesh" mesh="left_knee_link.STL" class="visual" />
               <body name="left_ankle_pitch_link" pos="0 0 -0.113" quat="1.0 0.0 0.0 0.0">
-                <joint name="left_ankle_pitch_joint" type="hinge" ref="0.0" class="motor" range="-0.96 1.222" axis="0 1 0" armature="0.001"/>
+                <joint name="left_ankle_pitch_joint" type="hinge" ref="0.0" class="motor" range="-0.96 1.222" axis="0 1 0" armature="0.02176"/>
                 <inertial pos="0.0037497706458578 0.00996977083084646 -0.0169563979565397" quat="1.0 0.0 0.0 0.0" mass="0.102534778601791" diaginertia="2.54025190063552e-05 4.61573383487653e-05 3.06908639112402e-05" />
                 <geom name="left_ankle_pitch_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="default_material" type="mesh" mesh="left_ankle_pitch_link.STL" class="visual" />
                 <body name="left_ankle_roll_link" pos="0.035 0 -0.029451" quat="1.0 0.0 0.0 0.0">
@@ -135,7 +135,7 @@
               <geom name="right_knee_link_collision" pos="0 0 -0.085" quat="0.9950041652780258 0.0 0.09983341664682815 0.0" type="cylinder" size="0.025 0.03" class="collision" />
               <geom name="right_knee_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="default_material" type="mesh" mesh="right_knee_link.STL" class="visual" />
               <body name="right_ankle_pitch_link" pos="0 0 -0.113" quat="1.0 0.0 0.0 0.0">
-                <joint name="right_ankle_pitch_joint" type="hinge" ref="0.0" class="motor" range="-0.96 1.222" axis="0 1 0" armature="0.001" />
+                <joint name="right_ankle_pitch_joint" type="hinge" ref="0.0" class="motor" range="-0.96 1.222" axis="0 1 0" armature="0.02176" />
                 <inertial pos="0.00374974959796317 -0.00996973362496673 -0.0169564531494922" quat="1.0 0.0 0.0 0.0" mass="0.102534869819388" diaginertia="2.54023500171484e-05 4.61571624457554e-05 3.06909924705165e-05" />
                 <geom name="right_ankle_pitch_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="default_material" type="mesh" mesh="right_ankle_pitch_link.STL" class="visual" />
                 <body name="right_ankle_roll_link" pos="0.035 0 -0.029451" quat="1.0 0.0 0.0 0.0">
@@ -211,13 +211,13 @@
     <motor name="left_hip_roll_joint_ctrl" joint="left_hip_roll_joint" class="motor" ctrlrange="-27 27" />
     <motor name="left_hip_yaw_joint_ctrl" joint="left_hip_yaw_joint" class="motor" ctrlrange="-12.5 12.5" />
     <motor name="left_knee_joint_ctrl" joint="left_knee_joint" class="motor" ctrlrange="-36 36" />
-    <motor name="left_ankle_pitch_joint_ctrl" joint="left_ankle_pitch_joint" class="motor" ctrlrange="-14 14" />
+    <motor name="left_ankle_pitch_joint_ctrl" joint="left_ankle_pitch_joint" class="motor" ctrlrange="-24.5 24.5" />
     <motor name="left_ankle_roll_joint_ctrl" joint="left_ankle_roll_joint" class="motor" ctrlrange="-12 12" />
     <motor name="right_hip_pitch_joint_ctrl" joint="right_hip_pitch_joint" class="motor" ctrlrange="-36 36" />
     <motor name="right_hip_roll_joint_ctrl" joint="right_hip_roll_joint" class="motor" ctrlrange="-27 27" />
     <motor name="right_hip_yaw_joint_ctrl" joint="right_hip_yaw_joint" class="motor" ctrlrange="-12.5 12.5" />
     <motor name="right_knee_joint_ctrl" joint="right_knee_joint" class="motor" ctrlrange="-36 36" />
-    <motor name="right_ankle_pitch_joint_ctrl" joint="right_ankle_pitch_joint" class="motor" ctrlrange="-14 14" />
+    <motor name="right_ankle_pitch_joint_ctrl" joint="right_ankle_pitch_joint" class="motor" ctrlrange="-24.5 24.5" />
     <motor name="right_ankle_roll_joint_ctrl" joint="right_ankle_roll_joint" class="motor" ctrlrange="-12 12" />
     <motor name="left_shoulder_pitch_joint_ctrl" joint="left_shoulder_pitch_joint" class="motor" ctrlrange="-5.5 5.5" />
     <motor name="left_shoulder_roll_joint_ctrl" joint="left_shoulder_roll_joint" class="motor" ctrlrange="-5.5 5.5" />

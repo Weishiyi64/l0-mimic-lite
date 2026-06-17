@@ -1,5 +1,6 @@
 """L0_V2 humanoid constants."""
 
+import math
 from dataclasses import replace
 from pathlib import Path
 
@@ -43,7 +44,7 @@ ARMATURE_HIP_PITCH = 0.012
 ARMATURE_HIP_ROLL = 0.032
 ARMATURE_HIP_YAW = 0.0018
 ARMATURE_KNEE = 0.012
-ARMATURE_ANKLE_PITCH = 0.001
+ARMATURE_ANKLE_PITCH = 0.02176
 ARMATURE_ANKLE_ROLL = 0.00552096
 ARMATURE_SHOULDER_PITCH = 0.0007
 ARMATURE_SHOULDER_ROLL = 0.0007
@@ -77,14 +78,17 @@ DAMPING_NECK_YAW = 2.0 * DAMPING_RATIO * ARMATURE_NECK_YAW * NATURAL_FREQ
 DAMPING_NECK_PITCH = 2.0 * DAMPING_RATIO * ARMATURE_NECK_PITCH * NATURAL_FREQ
 DAMPING_NECK_ROLL = 2.0 * DAMPING_RATIO * ARMATURE_NECK_ROLL * NATURAL_FREQ
 
-NATURAL_FREQ = 10 * 2.0 * 3.1415926535
-DAMPING_RATIO = 3.0
-STIFFNESS_ANKLE_PITCH = ARMATURE_ANKLE_PITCH * NATURAL_FREQ**2 * 2
-STIFFNESS_ANKLE_ROLL = ARMATURE_ANKLE_PITCH * NATURAL_FREQ**2 * 2
-DAMPING_ANKLE_PITCH = 2.0 * DAMPING_RATIO * ARMATURE_ANKLE_PITCH * NATURAL_FREQ * 2
-DAMPING_ANKLE_ROLL = 2.0 * DAMPING_RATIO * ARMATURE_ANKLE_PITCH * NATURAL_FREQ * 2
+# Ankle gains follow the reference LeggedLab_AMP-mjlab convention: the standard
+# critically-damped formula off each axis's OWN armature, NATURAL_FREQ = 5*2pi and
+# damping ratio 2.0. ankle_pitch = PA431040, ankle_roll = EC2806.
+ANKLE_NATURAL_FREQ = 5 * 2.0 * 3.1415926535
+ANKLE_DAMPING_RATIO = 2.0
+STIFFNESS_ANKLE_PITCH = ARMATURE_ANKLE_PITCH * ANKLE_NATURAL_FREQ**2
+STIFFNESS_ANKLE_ROLL = ARMATURE_ANKLE_ROLL * ANKLE_NATURAL_FREQ**2
+DAMPING_ANKLE_PITCH = 2.0 * ANKLE_DAMPING_RATIO * ARMATURE_ANKLE_PITCH * ANKLE_NATURAL_FREQ
+DAMPING_ANKLE_ROLL = 2.0 * ANKLE_DAMPING_RATIO * ARMATURE_ANKLE_ROLL * ANKLE_NATURAL_FREQ
 
-EFFORT_LIMIT_RS00 = 14
+EFFORT_LIMIT_PA431040 = 24.5
 EFFORT_LIMIT_RS05 = 5.5
 EFFORT_LIMIT_RS06 = 36
 EFFORT_LIMIT_4340P = 27
@@ -96,13 +100,13 @@ L0_V2_JOINT_TORQUE_LIMITS: dict[str, float] = {
   "left_hip_roll_joint": 27.0,
   "left_hip_yaw_joint": 12.5,
   "left_knee_joint": 36.0,
-  "left_ankle_pitch_joint": 14.0,
+  "left_ankle_pitch_joint": 24.5,
   "left_ankle_roll_joint": 12.0,
   "right_hip_pitch_joint": 36.0,
   "right_hip_roll_joint": 27.0,
   "right_hip_yaw_joint": 12.5,
   "right_knee_joint": 36.0,
-  "right_ankle_pitch_joint": 14.0,
+  "right_ankle_pitch_joint": 24.5,
   "right_ankle_roll_joint": 12.0,
   "left_shoulder_pitch_joint": 5.5,
   "left_shoulder_roll_joint": 5.5,
@@ -114,6 +118,10 @@ L0_V2_JOINT_TORQUE_LIMITS: dict[str, float] = {
   "neck_pitch_joint": 12.0,
   "neck_roll_joint": 12.0,
 }
+
+def rpm_to_rad_per_sec(rpm: float) -> float:
+  return rpm * 2.0 * math.pi / 60.0
+
 
 L0_V2_MOTOR_TN_TABLES: dict[str, TnMotorTable] = {
   "DM4340P": TnMotorTable(
@@ -127,10 +135,21 @@ L0_V2_MOTOR_TN_TABLES: dict[str, TnMotorTable] = {
     torque=(12.5, 12.5, 0.0),
     max_speed=47.124,
   ),
-  "RS00": TnMotorTable(
-    speed=(0.0, 4.712, 32.777),
-    torque=(14.0, 14.0, 0.0),
-    max_speed=32.777,
+  "PA431040": TnMotorTable(
+    speed=(
+      0.0,
+      rpm_to_rad_per_sec(50.0),
+      rpm_to_rad_per_sec(55.0),
+      rpm_to_rad_per_sec(60.0),
+      rpm_to_rad_per_sec(65.0),
+      rpm_to_rad_per_sec(70.0),
+      rpm_to_rad_per_sec(75.0),
+      rpm_to_rad_per_sec(80.0),
+      rpm_to_rad_per_sec(81.0),
+      rpm_to_rad_per_sec(82.0),
+    ),
+    torque=(24.5, 24.5, 22.0, 20.3, 18.2, 16.3, 13.7, 8.4, 4.8, 0.0),
+    max_speed=rpm_to_rad_per_sec(82.0),
   ),
   "EC2806": TnMotorTable(
     speed=(0.00, 0.31, 10.79, 15.50, 19.58, 21.666),
@@ -152,7 +171,7 @@ L0_V2_MOTOR_TN_TABLES: dict[str, TnMotorTable] = {
 L0_V2_JOINT_MOTOR_TYPES: dict[str, str] = {
   "hip_roll": "DM4340P",
   "hip_yaw": "DM4310P",
-  "ankle_pitch": "RS00",
+  "ankle_pitch": "PA431040",
   "ankle_roll": "EC2806",
   "hip_pitch": "RS06",
   "knee": "RS06",
@@ -216,10 +235,10 @@ L0_V2_ACTUATOR_ANKLE_PITCH = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_ankle_pitch_joint",),
   stiffness=STIFFNESS_ANKLE_PITCH,
   damping=DAMPING_ANKLE_PITCH,
-  effort_limit=EFFORT_LIMIT_RS00,
+  effort_limit=EFFORT_LIMIT_PA431040,
   armature=ARMATURE_ANKLE_PITCH,
-  motor_type="RS00",
-  tn_table=L0_V2_MOTOR_TN_TABLES["RS00"],
+  motor_type="PA431040",
+  tn_table=L0_V2_MOTOR_TN_TABLES["PA431040"],
 )
 L0_V2_ACTUATOR_ANKLE_ROLL = L0V2TnMotorActuatorCfg(
   target_names_expr=(".*_ankle_roll_joint",),
@@ -433,7 +452,7 @@ L0_V2_ACTION_EFFORT_LIMIT: dict[str, float] = {
   ".*_hip_roll_joint": EFFORT_LIMIT_4340P,
   ".*_hip_yaw_joint": EFFORT_LIMIT_4310P,
   ".*_knee_joint": EFFORT_LIMIT_RS06,
-  ".*_ankle_pitch_joint": EFFORT_LIMIT_RS00,
+  ".*_ankle_pitch_joint": EFFORT_LIMIT_PA431040,
   ".*_ankle_roll_joint": EFFORT_LIMIT_EC2806,
   ".*_shoulder_pitch_joint": EFFORT_LIMIT_RS05,
   ".*_shoulder_roll_joint": EFFORT_LIMIT_RS05,
@@ -448,7 +467,7 @@ L0_V2_ACTION_VELOCITY_LIMIT: dict[str, float] = {
   ".*_hip_roll_joint": L0_V2_MOTOR_TN_TABLES["DM4340P"].max_speed,
   ".*_hip_yaw_joint": L0_V2_MOTOR_TN_TABLES["DM4310P"].max_speed,
   ".*_knee_joint": L0_V2_MOTOR_TN_TABLES["RS06"].max_speed,
-  ".*_ankle_pitch_joint": L0_V2_MOTOR_TN_TABLES["RS00"].max_speed,
+  ".*_ankle_pitch_joint": L0_V2_MOTOR_TN_TABLES["PA431040"].max_speed,
   ".*_ankle_roll_joint": L0_V2_MOTOR_TN_TABLES["EC2806"].max_speed,
   ".*_shoulder_pitch_joint": L0_V2_MOTOR_TN_TABLES["RS05"].max_speed,
   ".*_shoulder_roll_joint": L0_V2_MOTOR_TN_TABLES["RS05"].max_speed,
