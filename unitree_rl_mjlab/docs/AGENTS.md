@@ -33,3 +33,11 @@ Discouraged:
 - Use file-based planning for multi-step work: keep `docs/task_plan.md`, `docs/findings.md`, and `docs/progress.md` current.
 - Keep `docs/CONTEXT.md` as a domain glossary only. Do not put implementation decisions, architecture plans, or coding standards there.
 - Record hard-to-reverse, surprising, trade-off-heavy decisions as ADRs under `docs/adr/` when they arise.
+
+## Git Workflow
+
+- Do not commit or push after every small edit.
+- Group related changes into coherent modules first, review the full diff, then commit one meaningful block at a time.
+- Push only when the user explicitly asks for a push, or when a completed batch has been approved for remote sync.
+- Before committing, summarize the staged scope in terms of feature/module boundaries, not individual line edits.
+- Keep documentation-only changes, script/tooling changes, model/config changes, and experiment data changes in separate commits unless the user asks for a single combined checkpoint.
