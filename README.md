@@ -211,12 +211,11 @@ unitree_rl_mjlab/                          # Unitree RL Mjlab training code (the
 ├── models/                                # Released checkpoints
 │   └── 1307/                              # 1307 Tai Chi: 1307.pt, policy.onnx, policy.onnx.data
 ├── motion/                                # Raw / intermediate motion sources
-├── scripts/                               # Training, play, eval, sim2sim, conversion scripts
+├── scripts/                               # Training, play, sim2sim, conversion and motion-fix scripts
 │   ├── train.py
 │   ├── play.py
-│   ├── qpos_to_npz.py                     # G1 qpos → tracking NPZ
-│   ├── qpos_to_npz_l0_v2.py               # L0_V2 qpos → tracking NPZ
-│   ├── eval_l0_v2_stage3_checkpoint.py    # L0_V2 checkpoint evaluation
+│   ├── pkl_to_npz_l0_v2.py                # GMR PKL → L0_V2 tracking NPZ
+│   ├── stabilize_foot_contact_l0_v2.py    # Fix planted-foot height/orientation in L0_V2 NPZ
 │   ├── sim2sim_l0_v2.py                   # L0_V2 sim2sim (split policy/motion ONNX)
 │   └── list_envs.py                       # List registered tasks
 └── src/
@@ -228,7 +227,7 @@ unitree_rl_mjlab/                          # Unitree RL Mjlab training code (the
 
 ## Training with Unitree RL Mjlab (BeyondMimic-style) <a id="code"></a>
 
-The overall training framework is designed for **high dynamic motion** rather than a single predefined action. Motion data are first converted into robot-specific tracking-ready representations, then trained through a three-stage reinforcement learning curriculum for coarse tracking and fall recovery, tracking precision, and robustness.
+The overall training framework is designed for **high dynamic motion** rather than a single predefined action. Motion data are first converted into robot-specific tracking-ready representations, then used for mimic/tracking training. The repository also contains staged recovery/tracking tasks, but the minimal L0_V2 mimic workflow below focuses on motion preparation, train, play, and sim2sim.
 
 ### 1. Installation
 
@@ -244,76 +243,57 @@ pip install -e .
 
 If you encounter any issues during installation, please refer to [the installation documentation for Unitree RL Mjlab](https://github.com/unitreerobotics/unitree_rl_mjlab/blob/main/doc/setup_en.md).
 
-### 2. Prepare Motion Files
+### 2. Prepare L0_V2 Motion Files
 
-We provide a **ready-to-use** 1307 motion file (`src/assets/motions/g1/1307.npz`) for direct training.
+L0_V2 mimic training consumes tracking-ready `.npz` files under `src/assets/motions/l0_v2/`. If your motion comes from GMR, keep the GMR output `.pkl` locally in that directory. Large motion files (`*.pkl`, `*.npz`) are ignored by git. A current local example is `src/assets/motions/l0_v2/ground_1308_l0_v1_with_head.pkl`.
 
-To use other motions, convert qpos files (from the downloaded dataset) into NPZ training files:
+The expected GMR PKL is the output of GMR's `scripts/bvh_to_robot.py` for L0_V2 and contains:
 
-```bash
-cd unitree_rl_mjlab
-python scripts/qpos_to_npz.py \
-  --input-file org_smooth/ground_smoothed/1307/1307.npz \
-  --output-name 1307.npz
+```python
+{
+  "fps": int,
+  "root_pos": np.ndarray,      # (T, 3)
+  "root_rot": np.ndarray,      # (T, 4), xyzw by default
+  "dof_pos": np.ndarray,       # (T, 21), L0_V2 MuJoCo joint order
+  "contact_mask": np.ndarray,  # optional, (T, 2), left/right foot contact
+}
 ```
 
-### 3. Training (Unitree G1 — 1307 Tai Chi)
-
-After confirming the NPZ file is prepared, you can launch training. For detailed training parameters, please refer to [Unitree RL Mjlab](https://github.com/unitreerobotics/unitree_rl_mjlab/blob/main/README.md#22-training).
-
-Our training is divided into **three stages**:
-
-- Stage 1: Enable the policy to roughly track motions and acquire basic fall recovery capabilities.
-  ```bash
-  python scripts/train.py Unitree-G1-1307-Stage-I --motion_file=src/assets/motions/g1/1307.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive
-  ```
-- Stage 2: Improve the precision of motion tracking for the policy.
-  ```bash
-  python scripts/train.py Unitree-G1-1307-Stage-II --motion_file=src/assets/motions/g1/1307.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
-  ```
-- Stage 3: Enhance the robustness of the policy to reduce the likelihood of falling.
-  ```bash
-  python scripts/train.py Unitree-G1-1307-Stage-III --motion_file=src/assets/motions/g1/1307.npz --env.scene.num-envs=8192 --env.commands.motion.sampling-mode=adaptive --agent.resume=True
-  ```
-
-### 4. Training (L0_V2)
-
-For L0_V2, first convert the L0_V2 qpos motion into the tracking-ready NPZ format if needed:
-
-```bash
-cd unitree_rl_mjlab
-python scripts/qpos_to_npz_l0_v2.py \
-  --input-file motion/l0_v2/dance1_subject2_cleaned.npz \
-  --output-name dance1_subject2_cleaned.npz
-```
-
-The L0_V2 setup uses explicit TN-curve motor actuators and, for deployment-oriented runs, the `wo_estimation` actor observations (which remove `motion_anchor_pos_b` and `base_lin_vel` from the actor input). The explicit TN motor actuator clips PD torque by `min(constant_effort_limit, TN_curve(abs(joint_vel)))`. Set up shared variables first:
+Convert the GMR PKL into the training NPZ format:
 
 ```bash
 cd unitree_rl_mjlab
 
-MOTION_FILE="src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz"
-NUM_ENVS=8192
+python scripts/pkl_to_npz_l0_v2.py \
+  --input-file src/assets/motions/l0_v2/ground_1308_l0_v1_with_head.pkl \
+  --output-name ground_1308_l0_v1_with_head.npz \
+  --output-fps 50
 ```
 
-**Stage 1** trains recovery + coarse tracking from scratch:
+The converter replays the retargeted robot motion through MuJoCo forward kinematics and writes the fields used by the tracking `MotionLoader`, including joint states and body poses/velocities.
+
+If a recorded or retargeted NPZ has planted feet that float or tilt during stance, run the foot-contact stabilizer before using it as a reference:
 
 ```bash
-python scripts/train.py L0_V2-Stage-I-wo_estimation \
-  --motion-file="${MOTION_FILE}" \
-  --env.scene.num-envs="${NUM_ENVS}" \
-  --env.commands.motion.sampling-mode=adaptive \
-  --agent.logger=tensorboard \
-  --agent.max-iterations=30000 \
-  --agent.run-name=stage1
+python scripts/stabilize_foot_contact_l0_v2.py \
+  --in-file src/assets/motions/l0_v2/ground_1308_mimic_recorded.npz \
+  --out-file src/assets/motions/l0_v2/ground_1308_mimic_recorded_footfix.npz
 ```
 
-For pure tracking-only mimic training without fall-recovery resets or recovery rewards, use `L0_V2_mimic_wo_estimation`. It keeps the reduced actor observation and turns on the training-side sim2real actuator robustness path:
+This keeps genuine swing phases, but during stance it solves leg IK so the foot link is grounded and flat while preserving the original XY placement and yaw.
+
+### 3. Train
+
+The L0_V2 setup uses explicit TN-curve motor actuators and, for deployment-oriented runs, the `wo_estimation` actor observations (which remove `motion_anchor_pos_b` and `base_lin_vel` from the actor input). The explicit TN motor actuator clips PD torque by `min(constant_effort_limit, TN_curve(abs(joint_vel)))`.
+
+For pure tracking-only mimic training, use `L0_V2_mimic_wo_estimation`:
 
 ```bash
+cd unitree_rl_mjlab
+
 python scripts/train.py L0_V2_mimic_wo_estimation \
-  --motion-file="${MOTION_FILE}" \
-  --env.scene.num-envs="${NUM_ENVS}" \
+  --motion-file=src/assets/motions/l0_v2/ground_1308_l0_v1_with_head.npz \
+  --env.scene.num-envs=8192 \
   --env.commands.motion.sampling-mode=adaptive \
   --env.observations.actor.nan-policy=sanitize \
   --env.observations.critic.nan-policy=sanitize \
@@ -322,53 +302,13 @@ python scripts/train.py L0_V2_mimic_wo_estimation \
   --agent.run-name=mimic_woest
 ```
 
-**Stage 2** continues from a Stage 1 checkpoint and improves mixed recovery/tracking behavior. Set `STAGE1_RUN` to the Stage 1 run directory name under `logs/rsl_rl/l0_v2_tracking/`:
-
-```bash
-STAGE1_RUN="<stage1_run_dir_name>"
-
-python scripts/train.py L0_V2-Stage-II-wo_estimation \
-  --motion-file="${MOTION_FILE}" \
-  --env.scene.num-envs="${NUM_ENVS}" \
-  --env.commands.motion.sampling-mode=adaptive \
-  --env.observations.actor.nan-policy=sanitize \
-  --env.observations.critic.nan-policy=sanitize \
-  --agent.logger=tensorboard \
-  --agent.max-iterations=30000 \
-  --agent.resume=True \
-  --agent.load-run="${STAGE1_RUN}" \
-  --agent.load-checkpoint=model_<iter>.pt \
-  --agent.run-name=stage2
-```
-
-**Stage 3** is the flat-ground deployment stabilization task. `L0_V2-Stage-III-wo_estimation` keeps the Stage 2 mixed recovery/tracking reset setup, keeps `wo_estimation` and explicit TN motor limits, removes push/terrain randomization, and strengthens smooth-target/action plus root-settling penalties:
-
-```bash
-STAGE2_RUN="<stage2_run_dir_name>"
-
-python scripts/train.py L0_V2-Stage-III-wo_estimation \
-  --motion-file="${MOTION_FILE}" \
-  --env.scene.num-envs="${NUM_ENVS}" \
-  --env.commands.motion.sampling-mode=adaptive \
-  --env.observations.actor.nan-policy=sanitize \
-  --env.observations.critic.nan-policy=sanitize \
-  --agent.logger=tensorboard \
-  --agent.algorithm.learning-rate=3.0e-5 \
-  --agent.max-iterations=5000 \
-  --agent.resume=True \
-  --agent.load-run="${STAGE2_RUN}" \
-  --agent.load-checkpoint=model_<iter>.pt \
-  --agent.run-name=stage3 \
-  --resume-optimizer=False
-```
-
 Use TensorBoard to view the curves:
 
 ```bash
 tensorboard --logdir logs/rsl_rl/l0_v2_tracking
 ```
 
-The canonical L0_V2 registry contains two mimic tasks, three stages with full and `wo_estimation` actor variants, a distillation task, and a checkpoint/debug entry:
+The canonical L0_V2 registry contains mimic tasks, staged recovery/tracking tasks, a distillation task, and a checkpoint/debug entry:
 
 | Purpose | Task ID |
 | ------- | ------- |
@@ -401,35 +341,14 @@ Model path: `unitree_rl_mjlab/models/`
 > Although these policies demonstrate fall-resilient behavior in simulation, real-world execution may lead to unexpected dynamics, instability, or hardware stress.
 > Users are strongly advised to conduct careful validation in simulation before deploying to real robots. We assume no responsibility for any potential hardware damage resulting from improper use or deployment.
 
-## Inference (Play)
+## Play
 
-### Unitree G1 — 1307
-
-To visualize policy behavior in MuJoCo:
+Use the same task ID that was used for training the checkpoint. Example:
 
 ```bash
 cd unitree_rl_mjlab
-python scripts/play.py Unitree-G1-1307-Checkpoint \
-  --motion_file=src/assets/motions/g1/1307.npz \
-  --checkpoint_file=models/1307/1307.pt
-```
-
-### L0_V2
-
-Use the same task ID that was used for training the checkpoint. For reduced-actor checkpoints, use the `wo_estimation` tasks:
-
-| Stage | Play task |
-| ----- | --------- |
-| Stage 1 | `L0_V2-Stage-I-wo_estimation` |
-| Stage 2 | `L0_V2-Stage-II-wo_estimation` |
-| Stage 3 | `L0_V2-Stage-III-wo_estimation` |
-
-Example (replace the task id, run directory, and checkpoint as needed):
-
-```bash
-cd unitree_rl_mjlab
-python scripts/play.py L0_V2-Stage-II-wo_estimation \
-  --motion-file=src/assets/motions/l0_v2/dance1_subject2_feet_ground_best_mjlab_footlock_smooth.npz \
+python scripts/play.py L0_V2_mimic_wo_estimation \
+  --motion-file=src/assets/motions/l0_v2/ground_1308_l0_v1_with_head.npz \
   --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<run_dir>/model_<iter>.pt \
   --num-envs=1 \
   --device=cuda:0 \
@@ -444,25 +363,7 @@ unitree_rl_mjlab/logs/rsl_rl/temp/exported/policy.onnx
 unitree_rl_mjlab/logs/rsl_rl/temp/exported/motion.onnx
 ```
 
-### L0_V2 Evaluation
-
-Use the Python evaluator for checkpoint metrics. The `clean` mode removes perturbation events and terminations for tracking-quality measurement:
-
-```bash
-python scripts/eval_l0_v2_stage3_checkpoint.py \
-  --task-id=L0_V2-Stage-III-wo_estimation \
-  --motion-file=src/assets/motions/l0_v2/dance1_subject2_cleaned.npz \
-  --checkpoint-file=logs/rsl_rl/l0_v2_tracking/<run_dir>/model_<iter>.pt \
-  --out-dir=logs/l0_v2_eval/<run_dir>_clean \
-  --mode=clean \
-  --num-envs=64 \
-  --steps=500 \
-  --device=cuda:0
-```
-
-Use `robust` mode to keep the robustness events from the task config (set `--mode=robust`).
-
-### L0_V2 Sim2Sim
+## Sim2Sim
 
 Use `scripts/sim2sim_l0_v2.py` with the split policy/reference ONNX layout. `policy.onnx` contains the actor and deployment metadata; `motion.onnx` contains the reference motion sampled by `time_step`. Running `scripts/play.py` on a trained tracking checkpoint writes this split pair under `logs/rsl_rl/temp/exported/`.
 
@@ -487,24 +388,6 @@ python scripts/sim2sim_l0_v2.py \
   --no-target-rate-limit \
   --viewer
 ```
-
-Recovery-state sim2sim, also with TN limits:
-
-```bash
-python scripts/sim2sim_l0_v2.py \
-  --policy-path="${POLICY_ONNX}" \
-  --motion-path="${MOTION_ONNX}" \
-  --xml-path="${XML_PATH}" \
-  --init-mode=recovery_state \
-  --recovery-init-file=src/assets/motions/l0_v2/robot_init_states_8192.pth \
-  --recovery-state-id=0 \
-  --duration-s=60 \
-  --tn-limits \
-  --no-target-rate-limit \
-  --viewer
-```
-
-To compare against a looser sim2sim without TN-curve clipping, remove `--tn-limits`.
 
 Common sim2sim options:
 
