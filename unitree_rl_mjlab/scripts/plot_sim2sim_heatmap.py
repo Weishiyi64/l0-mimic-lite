@@ -49,19 +49,19 @@ JOINT_NAMES_MJ = [
 
 _TORQUE_LIMITS = {
     "hip_pitch": 36.0, "hip_roll": 27.0, "hip_yaw": 12.5,
-    "knee": 36.0, "ankle_pitch": 24.5, "ankle_roll": 12.0,
+    "knee": 36.0, "ankle_pitch": 14.0, "ankle_roll": 12.0,
     "shoulder_pitch": 5.5, "shoulder_roll": 5.5, "elbow_roll": 5.5,
     "neck_yaw": 12.0, "neck_pitch": 12.0, "neck_roll": 12.0,
 }
 
 _MOTOR_SPEED_LIMITS_RAD_S = {
-    "DM4340P": 3.768, "PA431040": 8.587, "RS05": 51.313,
+    "DM4340P": 3.768, "RS00": 32.777, "RS05": 51.313,
     "4310P": 25.12, "EC2806": 21.666, "RS06": 53.407,
 }
 
 _JOINT_MOTOR_TYPES = {
     "hip_pitch": "RS06", "knee": "RS06", "hip_roll": "DM4340P",
-    "hip_yaw": "4310P", "ankle_pitch": "PA431040", "ankle_roll": "EC2806",
+    "hip_yaw": "4310P", "ankle_pitch": "RS00", "ankle_roll": "EC2806",
     "shoulder_pitch": "RS05", "shoulder_roll": "RS05", "elbow_roll": "RS05",
     "neck_yaw": "EC2806", "neck_pitch": "EC2806", "neck_roll": "EC2806",
 }

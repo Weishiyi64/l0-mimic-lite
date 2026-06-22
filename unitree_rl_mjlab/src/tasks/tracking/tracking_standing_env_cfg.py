@@ -379,20 +379,15 @@ def make_tracking_standing_env_cfg_l0_v2_stage_I() -> ManagerBasedRlEnvCfg:
   motion_cmd = cfg.commands["motion"]
   assert isinstance(motion_cmd, MotionStandingCommandCfg)
 
-  motion_cmd.tracking_standing_weight = (0.2, 0.8)
-  motion_cmd.tracking_standing_weight_initial = (0.5, 0.5)
+  motion_cmd.tracking_standing_weight = (1.0, 1.0)
+  motion_cmd.tracking_standing_weight_initial = None
   motion_cmd.tracking_curriculum_body_pos_threshold = 0.25
   motion_cmd.tracking_curriculum_anchor_pos_threshold = 0.4
   motion_cmd.tracking_curriculum_weight_step = 5.0e-6
   motion_cmd.recovery_front_up_weight = 0.5
   motion_cmd.recovery_front_up_threshold = 0.5
   motion_cmd.recovery_roll_success_threshold = 0.5
-  motion_cmd.recovery_roll_body_names = (
-    "base_link",
-    "neck_roll_link",
-    "left_knee_link",
-    "right_knee_link",
-  )
+  motion_cmd.recovery_roll_body_names = ()
   motion_cmd.upper_body_height_body_names = (
     "neck_roll_link",
     "left_shoulder_roll_link",
