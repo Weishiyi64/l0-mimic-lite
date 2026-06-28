@@ -18,6 +18,7 @@ import argparse
 import re
 import sys
 import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +45,39 @@ CONTROL_DEC = 4
 CONTROL_DT = SIM_DT * CONTROL_DEC
 NUM_ACTIONS = 21
 GHOST_RGBA = np.array([0.3, 0.7, 1.0, 0.5], dtype=np.float32)
+COM_RGBA = np.array([1.0, 0.1, 0.05, 0.95], dtype=np.float32)
+SUPPORT_RGBA = np.array([0.1, 1.0, 0.2, 0.9], dtype=np.float32)
+SUPPORT_POINT_RGBA = np.array([0.2, 1.0, 0.35, 0.8], dtype=np.float32)
+FOOT_CENTER_RGBA = np.array([1.0, 0.85, 0.05, 0.9], dtype=np.float32)
+FOOT_CENTER_POINT_RGBA = np.array([1.0, 0.95, 0.25, 0.9], dtype=np.float32)
+OVERLAY_Z = 0.012
+TRAINING_INIT_ROOT_POS_NOISE = np.array([0.05, 0.05, 0.01], dtype=np.float64)
+TRAINING_INIT_ROOT_RPY_NOISE = np.array([0.1, 0.1, 0.2], dtype=np.float64)
+TRAINING_INIT_ROOT_LIN_VEL_NOISE = np.array([0.5, 0.5, 0.2], dtype=np.float64)
+TRAINING_INIT_ROOT_ANG_VEL_NOISE = np.array([0.52, 0.52, 0.78], dtype=np.float64)
+TRAINING_INIT_JOINT_NOISE = 0.1
+SIM2REAL_BASE_COM_RANGE = np.array(
+    [(-0.05, 0.025), (-0.05, 0.05), (-0.05, 0.05)], dtype=np.float64)
+SIM2REAL_BASE_MASS_SCALE_RANGE = (0.8, 1.2)
+SIM2REAL_ENCODER_BIAS_RANGE = (-0.01, 0.01)
+SIM2REAL_FOOT_FRICTION_RANGE = (0.3, 1.2)
+SIM2REAL_PD_GAIN_RANGE = (0.95, 1.05)
+SIM2REAL_DELAY_LAG_RANGE = (0, 5)
+SIM2REAL_TN_TORQUE_SCALE_RANGE = (0.95, 1.05)
+MIMIC_WO_LEG_PD_GAIN_RANGE = (0.8, 1.2)
+MIMIC_WO_LEG_DELAY_LAG_RANGE = (0, 8)
+MIMIC_WO_LEG_ENCODER_BIAS_RANGE = (-0.05, 0.05)
+MIMIC_WO_LEG_TN_TORQUE_SCALE_RANGE = (0.8, 1.0)
+MIMIC_WO_LEG_JOINT_FRICTION_RANGE = (0.01, 0.3)
+MIMIC_WO_LEG_ARMATURE_RANGE = (0.8, 1.2)
+LEG_JOINT_PATTERNS = (
+    r".*_hip_pitch_joint",
+    r".*_hip_roll_joint",
+    r".*_hip_yaw_joint",
+    r".*_knee_joint",
+    r".*_ankle_pitch_joint",
+    r".*_ankle_roll_joint",
+)
 
 JOINT_NAMES_MJ = [
     "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint",
@@ -101,6 +135,19 @@ class HeatmapLogs:
     torques: np.ndarray
     velocities: np.ndarray
 
+@dataclass
+class DomainRandomization:
+    base_com_offset: np.ndarray
+    base_mass_scale: float
+    foot_friction: float
+    encoder_bias_isaac: np.ndarray
+    kp_scale_mj: np.ndarray
+    kd_scale_mj: np.ndarray
+    actuator_lag_steps_mj: np.ndarray
+    tn_torque_scale_mj: np.ndarray
+    leg_joint_friction: np.ndarray
+    leg_joint_armature_scale: np.ndarray
+
 @dataclass(frozen=True)
 class OnnxPaths:
     policy_path: Path
@@ -119,6 +166,116 @@ def _isaac_to_mj(v: np.ndarray, j_i: list[str], j_m: list[str]) -> np.ndarray:
 
 def _mj_to_isaac(v: np.ndarray, j_i: list[str], j_m: list[str]) -> np.ndarray:
     return np.array([v[j_m.index(j)] for j in j_i], dtype=np.float32)
+
+def _leg_joint_mask(joint_names: Iterable[str]) -> np.ndarray:
+    return np.array(
+        [
+            any(re.fullmatch(pattern, name) for pattern in LEG_JOINT_PATTERNS)
+            for name in joint_names
+        ],
+        dtype=bool,
+    )
+
+def _apply_startup_randomization(mj: mujoco.MjModel, rng) -> tuple[np.ndarray, float, float]:
+    base_com_offset = rng.uniform(
+        SIM2REAL_BASE_COM_RANGE[:, 0],
+        SIM2REAL_BASE_COM_RANGE[:, 1],
+    )
+    base_mass_scale = float(rng.uniform(*SIM2REAL_BASE_MASS_SCALE_RANGE))
+    base_id = mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_BODY, "base_link")
+    if base_id >= 0:
+        mj.body_ipos[base_id] += base_com_offset
+        mj.body_mass[base_id] *= base_mass_scale
+        mj.body_inertia[base_id] *= base_mass_scale
+
+    foot_friction = float(rng.uniform(*SIM2REAL_FOOT_FRICTION_RANGE))
+    for geom_id in range(mj.ngeom):
+        name = mujoco.mj_id2name(mj, mujoco.mjtObj.mjOBJ_GEOM, geom_id) or ""
+        if re.fullmatch(r"(left|right)_ankle_roll_link_collision", name):
+            mj.geom_friction[geom_id, 0] = foot_friction
+
+    return base_com_offset, base_mass_scale, foot_friction
+
+def _apply_leg_dof_randomization(mj: mujoco.MjModel, rng) -> tuple[np.ndarray, np.ndarray]:
+    leg_mask = _leg_joint_mask(JOINT_NAMES_MJ)
+    friction = np.zeros(NUM_ACTIONS, dtype=np.float64)
+    armature_scale = np.ones(NUM_ACTIONS, dtype=np.float64)
+    friction[leg_mask] = rng.uniform(
+        *MIMIC_WO_LEG_JOINT_FRICTION_RANGE, int(leg_mask.sum()))
+    armature_scale[leg_mask] = rng.uniform(
+        *MIMIC_WO_LEG_ARMATURE_RANGE, int(leg_mask.sum()))
+    for joint_index, is_leg in enumerate(leg_mask):
+        if not is_leg:
+            continue
+        dof_index = 6 + joint_index
+        mj.dof_frictionloss[dof_index] = friction[joint_index]
+        mj.dof_armature[dof_index] *= armature_scale[joint_index]
+    return friction, armature_scale
+
+def _sample_domain_randomization(
+    mj: mujoco.MjModel,
+    bundle: PolicyBundle,
+    rng,
+) -> DomainRandomization:
+    base_com_offset, base_mass_scale, foot_friction = _apply_startup_randomization(mj, rng)
+    leg_joint_friction, leg_joint_armature_scale = _apply_leg_dof_randomization(mj, rng)
+    num_joints = len(JOINT_NAMES_MJ)
+    kp_scale = rng.uniform(*SIM2REAL_PD_GAIN_RANGE, num_joints).astype(np.float64)
+    kd_scale = rng.uniform(*SIM2REAL_PD_GAIN_RANGE, num_joints).astype(np.float64)
+    tn_torque_scale = rng.uniform(
+        *SIM2REAL_TN_TORQUE_SCALE_RANGE, num_joints).astype(np.float64)
+    actuator_lag_steps = np.full(
+        num_joints,
+        int(rng.integers(SIM2REAL_DELAY_LAG_RANGE[0], SIM2REAL_DELAY_LAG_RANGE[1] + 1)),
+        dtype=np.int64,
+    )
+
+    encoder_bias_isaac = rng.uniform(
+        *SIM2REAL_ENCODER_BIAS_RANGE, len(bundle.joint_names)).astype(np.float32)
+
+    leg_mask_mj = _leg_joint_mask(JOINT_NAMES_MJ)
+    kp_scale[leg_mask_mj] = rng.uniform(
+        *MIMIC_WO_LEG_PD_GAIN_RANGE, int(leg_mask_mj.sum()))
+    kd_scale[leg_mask_mj] = rng.uniform(
+        *MIMIC_WO_LEG_PD_GAIN_RANGE, int(leg_mask_mj.sum()))
+    tn_torque_scale[leg_mask_mj] = rng.uniform(
+        *MIMIC_WO_LEG_TN_TORQUE_SCALE_RANGE, int(leg_mask_mj.sum()))
+    actuator_lag_steps[leg_mask_mj] = int(
+        rng.integers(MIMIC_WO_LEG_DELAY_LAG_RANGE[0], MIMIC_WO_LEG_DELAY_LAG_RANGE[1] + 1)
+    )
+
+    leg_mask_isaac = _leg_joint_mask(bundle.joint_names)
+    encoder_bias_isaac[leg_mask_isaac] = rng.uniform(
+        *MIMIC_WO_LEG_ENCODER_BIAS_RANGE,
+        int(leg_mask_isaac.sum()),
+    ).astype(np.float32)
+
+    return DomainRandomization(
+        base_com_offset=base_com_offset,
+        base_mass_scale=base_mass_scale,
+        foot_friction=foot_friction,
+        encoder_bias_isaac=encoder_bias_isaac,
+        kp_scale_mj=kp_scale,
+        kd_scale_mj=kd_scale,
+        actuator_lag_steps_mj=actuator_lag_steps,
+        tn_torque_scale_mj=tn_torque_scale,
+        leg_joint_friction=leg_joint_friction,
+        leg_joint_armature_scale=leg_joint_armature_scale,
+    )
+
+def _disabled_domain_randomization(bundle: PolicyBundle) -> DomainRandomization:
+    return DomainRandomization(
+        base_com_offset=np.zeros(3, dtype=np.float64),
+        base_mass_scale=1.0,
+        foot_friction=float("nan"),
+        encoder_bias_isaac=np.zeros(len(bundle.joint_names), dtype=np.float32),
+        kp_scale_mj=np.ones(NUM_ACTIONS, dtype=np.float64),
+        kd_scale_mj=np.ones(NUM_ACTIONS, dtype=np.float64),
+        actuator_lag_steps_mj=np.zeros(NUM_ACTIONS, dtype=np.int64),
+        tn_torque_scale_mj=np.ones(NUM_ACTIONS, dtype=np.float64),
+        leg_joint_friction=np.zeros(NUM_ACTIONS, dtype=np.float64),
+        leg_joint_armature_scale=np.ones(NUM_ACTIONS, dtype=np.float64),
+    )
 
 def _qc(q: np.ndarray) -> np.ndarray:
     return np.array([q[0], -q[1], -q[2], -q[3]], dtype=np.float64)
@@ -215,15 +372,17 @@ def _tn_torque_limit_for_joint(name: str, joint_vel: float) -> float:
 def _clip_torque_with_constant_limits(
     torque: np.ndarray,
     joint_names: Iterable[str],
+    torque_scale: np.ndarray,
 ) -> np.ndarray:
     limits = np.array([_torque_limit_for_joint(name) for name in joint_names],
-                      dtype=np.float64)
+                      dtype=np.float64) * torque_scale
     return np.clip(torque, -limits, limits)
 
 def _clip_torque_with_tn_limits(
     torque: np.ndarray,
     joint_vel: np.ndarray,
     joint_names: Iterable[str],
+    torque_scale: np.ndarray,
 ) -> np.ndarray:
     joint_names = tuple(joint_names)
     if torque.shape != joint_vel.shape:
@@ -233,8 +392,11 @@ def _clip_torque_with_tn_limits(
         )
     limits = np.array(
         [
-            min(_tn_torque_limit_for_joint(name, vel), _torque_limit_for_joint(name))
-            for name, vel in zip(joint_names, joint_vel, strict=True)
+            min(
+                _tn_torque_limit_for_joint(name, vel) * scale,
+                _torque_limit_for_joint(name) * scale,
+            )
+            for name, vel, scale in zip(joint_names, joint_vel, torque_scale, strict=True)
         ],
         dtype=np.float64,
     )
@@ -246,10 +408,11 @@ def _clip_torque_for_sim2sim(
     joint_names: Iterable[str],
     *,
     use_tn_limits: bool,
+    torque_scale: np.ndarray,
 ) -> np.ndarray:
     if use_tn_limits:
-        return _clip_torque_with_tn_limits(torque, joint_vel, joint_names)
-    return _clip_torque_with_constant_limits(torque, joint_names)
+        return _clip_torque_with_tn_limits(torque, joint_vel, joint_names, torque_scale)
+    return _clip_torque_with_constant_limits(torque, joint_names, torque_scale)
 
 def _motor_velocity_limit_for_joint(name: str) -> float:
     from src.assets.robots.l0_v2.l0_v2_constants import L0_V2_ACTION_VELOCITY_LIMIT
@@ -276,6 +439,150 @@ def _select_target_position(
     if not target_rate_limit:
         return desired.copy()
     return _rate_limit_target_position(desired, previous, velocity_limits, dt)
+
+def _make_target_delay_queues(target: np.ndarray, lag_steps: np.ndarray):
+    return [
+        deque([float(value)] * (int(lag) + 1), maxlen=int(lag) + 1)
+        for value, lag in zip(target, lag_steps, strict=True)
+    ]
+
+def _delayed_target_position(target: np.ndarray, target_queues) -> np.ndarray:
+    delayed = np.empty_like(target)
+    for joint_id, queue in enumerate(target_queues):
+        queue.append(float(target[joint_id]))
+        delayed[joint_id] = queue[0]
+    return delayed
+
+def _range_str(values) -> str:
+    return "(" + ", ".join(f"{float(v):.3g}" for v in values) + ")"
+
+def _array_range_str(values: np.ndarray) -> str:
+    return "[" + ", ".join(_range_str(row) for row in values) + "]"
+
+def _sample_range_str(values: np.ndarray) -> str:
+    return f"[{float(values.min()):.3f}, {float(values.max()):.3f}]"
+
+def _robot_com(mj: mujoco.MjModel, d: mujoco.MjData) -> np.ndarray:
+    masses = mj.body_mass[1:]
+    total_mass = float(np.sum(masses))
+    if total_mass <= 0.0:
+        return d.xpos[mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_BODY, "base_link")].copy()
+    return (d.xipos[1:] * masses[:, None]).sum(axis=0) / total_mass
+
+def _foot_pressure_average_points(
+    mj: mujoco.MjModel,
+    d: mujoco.MjData,
+    foot_geom_ids_by_side: dict[str, set[int]],
+    floor_geom_id: int,
+) -> np.ndarray:
+    weighted_points = {
+        side: np.zeros(3, dtype=np.float64)
+        for side, geom_ids in foot_geom_ids_by_side.items()
+        if geom_ids
+    }
+    normal_forces = {side: 0.0 for side in weighted_points}
+    contact_points = {side: [] for side in weighted_points}
+    contact_force = np.zeros(6, dtype=np.float64)
+
+    for contact_id in range(d.ncon):
+        contact = d.contact[contact_id]
+        geom_pair = {int(contact.geom1), int(contact.geom2)}
+        if floor_geom_id not in geom_pair:
+            continue
+        for side, geom_ids in foot_geom_ids_by_side.items():
+            if not (geom_pair & geom_ids):
+                continue
+            p = np.array(contact.pos, dtype=np.float64)
+            p[2] = OVERLAY_Z
+            contact_points[side].append(p)
+            mujoco.mj_contactForce(mj, d, contact_id, contact_force)
+            normal_force = max(float(contact_force[0]), 0.0)
+            if normal_force <= 1e-6:
+                continue
+            weighted_points[side] += p * normal_force
+            normal_forces[side] += normal_force
+
+    points = []
+    for side in ("left", "right"):
+        total_force = normal_forces.get(side, 0.0)
+        if total_force > 1e-6:
+            points.append(weighted_points[side] / total_force)
+        elif contact_points.get(side):
+            points.append(np.mean(contact_points[side], axis=0))
+    return np.array(points, dtype=np.float64)
+
+def _foot_center_points(
+    d: mujoco.MjData,
+    foot_geom_ids_by_side: dict[str, set[int]],
+) -> np.ndarray:
+    points = []
+    for side in ("left", "right"):
+        geom_ids = sorted(foot_geom_ids_by_side.get(side, set()))
+        if not geom_ids:
+            continue
+        p = np.mean(d.geom_xpos[geom_ids], axis=0)
+        p[2] = OVERLAY_Z + 0.01
+        points.append(p)
+    return np.array(points, dtype=np.float64)
+
+def _scene_has_room(scene) -> bool:
+    return scene.ngeom < len(scene.geoms)
+
+def _add_sphere(scene, pos: np.ndarray, radius: float, rgba: np.ndarray) -> None:
+    if not _scene_has_room(scene):
+        return
+    mujoco.mjv_initGeom(
+        scene.geoms[scene.ngeom],
+        mujoco.mjtGeom.mjGEOM_SPHERE,
+        np.array([radius, radius, radius], dtype=np.float64),
+        pos.astype(np.float64),
+        np.eye(3, dtype=np.float64).reshape(-1),
+        rgba,
+    )
+    scene.ngeom += 1
+
+def _add_segment(scene, start: np.ndarray, end: np.ndarray, width: float, rgba: np.ndarray) -> None:
+    if not _scene_has_room(scene):
+        return
+    mujoco.mjv_connector(
+        scene.geoms[scene.ngeom],
+        mujoco.mjtGeom.mjGEOM_CYLINDER,
+        width,
+        start.astype(np.float64),
+        end.astype(np.float64),
+    )
+    scene.geoms[scene.ngeom].rgba[:] = rgba
+    scene.ngeom += 1
+
+def _draw_balance_overlay(
+    scene,
+    mj: mujoco.MjModel,
+    d: mujoco.MjData,
+    foot_geom_ids_by_side: dict[str, set[int]],
+    floor_geom_id: int,
+) -> None:
+    com = _robot_com(mj, d)
+    com_projection = com.copy()
+    com_projection[2] = OVERLAY_Z
+    _add_sphere(scene, com_projection, 0.025, COM_RGBA)
+    _add_segment(scene, com, com_projection, 0.006, COM_RGBA)
+
+    support = _foot_pressure_average_points(
+        mj,
+        d,
+        foot_geom_ids_by_side,
+        floor_geom_id,
+    )
+    for point in support:
+        _add_sphere(scene, point, 0.015, SUPPORT_POINT_RGBA)
+    if support.shape[0] == 2:
+        _add_segment(scene, support[0], support[1], 0.008, SUPPORT_RGBA)
+
+    foot_centers = _foot_center_points(d, foot_geom_ids_by_side)
+    for point in foot_centers:
+        _add_sphere(scene, point, 0.014, FOOT_CENTER_POINT_RGBA)
+    if foot_centers.shape[0] == 2:
+        _add_segment(scene, foot_centers[0], foot_centers[1], 0.006, FOOT_CENTER_RGBA)
 
 def _apply_joint_velocity_hard_limit(
     qvel: np.ndarray,
@@ -451,14 +758,54 @@ def run_policy_actions(bundle: PolicyBundle, obs: np.ndarray, time_step: int) ->
 
 # ── Init state helpers ───────────────────────────────────────────────────────
 
-def _init_from_motion(root_pos, root_quat, rng, noise_pos, noise):
+def _init_from_source(
+    root_pos,
+    root_quat,
+    rng,
+    noise_pos,
+    noise,
+    joint_noise,
+    init_randomization: bool = True,
+):
     _, _, yaw = _euler(root_quat)
-    rpy = rng.uniform(-noise, noise, 3)
+    pos_noise = (
+        TRAINING_INIT_ROOT_POS_NOISE
+        if noise_pos is None
+        else np.full(3, noise_pos, dtype=np.float64)
+    )
+    rpy_noise = (
+        TRAINING_INIT_ROOT_RPY_NOISE
+        if noise is None
+        else np.full(3, noise, dtype=np.float64)
+    )
+    joint_noise = TRAINING_INIT_JOINT_NOISE if joint_noise is None else joint_noise
+    if not init_randomization:
+        pos_noise = np.zeros(3, dtype=np.float64)
+        rpy_noise = np.zeros(3, dtype=np.float64)
+        joint_noise = 0.0
+
+    rpy = rng.uniform(-rpy_noise, rpy_noise, 3)
     rpy[2] += yaw
+    if init_randomization:
+        root_vel = np.concatenate([
+            rng.uniform(
+                -TRAINING_INIT_ROOT_LIN_VEL_NOISE,
+                TRAINING_INIT_ROOT_LIN_VEL_NOISE,
+                3,
+            ),
+            rng.uniform(
+                -TRAINING_INIT_ROOT_ANG_VEL_NOISE,
+                TRAINING_INIT_ROOT_ANG_VEL_NOISE,
+                3,
+            ),
+        ])
+    else:
+        root_vel = np.zeros(6, dtype=np.float64)
     return (
-        root_pos + rng.uniform(-noise_pos, noise_pos, 3),
+        root_pos + rng.uniform(-pos_noise, pos_noise, 3),
         _quat_euler(*rpy),
-        rng.uniform(-noise, noise, NUM_ACTIONS),
+        root_vel,
+        rng.uniform(-joint_noise, joint_noise, NUM_ACTIONS),
     )
 
 def _load_recovery(file: Path, rng, state_id=None):
@@ -499,32 +846,63 @@ def run(args):
     d = mujoco.MjData(mj)
     mj.opt.timestep = SIM_DT
     bid = mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_BODY, "base_link")
+    floor_geom_id = mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_GEOM, "floor")
+    foot_geom_ids_by_side = {"left": set(), "right": set()}
+    for geom_id in range(mj.ngeom):
+        geom_name = mujoco.mj_id2name(mj, mujoco.mjtObj.mjOBJ_GEOM, geom_id) or ""
+        match = re.fullmatch(r"(left|right)_foot\d+_collision", geom_name)
+        if match:
+            foot_geom_ids_by_side[match.group(1)].add(geom_id)
 
-    rng = np.random.default_rng(args.seed)
+    seed = args.seed
+    if seed is None:
+        seed = int(np.random.SeedSequence().entropy)
+    rng = np.random.default_rng(seed)
+    if args.sim2real_randomization:
+        domain_rand = _sample_domain_randomization(mj, b, rng)
+    else:
+        domain_rand = _disabled_domain_randomization(b)
+    effective_init_randomization = args.init_randomization and args.sim2real_randomization
     start = max(0, args.start_step)
     m0 = run_motion_reference(b, start)
     rp0, rq0 = m0[2][0, 0], m0[3][0, 0]
 
     rec_id = None
     if args.init_mode == "recovery_state":
-        rec_id, rs, jp = _load_recovery(
+        rec_id, rs, _jp = _load_recovery(
             _resolve(args.recovery_init_file), rng, args.recovery_state_id)
-        jp_mj = _isaac_to_mj(jp.astype(np.float32), b.joint_names, JOINT_NAMES_MJ)
         rp = rs[:3].copy(); rp[:2] = rp0[:2]
-        d.qpos[:] = np.concatenate([rp, rs[3:7], jp_mj])
-        d.qvel[:] = np.concatenate([rs[7:13], np.zeros(NUM_ACTIONS)])
+        ip, iq, iv, ij = _init_from_source(
+            rp,
+            rs[3:7],
+            rng,
+            args.noise_pos,
+            args.noise,
+            args.joint_noise,
+            effective_init_randomization,
+        )
+        d.qpos[:] = np.concatenate([ip, iq, ij])
+        d.qvel[:] = np.concatenate([iv, np.zeros(NUM_ACTIONS)])
     else:
-        ip, iq, ij = _init_from_motion(rp0, rq0, rng, args.noise_pos, args.noise)
+        ip, iq, iv, ij = _init_from_source(
+            rp0,
+            rq0,
+            rng,
+            args.noise_pos,
+            args.noise,
+            args.joint_noise,
+            effective_init_randomization,
+        )
         d.qpos[:] = np.concatenate([
             ip, iq,
-            _isaac_to_mj(m0[0][0], b.joint_names, JOINT_NAMES_MJ) + ij,
+            ij,
         ])
-        d.qvel[:] = 0
+        d.qvel[:] = np.concatenate([iv, np.zeros(NUM_ACTIONS)])
     mujoco.mj_forward(mj, d)
 
     dq = _isaac_to_mj(b.default_pos, b.joint_names, JOINT_NAMES_MJ)
-    kp = _isaac_to_mj(b.stiffness, b.joint_names, JOINT_NAMES_MJ)
-    kd = _isaac_to_mj(b.damping, b.joint_names, JOINT_NAMES_MJ)
+    kp = _isaac_to_mj(b.stiffness, b.joint_names, JOINT_NAMES_MJ) * domain_rand.kp_scale_mj
+    kd = _isaac_to_mj(b.damping, b.joint_names, JOINT_NAMES_MJ) * domain_rand.kd_scale_mj
     vl = np.array([_motor_velocity_limit_for_joint(j) for j in JOINT_NAMES_MJ],
                   dtype=np.float64)
 
@@ -559,12 +937,72 @@ def run(args):
         ghost_pert = mujoco.MjvPerturb()
 
     tgt = d.qpos[7:].copy()
+    target_queues = _make_target_delay_queues(tgt, domain_rand.actuator_lag_steps_mj)
     act = np.zeros(NUM_ACTIONS, np.float32)
 
     vctx = mujoco.viewer.launch_passive(mj, d) if args.viewer else None
     viewer = vctx.__enter__() if vctx else None
 
-    print(f"init_mode={args.init_mode}  pol={pol_path.name}")
+    print(f"init_mode={args.init_mode}  pol={pol_path.name}  seed={seed}")
+    if not effective_init_randomization:
+        print("  init_randomization=disabled")
+    leg_mask_mj = _leg_joint_mask(JOINT_NAMES_MJ)
+    leg_delay = np.unique(domain_rand.actuator_lag_steps_mj[leg_mask_mj])
+    if not args.sim2real_randomization:
+        print("  sim2real_profile=disabled")
+        print("    base_com_offset=(0, 0, 0) base_mass_scale=1 foot_friction=xml")
+        print("    leg_joint_randomization=disabled")
+        print("    pd_gain_scale=1 actuator_delay=0 tn_torque_scale=1 encoder_bias=0")
+    else:
+        print("  sim2real_profile=wo_estimation global_randomization:")
+        print(
+            "    base_com_offset "
+            f"range={_array_range_str(SIM2REAL_BASE_COM_RANGE)} "
+            f"sample={_range_str(domain_rand.base_com_offset)}"
+        )
+        print(
+            "    base_mass_scale "
+            f"range={_range_str(SIM2REAL_BASE_MASS_SCALE_RANGE)} "
+            f"sample={domain_rand.base_mass_scale:.3f}"
+        )
+        print(
+            "    foot_friction "
+            f"range={_range_str(SIM2REAL_FOOT_FRICTION_RANGE)} "
+            f"sample={domain_rand.foot_friction:.3f}"
+        )
+        print("  leg_joint_randomization:")
+        print(
+            "    pd_gain_scale "
+            f"range={_range_str(MIMIC_WO_LEG_PD_GAIN_RANGE)} "
+            f"kp_sample={_sample_range_str(domain_rand.kp_scale_mj[leg_mask_mj])} "
+            f"kd_sample={_sample_range_str(domain_rand.kd_scale_mj[leg_mask_mj])}"
+        )
+        print(
+            "    actuator_delay "
+            f"range={MIMIC_WO_LEG_DELAY_LAG_RANGE} "
+            f"sample={leg_delay.tolist()}"
+        )
+        print(
+            "    tn_torque_scale "
+            f"range={_range_str(MIMIC_WO_LEG_TN_TORQUE_SCALE_RANGE)} "
+            f"sample={_sample_range_str(domain_rand.tn_torque_scale_mj[leg_mask_mj])}"
+        )
+        print(
+            "    joint_friction "
+            f"range={_range_str(MIMIC_WO_LEG_JOINT_FRICTION_RANGE)} "
+            f"sample={_sample_range_str(domain_rand.leg_joint_friction[leg_mask_mj])}"
+        )
+        print(
+            "    armature_scale "
+            f"range={_range_str(MIMIC_WO_LEG_ARMATURE_RANGE)} "
+            f"sample={_sample_range_str(domain_rand.leg_joint_armature_scale[leg_mask_mj])}"
+        )
+        leg_mask_isaac = _leg_joint_mask(b.joint_names)
+        print(
+            "    encoder_bias "
+            f"range={_range_str(MIMIC_WO_LEG_ENCODER_BIAS_RANGE)} "
+            f"sample={_sample_range_str(domain_rand.encoder_bias_isaac[leg_mask_isaac])}"
+        )
     if rec_id is not None:
         print(f"  recovery_state_id={rec_id}")
 
@@ -573,12 +1011,14 @@ def run(args):
             mt = start + t
             t0 = time.time()
             for _ in range(CONTROL_DEC):
-                tau = _pd(tgt, d.qpos[7:], kp, np.zeros(NUM_ACTIONS), d.qvel[6:], kd)
+                delayed_tgt = _delayed_target_position(tgt, target_queues)
+                tau = _pd(delayed_tgt, d.qpos[7:], kp, np.zeros(NUM_ACTIONS), d.qvel[6:], kd)
                 d.ctrl[:] = _clip_torque_for_sim2sim(
                     tau,
                     d.qvel[6:],
                     JOINT_NAMES_MJ,
                     use_tn_limits=args.tn_limits,
+                    torque_scale=domain_rand.tn_torque_scale_mj,
                 )
                 mujoco.mj_step(mj, d)
                 if args.hard_joint_velocity_limit:
@@ -595,7 +1035,10 @@ def run(args):
             abp = _qri(rq, rbp[0] - rp)
             abo = _q6d(_qm(_qc(rq), rbq[0]))
             lv, av = _sensor(mj, d, "imu_lin_vel"), _sensor(mj, d, "imu_ang_vel")
-            jp_i = _mj_to_isaac(d.qpos[7:], b.joint_names, JOINT_NAMES_MJ)
+            jp_i = (
+                _mj_to_isaac(d.qpos[7:], b.joint_names, JOINT_NAMES_MJ)
+                + domain_rand.encoder_bias_isaac
+            )
             jv_i = _mj_to_isaac(d.qvel[6:], b.joint_names, JOINT_NAMES_MJ)
 
             obs = np.zeros(b.obs_dim, np.float32)
@@ -630,16 +1073,23 @@ def run(args):
 
             if viewer:
                 viewer.cam.lookat[:] = rp
-                # Draw ghost in interactive viewer
-                if ghost_data is not None and hasattr(viewer, "user_scn"):
+                if hasattr(viewer, "user_scn"):
                     viewer.user_scn.ngeom = 0
-                    mujoco.mjv_addGeoms(
-                        mj, ghost_data, ghost_opt, ghost_pert,
-                        mujoco.mjtCatBit.mjCAT_DYNAMIC.value,
+                    if ghost_data is not None:
+                        mujoco.mjv_addGeoms(
+                            mj, ghost_data, ghost_opt, ghost_pert,
+                            mujoco.mjtCatBit.mjCAT_DYNAMIC.value,
+                            viewer.user_scn,
+                        )
+                        for i in range(viewer.user_scn.ngeom):
+                            viewer.user_scn.geoms[i].rgba[:] = GHOST_RGBA
+                    _draw_balance_overlay(
                         viewer.user_scn,
+                        mj,
+                        d,
+                        foot_geom_ids_by_side,
+                        floor_geom_id,
                     )
-                    for i in range(viewer.user_scn.ngeom):
-                        viewer.user_scn.geoms[i].rgba[:] = GHOST_RGBA
                 viewer.sync()
                 if not viewer.is_running():
                     break
@@ -658,11 +1108,16 @@ def run(args):
                     )
                     for i in range(ghost_start, scene.ngeom):
                         scene.geoms[i].rgba[:] = GHOST_RGBA
+                _draw_balance_overlay(
+                    scene,
+                    mj,
+                    d,
+                    foot_geom_ids_by_side,
+                    floor_geom_id,
+                )
                 writer.append_data(renderer.render())
                 scene.ngeom = ghost_start
 
-            if t % 50 == 0:
-                print(f"  step {t:4d}  root_z={rp[2]:.3f}")
     finally:
         if vctx: vctx.__exit__(None, None, None)
         if writer: writer.close()
@@ -698,29 +1153,85 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--fps", type=int, default=50)
-    p.add_argument("--seed", type=int, default=41)
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Random seed. Default samples a fresh seed each run.",
+    )
     p.add_argument("--init-mode", choices=("motion_start", "recovery_state"),
                    default="motion_start")
     p.add_argument("--recovery-init-file", type=Path, default=DEFAULT_RECOVERY_FILE)
     p.add_argument("--recovery-state-id", type=int)
+    p.add_argument(
+        "--init-randomization",
+        dest="init_randomization",
+        action="store_true",
+        help="Enable randomized initial root pose/velocity and joint pose.",
+    )
+    p.add_argument(
+        "--no-init-randomization",
+        dest="init_randomization",
+        action="store_false",
+        help="Disable randomized initial root pose/velocity and joint pose.",
+    )
+    p.set_defaults(init_randomization=True)
     p.add_argument("--show-ghost", action="store_true",
                    help="Overlay translucent reference-motion ghost")
+    p.add_argument(
+        "--sim2real-randomization",
+        dest="sim2real_randomization",
+        action="store_true",
+        help="Enable all sim2sim randomization.",
+    )
+    p.add_argument(
+        "--no-sim2real-randomization",
+        dest="sim2real_randomization",
+        action="store_false",
+        help="Disable all sim2sim randomization, including domain and initialization randomization.",
+    )
+    p.set_defaults(sim2real_randomization=True)
     p.add_argument("--no-target-rate-limit", dest="target_rate_limit",
                    action="store_false",
                    help="Use policy target joint positions directly without motor speed target-rate limiting")
     p.set_defaults(target_rate_limit=True)
     p.add_argument("--hard-joint-velocity-limit", action="store_true",
                    help="Clamp MuJoCo actual joint velocities to per-joint motor velocity limits after every simulation step")
-    p.add_argument("--tn-limits", action="store_true",
-                   help="Clip actuator torques by the L0_V2 TN torque-speed curves instead of constant torque limits")
+    p.add_argument("--tn-limits", dest="tn_limits", action="store_true",
+                   help="Clip actuator torques by the L0_V2 TN torque-speed curves")
+    p.add_argument("--no-tn-limits", dest="tn_limits", action="store_false",
+                   help="Use constant actuator torque limits instead of TN torque-speed curves")
+    p.set_defaults(tn_limits=True)
     p.add_argument("--plot-heatmap", action="store_true",
                    help="Save torque-vs-speed heatmaps after the sim2sim run")
     p.add_argument("--heatmap-output-dir", type=Path,
                    default=Path("figures/sim2sim_heatmaps"))
     p.add_argument("--heatmap-prefix", type=str, default="sim2sim",
                    help="Prefix for generated heatmap filenames")
-    p.add_argument("--noise-pos", type=float, default=0.05)
-    p.add_argument("--noise", type=float, default=0.1)
+    p.add_argument(
+        "--noise-pos",
+        type=float,
+        default=None,
+        help=(
+            "Scalar root position init noise for x/y/z. "
+            "Default uses training ranges [0.05, 0.05, 0.01]."
+        ),
+    )
+    p.add_argument(
+        "--noise",
+        type=float,
+        default=None,
+        help=(
+            "Scalar root rpy init noise. "
+            "Default uses training ranges [0.1, 0.1, 0.2]."
+        ),
+    )
+    p.add_argument(
+        "--joint-noise",
+        type=float,
+        default=None,
+        help="Joint init noise around zero. Default uses training range 0.1.",
+    )
     return p
 
 def main():

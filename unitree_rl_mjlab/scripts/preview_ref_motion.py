@@ -286,7 +286,34 @@ def _load_motion_npz(
       if qpos.ndim != 2:
         raise ValueError(f"qpos must have shape [T, nq], got {qpos.shape}")
       _validate_finite("qpos", qpos)
-      return PreviewMotion(kind="qpos", fps=fps, qpos=qpos, source_keys=source_keys)
+      body_pos_w = body_quat_w = None
+      if "body_pos_w" in data.files and "body_quat_w" in data.files:
+        body_pos_w = np.asarray(data["body_pos_w"], dtype=np.float64)
+        body_quat_w = np.asarray(data["body_quat_w"], dtype=np.float64)
+        if body_pos_w.ndim != 3 or body_pos_w.shape[-1] != 3:
+          raise ValueError(f"body_pos_w must have shape [T, B, 3], got {body_pos_w.shape}")
+        if body_quat_w.ndim != 3 or body_quat_w.shape[-1] != 4:
+          raise ValueError(
+            f"body_quat_w must have shape [T, B, 4], got {body_quat_w.shape}"
+          )
+        if body_pos_w.shape[0] != qpos.shape[0] or body_quat_w.shape[0] != qpos.shape[0]:
+          raise ValueError(
+            "Frame counts differ: "
+            f"qpos={qpos.shape[0]}, "
+            f"body_pos_w={body_pos_w.shape[0]}, "
+            f"body_quat_w={body_quat_w.shape[0]}"
+          )
+        _validate_finite("body_pos_w", body_pos_w)
+        _validate_finite("body_quat_w", body_quat_w)
+        body_quat_w = _quat_to_mujoco_wxyz(body_quat_w, quat_format)
+      return PreviewMotion(
+        kind="qpos",
+        fps=fps,
+        qpos=qpos,
+        source_keys=source_keys,
+        body_pos_w=body_pos_w,
+        body_quat_w=body_quat_w,
+      )
 
     required = {"joint_pos", "body_pos_w", "body_quat_w"}
     missing = required.difference(data.files)

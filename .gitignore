@@ -228,6 +228,8 @@ wandb/
 *.gif
 *.npz
 *.pkl
+*.csv
+*.txt
 
 # Local agent/tooling scratch.
 .superpowers/

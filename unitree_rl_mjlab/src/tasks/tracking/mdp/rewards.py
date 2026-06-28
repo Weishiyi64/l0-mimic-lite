@@ -1189,3 +1189,80 @@ def reward_center_of_mass(
   reward = torch.exp(-error_sq / (sigma_com ** 2))
 
   return reward * single_support
+
+def penalty_com_to_foot_center_line_distance(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  asset_cfg: SceneEntityCfg,
+  deadband: float = 0.0,
+  max_distance: float | None = None,
+  squared: bool = False,
+) -> torch.Tensor:
+  """Penalize horizontal COM distance to the line segment between foot centers."""
+  del command_name
+  asset: Entity = env.scene[asset_cfg.name]
+
+  if asset_cfg.geom_names is None:
+    candidate_geom_ids = range(len(asset.geom_names))
+  else:
+    geom_patterns = (
+      (asset_cfg.geom_names,)
+      if isinstance(asset_cfg.geom_names, str)
+      else tuple(asset_cfg.geom_names)
+    )
+    candidate_geom_ids = [
+      i for i, name in enumerate(asset.geom_names)
+      if any(re.fullmatch(pattern, name) for pattern in geom_patterns)
+    ]
+
+  left_local_ids = [
+    i for i in candidate_geom_ids
+    if re.fullmatch(r"left_foot\d+_collision", asset.geom_names[i])
+  ]
+  right_local_ids = [
+    i for i in candidate_geom_ids
+    if re.fullmatch(r"right_foot\d+_collision", asset.geom_names[i])
+  ]
+  if not left_local_ids or not right_local_ids:
+    log = getattr(env, "extras", {}).get("log")
+    if log is not None:
+      log["Metrics/com_to_foot_center_line_distance"] = torch.zeros(
+        (), device=env.device
+      )
+      log["Metrics/com_to_foot_center_line_left_geom_count"] = torch.tensor(
+        len(left_local_ids), device=env.device
+      )
+      log["Metrics/com_to_foot_center_line_right_geom_count"] = torch.tensor(
+        len(right_local_ids), device=env.device
+      )
+    return torch.zeros(env.num_envs, device=env.device)
+
+  geom_pos_xy = asset.data.geom_pos_w[:, :, :2]
+  left_center = geom_pos_xy[:, left_local_ids].mean(dim=1)
+  right_center = geom_pos_xy[:, right_local_ids].mean(dim=1)
+  com_xy = asset.data.root_com_pos_w[:, :2]
+
+  foot_line = right_center - left_center
+  com_from_left = com_xy - left_center
+  line_len_sq = torch.sum(torch.square(foot_line), dim=-1).clamp_min(1.0e-8)
+  projection = (
+    torch.sum(com_from_left * foot_line, dim=-1) / line_len_sq
+  ).clamp(0.0, 1.0)
+  closest = left_center + projection.unsqueeze(-1) * foot_line
+  distance = torch.norm(com_xy - closest, dim=-1)
+  cost = torch.relu(distance - float(deadband))
+  if max_distance is not None:
+    cost = torch.clamp(cost, max=float(max_distance))
+  if squared:
+    cost = torch.square(cost)
+
+  log = getattr(env, "extras", {}).get("log")
+  if log is not None:
+    log["Metrics/com_to_foot_center_line_distance"] = distance.mean().detach()
+    log["Metrics/com_to_foot_center_line_left_geom_count"] = torch.tensor(
+      len(left_local_ids), device=env.device
+    )
+    log["Metrics/com_to_foot_center_line_right_geom_count"] = torch.tensor(
+      len(right_local_ids), device=env.device
+    )
+  return cost

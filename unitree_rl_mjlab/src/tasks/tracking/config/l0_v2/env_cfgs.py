@@ -61,7 +61,7 @@ TRACKED_BODY_NAMES = (
   "right_elbow_roll_link",
   "neck_roll_link",
 )
-FOOT_GEOM_REGEX = r"^(left|right)_ankle_roll_link_collision$"
+FOOT_GEOM_REGEX = r"^(left|right)_foot[1-4]_collision$"
 HEAD_GEOM_REGEX = r"^neck_roll_link_collision_[0-4]$"
 HEAD_FRONT_GEOM_REGEX = r"^neck_roll_link_collision_[01]$"
 HEAD_BACK_GEOM_REGEX = r"^neck_roll_link_collision_[23]$"
@@ -70,6 +70,7 @@ L0_V2_SMOOTH_ACTION_RATE_WEIGHT = -1.2e-1
 L0_V2_SOFT_TARGET_RATE_WEIGHT = -5.0e-2
 L0_V2_SOFT_TARGET_JERK_WEIGHT = -8.0e-2
 L0_V2_SOFT_TARGET_EXCESS_CAP = 4.0
+L0_V2_COM_TO_FOOT_CENTER_LINE_WEIGHT = -1.0
 L0_V2_STAGE_III_PUSH_VELOCITY_RANGE = {
   "x": (-0.75, 0.75),
   "y": (-0.75, 0.75),
@@ -388,6 +389,22 @@ def _tighten_l0_v2_pure_mimic_tracking_rewards(
     reward.params["std"] = profile["std"]
 
 
+def _add_l0_v2_com_to_foot_center_line_penalty(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  cfg.rewards["penalty_com_to_foot_center_line_distance"] = RewardTermCfg(
+    func=mdp.penalty_com_to_foot_center_line_distance,
+    weight=L0_V2_COM_TO_FOOT_CENTER_LINE_WEIGHT,
+    params={
+      "command_name": "motion",
+      "asset_cfg": SceneEntityCfg("robot", geom_names=FOOT_GEOM_REGEX),
+      "deadband": 0.0,
+      "max_distance": 0.4,
+      "squared": False,
+    },
+  )
+
+
 def _add_simple_getup_support_rewards(cfg: ManagerBasedRlEnvCfg) -> None:
   motion_cmd = cfg.commands["motion"]
   assert isinstance(motion_cmd, MotionStandingCommandCfg)
@@ -452,6 +469,7 @@ def l0_v2_flat_pure_mimic_env_cfg(
   else:
     cfg.events.pop("push_robot", None)
   _tighten_l0_v2_pure_mimic_tracking_rewards(cfg)
+  _add_l0_v2_com_to_foot_center_line_penalty(cfg)
   return cfg
 
 
