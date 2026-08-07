@@ -1,0 +1,88 @@
+# @package task
+defaults:
+  - /task/tracking-base@_here_
+  - _self_
+
+name: L0V2TrackBase
+
+shared:
+  root_body_name: base_link
+  anchor_body_name: base_link
+  reward_root_body_name: base_link
+  termination_root_body_name: base_link
+  obs_body_names:
+    - base_link
+    - ".*_knee_link"
+    - ".*_ankle_roll_link"
+    - ".*_shoulder_roll_link"
+    - ".*_elbow_roll_link"
+    - neck_roll_link
+  tracking_body_names:
+    - base_link
+    - ".*_hip_roll_link"
+    - ".*_knee_link"
+    - ".*_ankle_roll_link"
+    - ".*_shoulder_roll_link"
+    - ".*_elbow_roll_link"
+    - neck_roll_link
+  tracking_joint_names:
+    - ".*_hip_.*_joint"
+    - ".*_knee_joint"
+    - ".*_ankle_.*_joint"
+    - ".*_shoulder_.*_joint"
+    - ".*_elbow_roll_joint"
+    - "neck_.*_joint"
+  reward_joint_names: ${task.shared.tracking_joint_names}
+
+robot:
+  name: l0_v2
+
+# Keep this mapping outside input.action so Hydra does not recursively merge it
+# with the G1 mapping inherited from tracking-base.
+l0_action_scaling:
+  .*_hip_pitch_joint: 0.7599
+  .*_hip_roll_joint: 0.5699
+  .*_hip_yaw_joint: 0.2639
+  .*_knee_joint: 0.7599
+  .*_ankle_pitch_joint: 0.2852
+  .*_ankle_roll_joint: 0.5506
+  .*_shoulder_pitch_joint: 1.9902
+  .*_shoulder_roll_joint: 1.9902
+  .*_elbow_roll_joint: 1.9902
+  neck_yaw_joint: 0.5506
+  neck_pitch_joint: 0.5506
+  neck_roll_joint: 0.5506
+
+l0_body_mass_ranges:
+  base_link: [0.9, 1.1]
+
+l0_body_com_ranges:
+  base_link: [-0.03, 0.03]
+
+l0_stiffness_ranges:
+  ".*(shoulder|elbow|neck).*": [0.9, 1.1]
+  ".*(hip|knee|ankle).*": [0.8, 1.2]
+
+l0_damping_ranges: ${task.l0_stiffness_ranges}
+
+input:
+  action:
+    action_scaling: ${task.l0_action_scaling}
+
+reward:
+  loco:
+    feet_air_time:
+      enabled: false
+      body_names: [left_ankle_roll_link, right_ankle_roll_link]
+      body2_names: [left_ankle_roll_link, right_ankle_roll_link]
+    feet_slip:
+      body_names: .*ankle_roll_link
+
+randomization:
+  perturb_body_materials:
+    body_names: [".*ankle_roll_link"]
+  perturb_body_mass: ${task.l0_body_mass_ranges}
+  perturb_body_com: ${task.l0_body_com_ranges}
+  actuator_params:
+    stiffness_range: ${task.l0_stiffness_ranges}
+    damping_range: ${task.l0_damping_ranges}

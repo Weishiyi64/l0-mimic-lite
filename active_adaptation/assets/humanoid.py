@@ -32,6 +32,27 @@ DAMPING_7520_22 = 2.0 * DAMPING_RATIO * ARMATURE_7520_22 * NATURAL_FREQ
 DAMPING_4010 = 2.0 * DAMPING_RATIO * ARMATURE_4010 * NATURAL_FREQ
 
 
+def _actuator(
+    joint_names_expr: str,
+    *,
+    effort_limit: float,
+    velocity_limit: float,
+    stiffness: float,
+    damping: float,
+    armature: float,
+) -> ActuatorCfg:
+    """Build one scalar actuator group supported by every backend."""
+    return ActuatorCfg(
+        joint_names_expr=joint_names_expr,
+        effort_limit=effort_limit,
+        velocity_limit=velocity_limit,
+        stiffness=stiffness,
+        damping=damping,
+        friction=0.01,
+        armature=armature,
+    )
+
+
 G1_WAIST_UNLOCKED_CFG = AssetCfg( # no wrist pitch and yaw
     mjcf_path=FILE_DIR / "G1" / "mjcf" / "g1.xml",
     usd_path=FILE_DIR / "G1" / "waist_unlocked.usd",
@@ -57,82 +78,55 @@ G1_WAIST_UNLOCKED_CFG = AssetCfg( # no wrist pitch and yaw
     ),
     self_collisions=False,
     actuators={
-        "base_legs": ActuatorCfg(
-            joint_names_expr=".*",
-            effort_limit={
-                ".*_hip_yaw_joint.*": 88.0,
-                ".*_hip_roll_joint.*": 139.0,
-                ".*_hip_pitch_joint.*": 88.0,
-                ".*_knee.*": 139.0,
-                ".*_ankle.*": 50,
-                ".*_shoulder.*": 25,
-                ".*_elbow.*": 25,
-                ".*_wrist_roll_joint": 25.0,
-                ".*_wrist_pitch_joint": 5.0,
-                ".*_wrist_yaw_joint": 5.0,
-                "waist.*": 50,
-            },
-            velocity_limit={
-                ".*_hip_yaw_joint": 32.0,
-                ".*_hip_roll_joint": 20.0,
-                ".*_hip_pitch_joint": 32.0,
-                ".*_knee_joint": 20.0,
-                ".*_ankle.*": 37.0,
-                "waist.*": 37.0,
-                ".*_shoulder_pitch_joint": 37.0,
-                ".*_shoulder_roll_joint": 37.0,
-                ".*_shoulder_yaw_joint": 37.0,
-                ".*_elbow_joint": 37.0,
-                ".*_wrist_roll_joint": 37.0,
-                ".*_wrist_pitch_joint": 22.0,
-                ".*_wrist_yaw_joint": 22.0,
-            },
-            stiffness={
-                ".*_hip_yaw_joint": STIFFNESS_7520_14 * 2.0,
-                ".*_hip_roll_joint": STIFFNESS_7520_22,
-                ".*_hip_pitch_joint": STIFFNESS_7520_14 * 4.0,
-                ".*_knee_joint": STIFFNESS_7520_22,
-                ".*ankle.*": 2.0 * STIFFNESS_5020,
-                "waist.*": 2.0 * STIFFNESS_5020,
-                ".*_shoulder_pitch_joint": STIFFNESS_5020,
-                ".*_shoulder_roll_joint": STIFFNESS_5020,
-                ".*_shoulder_yaw_joint": STIFFNESS_5020,
-                ".*_elbow_joint": STIFFNESS_5020,
-                ".*_wrist_roll_joint": STIFFNESS_5020,
-                ".*_wrist_pitch_joint": STIFFNESS_4010,
-                ".*_wrist_yaw_joint": STIFFNESS_4010,
-            },
-            damping={
-                ".*_hip_pitch_joint": DAMPING_7520_14,
-                ".*_hip_roll_joint": DAMPING_7520_22,
-                ".*_hip_yaw_joint": DAMPING_7520_14,
-                ".*_knee_joint": DAMPING_7520_22,
-                ".*ankle.*": 2.0 * DAMPING_5020,
-                "waist.*": 2.0 * DAMPING_5020,
-                ".*_shoulder_pitch_joint": DAMPING_5020,
-                ".*_shoulder_roll_joint": DAMPING_5020,
-                ".*_shoulder_yaw_joint": DAMPING_5020,
-                ".*_elbow_joint": DAMPING_5020,
-                ".*_wrist_roll_joint": DAMPING_5020,
-                ".*_wrist_pitch_joint": DAMPING_4010,
-                ".*_wrist_yaw_joint": DAMPING_4010,
-            },
-            armature={
-                ".*_hip_pitch_joint": ARMATURE_7520_14,
-                ".*_hip_roll_joint": ARMATURE_7520_22,
-                ".*_hip_yaw_joint": ARMATURE_7520_14,
-                ".*_knee_joint": ARMATURE_7520_22,
-                ".*ankle.*": 2.0 * ARMATURE_5020,
-                "waist.*": 2.0 * ARMATURE_5020,
-                ".*_shoulder_pitch_joint": ARMATURE_5020,
-                ".*_shoulder_roll_joint": ARMATURE_5020,
-                ".*_shoulder_yaw_joint": ARMATURE_5020,
-                ".*_elbow_joint": ARMATURE_5020,
-                ".*_wrist_roll_joint": ARMATURE_5020,
-                ".*_wrist_pitch_joint": ARMATURE_4010,
-                ".*_wrist_yaw_joint": ARMATURE_4010,
-            },
-            friction=0.01,
+        "hip_yaw": _actuator(
+            ".*_hip_yaw_joint", effort_limit=88.0, velocity_limit=32.0,
+            stiffness=STIFFNESS_7520_14 * 2.0, damping=DAMPING_7520_14,
+            armature=ARMATURE_7520_14,
+        ),
+        "hip_roll": _actuator(
+            ".*_hip_roll_joint", effort_limit=139.0, velocity_limit=20.0,
+            stiffness=STIFFNESS_7520_22, damping=DAMPING_7520_22,
+            armature=ARMATURE_7520_22,
+        ),
+        "hip_pitch": _actuator(
+            ".*_hip_pitch_joint", effort_limit=88.0, velocity_limit=32.0,
+            stiffness=STIFFNESS_7520_14 * 4.0, damping=DAMPING_7520_14,
+            armature=ARMATURE_7520_14,
+        ),
+        "knee": _actuator(
+            ".*_knee_joint", effort_limit=139.0, velocity_limit=20.0,
+            stiffness=STIFFNESS_7520_22, damping=DAMPING_7520_22,
+            armature=ARMATURE_7520_22,
+        ),
+        "ankle": _actuator(
+            ".*_ankle_.*_joint", effort_limit=50.0, velocity_limit=37.0,
+            stiffness=2.0 * STIFFNESS_5020, damping=2.0 * DAMPING_5020,
+            armature=2.0 * ARMATURE_5020,
+        ),
+        "waist": _actuator(
+            "waist_.*_joint", effort_limit=50.0, velocity_limit=37.0,
+            stiffness=2.0 * STIFFNESS_5020, damping=2.0 * DAMPING_5020,
+            armature=2.0 * ARMATURE_5020,
+        ),
+        "shoulder": _actuator(
+            ".*_shoulder_.*_joint", effort_limit=25.0, velocity_limit=37.0,
+            stiffness=STIFFNESS_5020, damping=DAMPING_5020,
+            armature=ARMATURE_5020,
+        ),
+        "elbow": _actuator(
+            ".*_elbow_joint", effort_limit=25.0, velocity_limit=37.0,
+            stiffness=STIFFNESS_5020, damping=DAMPING_5020,
+            armature=ARMATURE_5020,
+        ),
+        "wrist_roll": _actuator(
+            ".*_wrist_roll_joint", effort_limit=25.0, velocity_limit=37.0,
+            stiffness=STIFFNESS_5020, damping=DAMPING_5020,
+            armature=ARMATURE_5020,
+        ),
+        "wrist_pitch_yaw": _actuator(
+            ".*_wrist_(pitch|yaw)_joint", effort_limit=5.0, velocity_limit=22.0,
+            stiffness=STIFFNESS_4010, damping=DAMPING_4010,
+            armature=ARMATURE_4010,
         ),
     },
     joint_symmetry_mapping=symmetry_utils.mirrored({
@@ -184,8 +178,8 @@ G1_WAIST_UNLOCKED_CFG = AssetCfg( # no wrist pitch and yaw
     sensors_mjlab=[
         ContactSensorCfg(
             name="contact_forces",
-            primary_contact_match_mode="subtree",
-            primary_contact_match_pattern=r"^(left_ankle_roll_link|right_ankle_roll_link)$",
+            primary_contact_match_mode="body",
+            primary_contact_match_pattern=".*",
             primary_contact_match_entity="robot",
             # secondary="terrain",
             secondary_contact_match_mode="body",

@@ -1,0 +1,7 @@
+# @package task.command
+
+motion_cfgs:
+  l0_filtered_v1:
+    path: /home/luvbot/rose/l0_v2_train_filtered_v1_any4hdmi
+    weight: 1.0
+    full_motion: true

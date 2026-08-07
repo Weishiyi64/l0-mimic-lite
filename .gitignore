@@ -180,6 +180,7 @@ artifacts/
 # assets
 *.ipynb
 *.mp4
+active_adaptation/assets/motions/
 
 # local scripts
 scripts/*.png

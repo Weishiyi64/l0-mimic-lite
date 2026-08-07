@@ -7,7 +7,7 @@ backends (Isaac Sim, MuJoCo Lab, MuJoCo).
 from __future__ import annotations
 
 from dataclasses import dataclass, field, MISSING, asdict
-from typing import Dict, Tuple, List, Optional, Literal, Sequence
+from typing import Any, Callable, Dict, Tuple, List, Optional, Literal, Sequence
 from pathlib import Path
 
 import torch
@@ -128,6 +128,12 @@ class ActuatorCfg:
     damping: float | Dict[str, float] = MISSING
     friction: float | Dict[str, float] = MISSING
     armature: float | Dict[str, float] = MISSING
+    mjlab_factory: Callable[["ActuatorCfg"], Any] | None = None
+    """Optional factory for a custom MJLab actuator configuration.
+
+    The factory receives this backend-agnostic configuration and must return an
+    MJLab actuator config. Other backends ignore this field.
+    """
 
     def __post_init__(self):
         if self.mode not in ("implicit", "explicit"):
@@ -173,6 +179,9 @@ class ActuatorCfg:
             BuiltinPositionActuatorCfg or IdealPdActuatorCfg: MuJoCo Lab
             compatible actuator configuration selected by ``mode``.
         """
+        if self.mjlab_factory is not None:
+            return self.mjlab_factory(self)
+
         def _assert_scalar(name: str, value):
             if not isinstance(value, (float, int)):
                 raise AssertionError(
@@ -587,6 +596,8 @@ class MjlabCollisionCfg:
 
     geom_names_expr: tuple[str, ...]
     """Tuple of regex patterns to match geom names."""
+    condim: int | dict[str, int] = 3
+    """Number of contact constraint dimensions."""
     priority: int | dict[str, int] = 0
     """Collision priority (int or dict mapping patterns to values). Must be
     non-negative."""
