@@ -2,6 +2,7 @@
 scripts/exports/
 scripts/experiments/
 motion_onnx_cfg/
+sim2sim_save/
 *.onnx
 *.trt
 *.npz

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 import time
 
+import imageio.v2 as imageio
 import mujoco
 import numpy as np
 import onnxruntime as ort
@@ -118,6 +120,26 @@ def run(args: argparse.Namespace) -> None:
         viewer.cam.distance = 2.5
         viewer.cam.azimuth = 135.0
         viewer.cam.elevation = -20.0
+    video_path = None
+    video_writer = None
+    renderer = None
+    record_camera = None
+    if args.record:
+        video_path = args.record_path
+        if video_path is None:
+            video_path = args.record_dir / f"sim2sim-{datetime.now():%Y%m%d-%H%M%S}.mp4"
+        video_path = video_path.expanduser().resolve()
+        video_path.parent.mkdir(parents=True, exist_ok=True)
+        video_writer = imageio.get_writer(
+            str(video_path), fps=round(1.0 / control_dt), codec="libx264"
+        )
+        renderer = mujoco.Renderer(model, height=args.record_height, width=args.record_width)
+        record_camera = mujoco.MjvCamera()
+        record_camera.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+        record_camera.trackbodyid = root_body_id
+        record_camera.distance = 2.5
+        record_camera.azimuth = 135.0
+        record_camera.elevation = -20.0
     control_index = 0
     start_wall = time.monotonic()
     while (steps is None or control_index < steps) and (
@@ -174,12 +196,21 @@ def run(args: argparse.Namespace) -> None:
             if args.realtime:
                 deadline = start_wall + control_index * control_dt
                 time.sleep(max(0.0, deadline - time.monotonic()))
+        if video_writer is not None and renderer is not None and record_camera is not None:
+            renderer.update_scene(data, camera=record_camera)
+            video_writer.append_data(renderer.render())
     if viewer is not None:
         viewer.close()
+    if video_writer is not None:
+        video_writer.close()
+    if renderer is not None:
+        renderer.close()
     print("SIM2SIM_PASS")
     print(f"duration={data.time:.3f}s control_steps={control_index} randomization={args.randomization}")
     for name, value in metrics.items():
         print(f"{name}={value:.8g}")
+    if video_path is not None:
+        print(f"video={video_path}")
 
 
 def main() -> None:
@@ -199,6 +230,11 @@ def main() -> None:
     parser.add_argument("--randomization", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--headless", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--realtime", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--record", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--record-path", type=Path)
+    parser.add_argument("--record-dir", type=Path, default=root / "sim2sim_save")
+    parser.add_argument("--record-width", type=int, default=1280)
+    parser.add_argument("--record-height", type=int, default=720)
     run(parser.parse_args())
 
 

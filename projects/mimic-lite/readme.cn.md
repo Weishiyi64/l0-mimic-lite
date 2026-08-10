@@ -409,6 +409,47 @@ bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
   --realtime
 ```
 
+### Sim2Sim视频录制
+
+增加 `--record` 后，视频默认按时间戳保存到：
+
+```text
+projects/mimic-lite/sim2sim_save/sim2sim-YYYYMMDD-HHMMSS.mp4
+```
+
+同时打开 MuJoCo窗口并录制：
+
+```bash
+bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
+  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy_monolithic.onnx \
+  --config projects/mimic-lite/scripts/exports/L0V2TrackBase/rl_config_monolithic.yaml \
+  --reference-motion projects/mimic-lite/motion_onnx_cfg/cmu_12_03-deploy.onnx \
+  --duration 20 \
+  --no-randomization \
+  --no-headless \
+  --realtime \
+  --record
+```
+
+指定输出文件名和分辨率：
+
+```bash
+bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
+  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy_monolithic.onnx \
+  --config projects/mimic-lite/scripts/exports/L0V2TrackBase/rl_config_monolithic.yaml \
+  --reference-motion projects/mimic-lite/motion_onnx_cfg/cmu_12_03-deploy.onnx \
+  --duration 20 \
+  --no-randomization \
+  --no-headless \
+  --realtime \
+  --record \
+  --record-path projects/mimic-lite/sim2sim_save/cmu_12_03.mp4 \
+  --record-width 1920 \
+  --record-height 1080
+```
+
+录制帧率与策略频率一致，当前配置为50 FPS。使用 `--headless --record` 可以不打开窗口，仅离屏录制。
+
 已完成的验证包括：
 
 ```text
