@@ -109,7 +109,6 @@ def _make_render_output_path() -> Path:
     return Path.cwd() / f"{timestamp}-{suffix}.mp4"
 
 
-
 @VecNorm.freeze()
 def export_policy(cfg: DictConfig, env: "_EnvBase", policy) -> None:
     checkpoint_path = parse_checkpoint_path(cfg.checkpoint_path)
@@ -120,7 +119,9 @@ def export_policy(cfg: DictConfig, env: "_EnvBase", policy) -> None:
 
     export_dir = FILE_PATH / "exports" / str(cfg.task.name)
     export_dir.mkdir(parents=True, exist_ok=True)
-    base = export_dir / f"policy-{wandb_run_id}-{checkpoint_num}"
+    export_name_suffix = str(cfg.get("export_name_suffix", "")).strip()
+    suffix = f"-{export_name_suffix}" if export_name_suffix else ""
+    base = export_dir / f"policy-{wandb_run_id}-{checkpoint_num}{suffix}"
 
     onnx_path = str(base.with_suffix(".onnx"))
     yaml_path = str(base.with_suffix(".yaml"))

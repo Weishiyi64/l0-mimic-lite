@@ -25,13 +25,18 @@ def export_onnx(
     path: str,
     meta=None,
     json_meta: bool = False, # whether to export metadata to json or yaml file
+    write_meta_file: bool = True,
 ):
     if not path.endswith(".onnx"):
         raise ValueError(f"Export path must end with .onnx, got {path}.")
     print(f"torch version: {TORCH_VERSION}, onnx version: {ONNX_VERSION}, onnxscript version: {ONNXSCRIPT_VERSION}")
 
-    td = td.cpu().select(*module.in_keys, strict=True)
-    module = module.cpu()
+    # Keep the export inputs on the module's runtime device. Some deploy
+    # policies retain device information in ordinary Python attributes, which
+    # is not rewritten by ``nn.Module.cpu()``. Moving only registered
+    # parameters/buffers to CPU can therefore split one graph across CPU and
+    # CUDA during torch.export FakeTensor propagation.
+    td = td.select(*module.in_keys, strict=True)
     
     input_names = [k if isinstance(k, str) else "_".join(k) for k in module.in_keys]
     output_names = [k if isinstance(k, str) else "_".join(k) for k in module.out_keys]
@@ -55,14 +60,16 @@ def export_onnx(
     meta["out_keys"] = output_names
     meta["in_shapes"] = [list(td[k].shape) for k in module.in_keys]
 
-    if json_meta:
-        meta_path = path.replace(".onnx", ".json")
-        json.dump(meta, open(meta_path, "w"), indent=4)
-    else:
-        meta_path = path.replace(".onnx", ".yaml")
-        yaml.dump(meta, open(meta_path, "w"), indent=4, default_flow_style=None)
-
-    print(f"Exported metadata to {meta_path}.")
+    if write_meta_file:
+        if json_meta:
+            meta_path = path.replace(".onnx", ".json")
+            with open(meta_path, "w") as stream:
+                json.dump(meta, stream, indent=4)
+        else:
+            meta_path = path.replace(".onnx", ".yaml")
+            with open(meta_path, "w") as stream:
+                yaml.dump(meta, stream, indent=4, default_flow_style=None)
+        print(f"Exported metadata to {meta_path}.")
 
     ort_session = ort.InferenceSession(
         path.replace(".pt", ".onnx"),

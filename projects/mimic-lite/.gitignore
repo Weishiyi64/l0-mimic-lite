@@ -1,6 +1,11 @@
 .vscode
 scripts/exports/
 scripts/experiments/
+motion_onnx_cfg/
+*.onnx
+*.trt
+*.npz
+checkpoint*.pt
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
