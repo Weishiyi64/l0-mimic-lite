@@ -494,7 +494,13 @@ def run(args: argparse.Namespace) -> None:
     data.qpos[root_qpos + 3 : root_qpos + 7] = initial["body_quat_w"][root_motion_index]
     data.qpos[qpos_ids] = initial["joint_pos"]
     data.qvel[root_qvel : root_qvel + 3] = initial["body_lin_vel_w"][root_motion_index]
-    data.qvel[root_qvel + 3 : root_qvel + 6] = initial["body_ang_vel_w"][root_motion_index]
+    # MuJoCo stores the rotational part of a free-joint qvel in the body's
+    # local frame, while MimicLite motion references store angular velocity in
+    # world coordinates.
+    data.qvel[root_qvel + 3 : root_qvel + 6] = _quat_rotate_inverse(
+        initial["body_quat_w"][root_motion_index],
+        initial["body_ang_vel_w"][root_motion_index],
+    )
     data.qvel[qvel_ids] = initial["joint_vel"]
     if args.randomization:
         command_randomization = cfg["raw"].get("command_randomization", {})
@@ -545,7 +551,8 @@ def run(args: argparse.Namespace) -> None:
                 )
                 print("[randomization] root_velocity_delta=" + json.dumps(delta.tolist()))
             root_quat = data.qpos[root_qpos + 3 : root_qpos + 7].copy()
-            root_ang_vel_b = _quat_rotate_inverse(root_quat, data.qvel[root_qvel + 3 : root_qvel + 6])
+            # The rotational free-joint qvel is already body-local in MuJoCo.
+            root_ang_vel_b = data.qvel[root_qvel + 3 : root_qvel + 6].copy()
             gravity_b = _quat_rotate_inverse(root_quat, np.array([0.0, 0.0, -1.0]))
             builder.push_robot_state(
                 root_ang_vel=root_ang_vel_b,

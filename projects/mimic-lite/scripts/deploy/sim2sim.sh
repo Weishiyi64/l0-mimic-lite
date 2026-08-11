@@ -21,7 +21,7 @@ Usage:
 
   # Deployment-compatible one-input monolithic policy
   sim2sim.sh deploy \
-    --policy policy_monolithic.onnx \
+    --policy policy.onnx \
     --config rl_config.yaml \
     --reference-motion native_motion_deploy.onnx \
     [--no-headless] [--realtime] [options]
@@ -29,6 +29,12 @@ Usage:
 Modes:
   native   Run the original policy[399] + command[240] ABI (default).
   deploy   Run obs[1,560] -> actions[1,21] exactly as prepared for ROS2 deploy.
+
+The deploy mode uses the native MimicLite 0.005 s physics step and L0 V2 TN
+motor torque-speed limits. With --no-randomization it uses deterministic direct
+actions; with --randomization it samples the training action delay (1-3 physics
+substeps) and smoothing (0.8-1.0). Pass --physics-dt/--action-delay/
+--action-alpha/--no-tn-motor for an explicit deployment-side comparison.
 
 Use '<mode> --help' for all runner-specific options.
 EOF

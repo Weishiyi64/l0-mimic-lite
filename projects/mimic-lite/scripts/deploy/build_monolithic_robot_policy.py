@@ -46,13 +46,33 @@ class MonolithicInputAdapter(nn.Module):
     def __init__(
         self,
         motion_joint_pos: np.ndarray,
+        motion_joint_vel: np.ndarray,
         motion_root_pos: np.ndarray,
         motion_root_quat: np.ndarray,
+        motion_root_ang_vel_w: np.ndarray,
     ) -> None:
         super().__init__()
         self.register_buffer("motion_joint_pos", torch.from_numpy(motion_joint_pos.copy()))
         self.register_buffer("motion_root_pos", torch.from_numpy(motion_root_pos.copy()))
         self.register_buffer("motion_root_quat", torch.from_numpy(motion_root_quat.copy()))
+        initial_quat = torch.from_numpy(motion_root_quat[0].copy())
+        initial_matrix = quat_to_matrix(initial_quat)
+        initial_ang_vel_w = torch.from_numpy(motion_root_ang_vel_w[0].copy())
+        self.register_buffer(
+            "initial_root_ang_vel_b",
+            initial_matrix.transpose(-1, -2) @ initial_ang_vel_w,
+        )
+        self.register_buffer(
+            "initial_projected_gravity",
+            initial_matrix.transpose(-1, -2)
+            @ torch.tensor([0.0, 0.0, -1.0], dtype=torch.float32),
+        )
+        self.register_buffer(
+            "initial_joint_pos", torch.from_numpy(motion_joint_pos[0].copy())
+        )
+        self.register_buffer(
+            "initial_joint_vel", torch.from_numpy(motion_joint_vel[0].copy())
+        )
         self.register_buffer("history_steps", torch.tensor(HISTORY_STEPS, dtype=torch.int64))
         self.register_buffer("future_steps", torch.tensor(FUTURE_STEPS, dtype=torch.int64))
         self.num_frames = int(motion_joint_pos.shape[0])
@@ -69,12 +89,18 @@ class MonolithicInputAdapter(nn.Module):
         joint_vel = frames[..., 38:59]
         actions = frames[..., 59:80]
 
-        # At startup the C++ history deque is zero-filled, while training reset
-        # repeats the first real state. Replace unavailable history with current.
+        # Training reset repeats the initial state across the full history.
+        # Replace unavailable controller history with that same initial state.
         valid = (time_step[:, None] >= self.history_steps[None, :]).unsqueeze(-1)
-        ang_vel = torch.where(valid, ang_vel, ang_vel[:, :1])
-        joint_pos = torch.where(valid, joint_pos, joint_pos[:, :1])
-        joint_vel = torch.where(valid, joint_vel, joint_vel[:, :1])
+        ang_vel = torch.where(
+            valid, ang_vel, self.initial_root_ang_vel_b.reshape(1, 1, 3)
+        )
+        joint_pos = torch.where(
+            valid, joint_pos, self.initial_joint_pos.reshape(1, 1, -1)
+        )
+        joint_vel = torch.where(
+            valid, joint_vel, self.initial_joint_vel.reshape(1, 1, -1)
+        )
         anchor6 = torch.where(valid, anchor6, anchor6[:, :1])
         root_quat = torch.where(valid, root_quat, root_quat[:, :1])
 
@@ -108,6 +134,11 @@ class MonolithicInputAdapter(nn.Module):
                 (anchor_matrix[..., 2, :] * motion_gravity).sum(-1),
             ),
             dim=-1,
+        )
+        projected_gravity = torch.where(
+            valid,
+            projected_gravity,
+            self.initial_projected_gravity.reshape(1, 1, 3),
         )
 
         policy = torch.cat(
@@ -160,14 +191,16 @@ class ClockMotion(nn.Module):
         return self.root_pos[index], self.root_quat[index], clock, self.root_quat[index]
 
 
-def load_motion(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def load_motion(
+    path: Path,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     model = onnx.load(str(path))
     meta = {item.key: item.value for item in model.metadata_props}
     frames = int(meta["num_frames"])
     body_names = meta["body_names"].split(",")
     root_index = body_names.index("base_link")
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    joint_pos, root_pos, root_quat = [], [], []
+    joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w = [], [], [], [], []
     for index in range(frames):
         values = dict(zip(
             [item.name for item in session.get_outputs()],
@@ -175,14 +208,21 @@ def load_motion(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             strict=True,
         ))
         joint_pos.append(values["joint_pos"][0])
+        joint_vel.append(values["joint_vel"][0])
         root_pos.append(values["body_pos_w"][0, root_index])
         root_quat.append(values["body_quat_w"][0, root_index])
-    return tuple(np.asarray(value, dtype=np.float32) for value in (joint_pos, root_pos, root_quat))
+        root_ang_vel_w.append(values["body_ang_vel_w"][0, root_index])
+    return tuple(
+        np.asarray(value, dtype=np.float32)
+        for value in (joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w)
+    )
 
 
 def export(args: argparse.Namespace) -> None:
-    joint_pos, root_pos, root_quat = load_motion(args.motion)
-    adapter = MonolithicInputAdapter(joint_pos, root_pos, root_quat).eval()
+    joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w = load_motion(args.motion)
+    adapter = MonolithicInputAdapter(
+        joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w
+    ).eval()
     clock = ClockMotion(root_pos, root_quat).eval()
     adapter_path = args.policy_output.with_name(".adapter-preprocess.onnx")
     torch.onnx.export(
@@ -240,8 +280,8 @@ def export(args: argparse.Namespace) -> None:
     args.config_output.write_text(
         """RobotCfg:
   policy_type: "rl_imitation"
-  policy_name: "policy_monolithic"
-  motion_name: "motion_clock"
+  policy_name: "policy"
+  motion_name: "motion"
   pub_imitationref_joint_states: false
   joint_order_isaac: ['left_hip_pitch_joint', 'left_hip_roll_joint', 'left_hip_yaw_joint', 'left_knee_joint', 'left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_hip_pitch_joint', 'right_hip_roll_joint', 'right_hip_yaw_joint', 'right_knee_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint', 'left_shoulder_pitch_joint', 'left_shoulder_roll_joint', 'left_elbow_roll_joint', 'right_shoulder_pitch_joint', 'right_shoulder_roll_joint', 'right_elbow_roll_joint', 'neck_yaw_joint', 'neck_pitch_joint', 'neck_roll_joint']
   joint_order_mj: ['left_hip_pitch_joint', 'left_hip_roll_joint', 'left_hip_yaw_joint', 'left_knee_joint', 'left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_hip_pitch_joint', 'right_hip_roll_joint', 'right_hip_yaw_joint', 'right_knee_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint', 'left_shoulder_pitch_joint', 'left_shoulder_roll_joint', 'left_elbow_roll_joint', 'right_shoulder_pitch_joint', 'right_shoulder_roll_joint', 'right_elbow_roll_joint', 'neck_yaw_joint', 'neck_pitch_joint', 'neck_roll_joint']

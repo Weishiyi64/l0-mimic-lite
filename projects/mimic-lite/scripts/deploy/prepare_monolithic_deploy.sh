@@ -9,15 +9,15 @@ Usage:
   prepare_monolithic_deploy.sh POLICY.onnx MOTION.onnx OUTPUT_DIR
 
 Output:
-  OUTPUT_DIR/policy_monolithic.onnx
-  OUTPUT_DIR/motion_clock.onnx
+  OUTPUT_DIR/policy.onnx
+  OUTPUT_DIR/motion.onnx
   OUTPUT_DIR/rl_config.yaml
   OUTPUT_DIR/native_policy_deploy.onnx   (two-input intermediate/reference)
   OUTPUT_DIR/native_motion_deploy.onnx   (motion intermediate/reference)
 
 The generated TensorRT filenames expected by rl_config.yaml are:
-  policy_monolithic.trt
-  motion_clock.trt
+  policy.trt
+  motion.trt
 EOF
 }
 
@@ -58,8 +58,8 @@ mkdir -p -- "${OUTPUT_DIR}"
 "${PYTHON_BIN}" "${SCRIPT_DIR}/build_monolithic_robot_policy.py" \
   --policy "${OUTPUT_DIR}/native_policy_deploy.onnx" \
   --motion "${OUTPUT_DIR}/native_motion_deploy.onnx" \
-  --policy-output "${OUTPUT_DIR}/policy_monolithic.onnx" \
-  --motion-output "${OUTPUT_DIR}/motion_clock.onnx" \
+  --policy-output "${OUTPUT_DIR}/policy.onnx" \
+  --motion-output "${OUTPUT_DIR}/motion.onnx" \
   --config-output "${OUTPUT_DIR}/rl_config.yaml"
 
 "${PYTHON_BIN}" - "${OUTPUT_DIR}" <<'PY'
@@ -70,8 +70,8 @@ import onnxruntime as ort
 
 output = Path(sys.argv[1])
 expected = {
-    "policy_monolithic.onnx": (["obs"], ["actions"]),
-    "motion_clock.onnx": (
+    "policy.onnx": (["obs"], ["actions"]),
+    "motion.onnx": (
         ["time_step"],
         ["root_pos", "root_quat", "contact_mask", "body_quat_w"],
     ),
@@ -93,5 +93,5 @@ PY
 echo
 echo "Deployment bundle prepared: ${OUTPUT_DIR}"
 echo "Convert on the target Jetson:"
-echo "  trtexec --onnx=${OUTPUT_DIR}/policy_monolithic.onnx --saveEngine=${OUTPUT_DIR}/policy_monolithic.trt --fp16"
-echo "  trtexec --onnx=${OUTPUT_DIR}/motion_clock.onnx --saveEngine=${OUTPUT_DIR}/motion_clock.trt --fp16"
+echo "  trtexec --onnx=${OUTPUT_DIR}/policy.onnx --saveEngine=${OUTPUT_DIR}/policy.trt --fp16"
+echo "  trtexec --onnx=${OUTPUT_DIR}/motion.onnx --saveEngine=${OUTPUT_DIR}/motion.trt --fp16"

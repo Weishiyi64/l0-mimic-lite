@@ -32,6 +32,54 @@ from run_l0_v2_mimic_lite_onnx_mujoco import (
 
 HISTORY_STEPS = (0, 1, 2, 3, 4, 8, 16)
 
+# Torque-speed envelopes used by the L0 V2 MJLab asset during training.  Values
+# are (joint speed [rad/s], available torque [Nm]).
+TN_TABLES = {
+    "RS06": ((0.0, 26.18, 53.407), (36.0, 36.0, 0.0)),
+    "DM4340P": ((0.0, 3.768, 10.472), (27.0, 9.0, 0.0)),
+    "DM4310P": ((0.0, 12.566, 47.124), (12.5, 12.5, 0.0)),
+    "PA431040": (
+        (0.0, 5.235987756, 5.759586532, 6.283185307, 6.806784083,
+         7.330382858, 7.853981634, 8.37758041, 8.482300165, 8.58701992),
+        (24.5, 24.5, 22.0, 20.3, 18.2, 16.3, 13.7, 8.4, 4.8, 0.0),
+    ),
+    "EC2806": ((0.0, 0.31, 10.79, 15.5, 19.58, 21.666), (12.0, 12.0, 9.0, 6.0, 3.0, 0.0)),
+    "RS05": ((0.0, 7.33, 50.265), (5.5, 5.5, 0.0)),
+}
+
+
+def _motor_type(joint_name: str) -> str:
+    if "hip_pitch" in joint_name or "knee" in joint_name:
+        return "RS06"
+    if "hip_roll" in joint_name:
+        return "DM4340P"
+    if "hip_yaw" in joint_name:
+        return "DM4310P"
+    if "ankle_pitch" in joint_name:
+        return "PA431040"
+    if "ankle_roll" in joint_name or joint_name.startswith("neck_"):
+        return "EC2806"
+    if "shoulder" in joint_name or "elbow" in joint_name:
+        return "RS05"
+    raise ValueError(f"No L0 V2 TN motor table for joint: {joint_name}")
+
+
+def clip_torque_by_speed(
+    torque: np.ndarray,
+    joint_vel: np.ndarray,
+    joint_names: list[str],
+    effort_limit: np.ndarray,
+) -> np.ndarray:
+    """Apply the same mirrored TN envelope as TnMotorActuator in MJLab."""
+    available = np.empty_like(torque)
+    for index, joint_name in enumerate(joint_names):
+        speeds, torques = TN_TABLES[_motor_type(joint_name)]
+        available[index] = np.interp(
+            abs(joint_vel[index]), speeds, torques, left=torques[0], right=0.0
+        )
+    available = np.minimum(available, np.abs(effort_limit))
+    return np.clip(torque, -available, available)
+
 
 def anchor_orientation_6d(
     robot_initial: np.ndarray,
@@ -82,7 +130,13 @@ def run(args: argparse.Namespace) -> None:
     data.qpos[root_qpos + 3 : root_qpos + 7] = initial["body_quat_w"][root_motion_index]
     data.qpos[qpos_ids] = initial["joint_pos"]
     data.qvel[root_qvel : root_qvel + 3] = initial["body_lin_vel_w"][root_motion_index]
-    data.qvel[root_qvel + 3 : root_qvel + 6] = initial["body_ang_vel_w"][root_motion_index]
+    # MuJoCo stores the rotational part of a free-joint qvel in the body's
+    # local frame, while MimicLite motion references store angular velocity in
+    # world coordinates.
+    data.qvel[root_qvel + 3 : root_qvel + 6] = _quat_rotate_inverse(
+        initial["body_quat_w"][root_motion_index],
+        initial["body_ang_vel_w"][root_motion_index],
+    )
     data.qvel[qvel_ids] = initial["joint_vel"]
     rng = np.random.default_rng(args.seed)
     if args.randomization:
@@ -99,6 +153,16 @@ def run(args: argparse.Namespace) -> None:
         maxlen=max(HISTORY_STEPS) + 1,
     )
     previous_action = np.zeros(21, dtype=np.float64)
+    applied_action = np.zeros(21, dtype=np.float64)
+    action_delay = args.action_delay
+    action_alpha = args.action_alpha
+    if args.randomization:
+        action_delay = int(rng.integers(args.min_action_delay, args.max_action_delay + 1))
+        action_alpha = float(rng.uniform(args.min_action_alpha, args.max_action_alpha))
+    if not 0 <= action_delay < substeps:
+        raise ValueError(f"action delay must be in [0, {substeps - 1}] physics substeps")
+    if not 0.0 < action_alpha <= 1.0:
+        raise ValueError("action alpha must be in (0, 1]")
     robot_initial_quat = _quat_normalize(data.qpos[root_qpos + 3 : root_qpos + 7].copy())
     motion_initial_quat = _quat_normalize(initial["body_quat_w"][root_motion_index])
     metrics = {
@@ -148,9 +212,8 @@ def run(args: argparse.Namespace) -> None:
         ref = motion.sample_index(control_index)
         ref_quat = _quat_normalize(ref["body_quat_w"][root_motion_index])
         robot_quat = _quat_normalize(data.qpos[root_qpos + 3 : root_qpos + 7].copy())
-        root_ang_vel_b = _quat_rotate_inverse(
-            robot_quat, data.qvel[root_qvel + 3 : root_qvel + 6]
-        )
+        # The rotational free-joint qvel is already body-local in MuJoCo.
+        root_ang_vel_b = data.qvel[root_qvel + 3 : root_qvel + 6].copy()
         frame = np.concatenate(
             (
                 ref["body_pos_w"][root_motion_index],
@@ -169,11 +232,18 @@ def run(args: argparse.Namespace) -> None:
         action = policy.run(["actions"], {"obs": selected_history(history)})[0].reshape(-1)
         if action.shape != (21,) or not np.all(np.isfinite(action)):
             raise RuntimeError("Policy produced invalid action")
-        target = action_to_position_target(action, scale, offset)
-        for _ in range(substeps):
-            data.ctrl[actuator_ids] = pd_torque(
+        for substep in range(substeps):
+            delayed_action = previous_action if substep < action_delay else action
+            applied_action += action_alpha * (delayed_action - applied_action)
+            target = action_to_position_target(applied_action, scale, offset)
+            torque = pd_torque(
                 target, data.qpos[qpos_ids], data.qvel[qvel_ids], kp, kd, effort
             )
+            if args.tn_motor:
+                torque = clip_torque_by_speed(
+                    torque, data.qvel[qvel_ids], joint_names, effort
+                )
+            data.ctrl[actuator_ids] = torque
             mujoco.mj_step(model, data)
         if args.randomization and control_index == int(2.0 / control_dt):
             data.qvel[root_qvel : root_qvel + 6] += np.asarray([0.25, -0.15, 0.1, 0.15, -0.1, 0.1])
@@ -207,6 +277,10 @@ def run(args: argparse.Namespace) -> None:
         renderer.close()
     print("SIM2SIM_PASS")
     print(f"duration={data.time:.3f}s control_steps={control_index} randomization={args.randomization}")
+    print(
+        f"physics_dt={model.opt.timestep:g} action_delay={action_delay} "
+        f"action_alpha={action_alpha:.6g} tn_motor={args.tn_motor}"
+    )
     for name, value in metrics.items():
         print(f"{name}={value:.8g}")
     if video_path is not None:
@@ -225,7 +299,26 @@ def main() -> None:
         default=root / "mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml",
     )
     parser.add_argument("--duration", type=float, default=5.0)
-    parser.add_argument("--physics-dt", type=float, default=0.002)
+    parser.add_argument(
+        "--physics-dt", type=float, default=0.005,
+        help="MuJoCo step; 0.005 matches native MimicLite/MJLab training",
+    )
+    parser.add_argument(
+        "--action-delay", type=int, default=0,
+        help="Fixed delay in physics substeps when randomization is disabled",
+    )
+    parser.add_argument(
+        "--action-alpha", type=float, default=1.0,
+        help="Fixed per-substep action LPF coefficient when randomization is disabled",
+    )
+    parser.add_argument("--min-action-delay", type=int, default=1)
+    parser.add_argument("--max-action-delay", type=int, default=3)
+    parser.add_argument("--min-action-alpha", type=float, default=0.8)
+    parser.add_argument("--max-action-alpha", type=float, default=1.0)
+    parser.add_argument(
+        "--tn-motor", action=argparse.BooleanOptionalAction, default=True,
+        help="Apply the L0 V2 training torque-speed envelopes",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--randomization", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--headless", action=argparse.BooleanOptionalAction, default=True)

@@ -87,14 +87,37 @@ def _load_motion_arrays(
     model = mujoco.MjModel.from_xml_path(str(model_path))
     joint_names, body_names = _model_names(model)
     with np.load(motion_path, allow_pickle=False) as payload:
-        required = {"fps", "joint_pos", "root_pos", "root_quat_w"}
+        required = {"fps", "joint_pos"}
         missing = sorted(required.difference(payload.files))
         if missing:
             raise KeyError(f"Motion NPZ is missing fields: {', '.join(missing)}")
         fps = float(np.asarray(payload["fps"]).reshape(-1)[0])
         joint_pos = np.asarray(payload["joint_pos"], dtype=np.float32)
-        root_pos = np.asarray(payload["root_pos"], dtype=np.float32)
-        root_quat = np.asarray(payload["root_quat_w"], dtype=np.float32)
+        if "joint_names" in payload.files:
+            source_joint_names = np.asarray(payload["joint_names"]).astype(str).tolist()
+            missing_joints = [name for name in joint_names if name not in source_joint_names]
+            if missing_joints:
+                raise ValueError(f"Motion is missing model joints: {missing_joints}")
+            joint_pos = joint_pos[:, [source_joint_names.index(name) for name in joint_names]]
+
+        if {"root_pos", "root_quat_w"}.issubset(payload.files):
+            root_pos = np.asarray(payload["root_pos"], dtype=np.float32)
+            root_quat = np.asarray(payload["root_quat_w"], dtype=np.float32)
+        elif {"body_pos_w", "body_quat_w", "body_names"}.issubset(payload.files):
+            source_body_names = np.asarray(payload["body_names"]).astype(str).tolist()
+            root_body_name = body_names[0]
+            if root_body_name not in source_body_names:
+                raise ValueError(
+                    f"Motion body_names has no model root body {root_body_name!r}"
+                )
+            root_index = source_body_names.index(root_body_name)
+            root_pos = np.asarray(payload["body_pos_w"], dtype=np.float32)[:, root_index]
+            root_quat = np.asarray(payload["body_quat_w"], dtype=np.float32)[:, root_index]
+        else:
+            raise KeyError(
+                "Motion NPZ needs root_pos/root_quat_w or "
+                "body_pos_w/body_quat_w/body_names"
+            )
     if fps <= 0 or not np.isfinite(fps):
         raise ValueError(f"Motion FPS must be positive and finite, got {fps}")
     frames = joint_pos.shape[0]

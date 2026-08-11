@@ -178,7 +178,7 @@ action  [1,21]
 ```text
 obs [1,560]
     ↓
-policy_monolithic.onnx
+policy.onnx
     ↓
 actions [1,21]
 ```
@@ -273,8 +273,8 @@ projects/mimic-lite/scripts/deploy/prepare_monolithic_deploy.sh \
 
 ```text
 deploy_bundle/
-├── policy_monolithic.onnx
-├── motion_clock.onnx
+├── policy.onnx
+├── motion.onnx
 ├── rl_config.yaml
 ├── native_policy_deploy.onnx
 └── native_motion_deploy.onnx
@@ -283,8 +283,8 @@ deploy_bundle/
 真正部署需要：
 
 ```text
-policy_monolithic.onnx
-motion_clock.onnx
+policy.onnx
+motion.onnx
 rl_config.yaml
 ```
 
@@ -310,14 +310,14 @@ TensorRT engine必须在目标 Jetson或完全一致的 JetPack、TensorRT和GPU
 
 ```bash
 /usr/src/tensorrt/bin/trtexec \
-  --onnx=policy_monolithic.onnx \
-  --saveEngine=policy_monolithic.trt \
+  --onnx=policy.onnx \
+  --saveEngine=policy.trt \
   --fp16 \
   --memPoolSize=workspace:2048
 
 /usr/src/tensorrt/bin/trtexec \
-  --onnx=motion_clock.onnx \
-  --saveEngine=motion_clock.trt \
+  --onnx=motion.onnx \
+  --saveEngine=motion.trt \
   --fp16 \
   --memPoolSize=workspace:1024
 ```
@@ -335,18 +335,18 @@ motion平均GPU推理时间约0.034 ms
 
 ```text
 legged_deploy/policy/l0_v2/<策略名>/
-├── policy_monolithic.onnx
-├── policy_monolithic.trt
-├── motion_clock.onnx
-├── motion_clock.trt
+├── policy.onnx
+├── policy.trt
+├── motion.onnx
+├── motion.trt
 └── rl_config.yaml
 ```
 
 `rl_config.yaml`中名称必须对应：
 
 ```yaml
-policy_name: "policy_monolithic"
-motion_name: "motion_clock"
+policy_name: "policy"
+motion_name: "motion"
 ```
 
 该配置已经通过当前 `rl_controller`的实际配置解析、维度检查、TensorRT加载和 motion预计算验证。部署日志应包含：
@@ -373,7 +373,7 @@ bash projects/mimic-lite/scripts/deploy/sim2sim.sh native \
 
 ```bash
 bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
-  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy_monolithic.onnx \
+  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy.onnx \
   --config projects/mimic-lite/scripts/exports/L0V2TrackBase/rl_config_monolithic.yaml \
   --reference-motion projects/mimic-lite/motion_onnx_cfg/cmu_12_03-deploy.onnx \
   --duration 20 \
@@ -386,7 +386,7 @@ bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
 
 ```bash
 bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
-  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy_monolithic.onnx \
+  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy.onnx \
   --config projects/mimic-lite/scripts/exports/L0V2TrackBase/rl_config_monolithic.yaml \
   --reference-motion projects/mimic-lite/motion_onnx_cfg/cmu_12_03-deploy.onnx \
   --duration 0 \
@@ -399,7 +399,7 @@ bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
 
 ```bash
 bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
-  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy_monolithic.onnx \
+  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy.onnx \
   --config projects/mimic-lite/scripts/exports/L0V2TrackBase/rl_config_monolithic.yaml \
   --reference-motion projects/mimic-lite/motion_onnx_cfg/cmu_12_03-deploy.onnx \
   --duration 20 \
@@ -421,7 +421,7 @@ projects/mimic-lite/sim2sim_save/sim2sim-YYYYMMDD-HHMMSS.mp4
 
 ```bash
 bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
-  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy_monolithic.onnx \
+  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy.onnx \
   --config projects/mimic-lite/scripts/exports/L0V2TrackBase/rl_config_monolithic.yaml \
   --reference-motion projects/mimic-lite/motion_onnx_cfg/cmu_12_03-deploy.onnx \
   --duration 20 \
@@ -435,7 +435,7 @@ bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
 
 ```bash
 bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
-  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy_monolithic.onnx \
+  --policy projects/mimic-lite/scripts/exports/L0V2TrackBase/policy.onnx \
   --config projects/mimic-lite/scripts/exports/L0V2TrackBase/rl_config_monolithic.yaml \
   --reference-motion projects/mimic-lite/motion_onnx_cfg/cmu_12_03-deploy.onnx \
   --duration 20 \
