@@ -12,12 +12,14 @@ from typing import List, Dict, Tuple, TYPE_CHECKING, Literal, Mapping
 import copy
 import importlib
 import json
+import math
 import os
 
 if TYPE_CHECKING:
     from mjlab.viewer.viser import ViserMujocoScene
 
 import torch
+import torch.distributed as dist
 import numpy as np
 
 from active_adaptation.utils.math import (
@@ -1079,6 +1081,11 @@ class RobotTracking(Command, namespace="mimic_lite"):
                         .cpu()
                         .numpy()
                     )
+                    qpos[joint_q_adr[self.tracking_joint_indices_asset]] = (
+                        self.ref_joint_pos_future_[env_idx, time_index]
+                        .cpu()
+                        .numpy()
+                    )
 
                     scene.add_ghost_mesh(
                         qpos,
@@ -1109,3 +1116,537 @@ class RobotTracking(Command, namespace="mimic_lite"):
                         scale=0.12,
                         label=f"current_{body_name}_env_{env_idx}",
                     )
+
+
+class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
+    """Track lower-body motion and ULC-style quintic random arm/neck targets."""
+
+    def __init__(
+        self,
+        env,
+        random_joint_names: List[str],
+        lower_joint_names: List[str],
+        arm_joint_names: List[str],
+        neck_joint_names: List[str],
+        random_joint_ranges: Mapping[str, Tuple[float, float]],
+        speed_levels: List[Mapping[str, float]],
+        position_scale_start: float = 0.10,
+        position_scale_step: float = 0.05,
+        edge_probability_max: float = 0.20,
+        edge_probability_start_scale: float = 0.80,
+        minimum_segment_duration: float = 0.20,
+        curriculum_check_interval: int = 32,
+        curriculum_success_windows: int = 2,
+        upper_position_score_threshold: float = 0.80,
+        upper_position_sigma: float = 0.35,
+        upper_velocity_nrmse_threshold: float = 0.20,
+        lower_tracking_score_threshold: float = 0.75,
+        lower_position_sigma: float = 0.25,
+        root_position_score_threshold: float = 0.75,
+        root_position_sigma: float = 0.30,
+        root_orientation_score_threshold: float = 0.75,
+        root_orientation_sigma: float = 0.40,
+        non_timeout_failure_rate_threshold: float = 0.10,
+        curriculum_root_body_name: str | None = None,
+        eval_at_full_curriculum: bool = True,
+        call_update: bool = True,
+        **kwargs,
+    ):
+        super().__init__(env, call_update=False, **kwargs)
+        if self.replay_motion:
+            raise ValueError("HybridRandomJointTracking does not support replay_motion")
+
+        random_joint_indices_asset, resolved_random_names = find_joints(
+            self.asset, random_joint_names
+        )
+        _, resolved_lower_names = find_joints(self.asset, lower_joint_names)
+        _, resolved_arm_names = find_joints(self.asset, arm_joint_names)
+        _, resolved_neck_names = find_joints(self.asset, neck_joint_names)
+        random_name_set = set(resolved_random_names)
+        if random_name_set != set(resolved_arm_names) | set(resolved_neck_names):
+            raise ValueError("arm_joint_names and neck_joint_names must partition random joints")
+        if random_name_set & set(resolved_lower_names):
+            raise ValueError("lower and random joint sets must be disjoint")
+        if set(self.tracking_joint_names) != random_name_set | set(resolved_lower_names):
+            raise ValueError("lower and random joints must cover all tracking joints")
+
+        self.random_joint_names = [
+            name for name in self.tracking_joint_names if name in random_name_set
+        ]
+        self.lower_joint_names = [
+            name for name in self.tracking_joint_names if name in set(resolved_lower_names)
+        ]
+        self.random_joint_indices_tracking = torch.tensor(
+            [self.tracking_joint_names.index(name) for name in self.random_joint_names],
+            dtype=torch.long,
+            device=self.device,
+        )
+        self.random_joint_indices_asset = torch.tensor(
+            random_joint_indices_asset,
+            dtype=torch.long,
+            device=self.device,
+        )
+        self.lower_joint_indices_tracking = torch.tensor(
+            [self.tracking_joint_names.index(name) for name in self.lower_joint_names],
+            dtype=torch.long,
+            device=self.device,
+        )
+
+        range_by_name: dict[str, Tuple[float, float]] = {}
+        for name_pattern, limits in random_joint_ranges.items():
+            _, matched_names = find_joints(self.asset, [name_pattern])
+            for name in matched_names:
+                if name in range_by_name:
+                    raise ValueError(f"Duplicate random range for joint {name}")
+                range_by_name[name] = (float(limits[0]), float(limits[1]))
+        missing_ranges = set(self.random_joint_names) - set(range_by_name)
+        if missing_ranges:
+            raise ValueError(f"Missing random ranges for joints: {sorted(missing_ranges)}")
+        self.random_joint_limits = torch.tensor(
+            [range_by_name[name] for name in self.random_joint_names],
+            dtype=torch.float,
+            device=self.device,
+        )
+        if torch.any(self.random_joint_limits[:, 0] >= self.random_joint_limits[:, 1]):
+            raise ValueError("Each random joint range must satisfy low < high")
+        physical_limits = self.asset.data.joint_pos_limits[
+            0, self.random_joint_indices_asset
+        ]
+        outside_physical_limits = (
+            self.random_joint_limits[:, 0] <= physical_limits[:, 0]
+        ) | (self.random_joint_limits[:, 1] >= physical_limits[:, 1])
+        if torch.any(outside_physical_limits):
+            invalid_names = [
+                name
+                for name, invalid in zip(
+                    self.random_joint_names, outside_physical_limits.tolist()
+                )
+                if invalid
+            ]
+            raise ValueError(
+                "Random ranges must retain strict physical-limit margins for "
+                f"{invalid_names}"
+            )
+
+        if not speed_levels:
+            raise ValueError("speed_levels cannot be empty")
+        self.speed_levels = [
+            {"arm": float(level["arm"]), "neck": float(level["neck"])}
+            for level in speed_levels
+        ]
+        if any(
+            level["arm"] <= 0.0 or level["neck"] <= 0.0
+            for level in self.speed_levels
+        ):
+            raise ValueError("All arm and neck speed limits must be positive")
+        arm_name_set = set(resolved_arm_names)
+        self._random_is_arm = torch.tensor(
+            [name in arm_name_set for name in self.random_joint_names],
+            dtype=torch.bool,
+            device=self.device,
+        )
+
+        if not 0.0 < position_scale_start <= 1.0:
+            raise ValueError("position_scale_start must be in (0, 1]")
+        if not 0.0 < position_scale_step <= 1.0:
+            raise ValueError("position_scale_step must be in (0, 1]")
+        if not 0.0 <= edge_probability_max <= 1.0:
+            raise ValueError("edge_probability_max must be in [0, 1]")
+        if not 0.0 <= edge_probability_start_scale < 1.0:
+            raise ValueError("edge_probability_start_scale must be in [0, 1)")
+        if curriculum_check_interval <= 0 or curriculum_success_windows <= 0:
+            raise ValueError("Curriculum intervals must be positive")
+
+        training = bool(getattr(self.env, "training", True))
+        self.eval_at_full_curriculum = eval_at_full_curriculum
+        use_full_curriculum = eval_at_full_curriculum and not training
+        self.position_scale = 1.0 if use_full_curriculum else position_scale_start
+        self.position_scale_step = position_scale_step
+        self.speed_level = len(self.speed_levels) - 1 if use_full_curriculum else 0
+        self.edge_probability_max = edge_probability_max
+        self.edge_probability_start_scale = edge_probability_start_scale
+        self.minimum_segment_steps = max(
+            1, math.ceil(minimum_segment_duration / self.env.step_dt)
+        )
+
+        self.curriculum_check_interval = curriculum_check_interval
+        self.curriculum_success_windows = curriculum_success_windows
+        self.upper_position_score_threshold = upper_position_score_threshold
+        self.upper_position_sigma = upper_position_sigma
+        self.upper_velocity_nrmse_threshold = upper_velocity_nrmse_threshold
+        self.lower_tracking_score_threshold = lower_tracking_score_threshold
+        self.lower_position_sigma = lower_position_sigma
+        self.root_position_score_threshold = root_position_score_threshold
+        self.root_position_sigma = root_position_sigma
+        self.root_orientation_score_threshold = root_orientation_score_threshold
+        self.root_orientation_sigma = root_orientation_sigma
+        self.non_timeout_failure_rate_threshold = non_timeout_failure_rate_threshold
+        root_name = curriculum_root_body_name or self.root_body_name
+        if root_name not in self.tracking_body_names:
+            raise ValueError(f"Curriculum root body {root_name} is not tracked")
+        self.curriculum_root_body_index = self.tracking_body_names.index(root_name)
+        self._curriculum_last_check_iter = -1
+        self._curriculum_consecutive_successes = 0
+        # upper/lower/root-pos/root-ori score sums, sample count,
+        # moving velocity squared error/count, failures/episodes.
+        self._curriculum_window = torch.zeros(9, device=self.device, dtype=torch.float64)
+
+        num_random = len(self.random_joint_names)
+        self._random_prev_goal = torch.zeros(self.num_envs, num_random, device=self.device)
+        self._random_start = torch.zeros_like(self._random_prev_goal)
+        self._random_goal = torch.zeros_like(self._random_prev_goal)
+        self._random_next_goal = torch.zeros_like(self._random_prev_goal)
+        self._random_prev_duration = torch.ones(
+            self.num_envs, dtype=torch.long, device=self.device
+        )
+        self._random_duration = torch.ones_like(self._random_prev_duration)
+        self._random_next_duration = torch.ones_like(self._random_prev_duration)
+        self._random_elapsed = torch.zeros_like(self._random_prev_duration)
+
+        self._reset_random_trajectory(self.all_env_ids)
+        if call_update:
+            self._read_current_robot_state()
+            self._refresh_future_buffers()
+            self.update()
+            self._curriculum_window.zero_()
+            if self.record_motion:
+                self.motion_frames = []
+
+        print(
+            "[mimic_lite][hybrid_reference]"
+            f" random_joints={self.random_joint_names}"
+            f" position_scale={self.position_scale:.2f}"
+            f" speed_level=V{self.speed_level}"
+            f" vmax={self._active_velocity_limits().tolist()}"
+        )
+
+    def _active_velocity_limits(self) -> torch.Tensor:
+        level = self.speed_levels[self.speed_level]
+        return torch.where(
+            self._random_is_arm,
+            torch.as_tensor(level["arm"], device=self.device),
+            torch.as_tensor(level["neck"], device=self.device),
+        )
+
+    def _scaled_random_limits(self) -> tuple[torch.Tensor, torch.Tensor]:
+        center = self.random_joint_limits.mean(dim=1)
+        half_range = 0.5 * (
+            self.random_joint_limits[:, 1] - self.random_joint_limits[:, 0]
+        )
+        return (
+            center - self.position_scale * half_range,
+            center + self.position_scale * half_range,
+        )
+
+    def _edge_probability(self) -> float:
+        denominator = max(1e-6, 1.0 - self.edge_probability_start_scale)
+        progress = (self.position_scale - self.edge_probability_start_scale) / denominator
+        return self.edge_probability_max * min(1.0, max(0.0, progress))
+
+    def _sample_random_targets(self, count: int) -> torch.Tensor:
+        low, high = self._scaled_random_limits()
+        samples = sample_uniform(low, high, (count, len(low)), device=self.device)
+        edge_probability = self._edge_probability()
+        if count == 0 or edge_probability <= 0.0:
+            return samples
+
+        edge_rows = torch.nonzero(
+            torch.rand(count, device=self.device) < edge_probability,
+            as_tuple=False,
+        ).flatten()
+        if len(edge_rows) == 0:
+            return samples
+        edge_cols = torch.randint(len(low), (len(edge_rows),), device=self.device)
+        center = 0.5 * (low + high)
+        half_range = 0.5 * (high - low)
+        side = torch.where(
+            torch.rand(len(edge_rows), device=self.device) < 0.5,
+            -torch.ones(len(edge_rows), device=self.device),
+            torch.ones(len(edge_rows), device=self.device),
+        )
+        edge_fraction = sample_uniform(
+            0.8, 1.0, (len(edge_rows),), device=self.device
+        )
+        samples[edge_rows, edge_cols] = (
+            center[edge_cols] + side * edge_fraction * half_range[edge_cols]
+        )
+        return samples
+
+    def _segment_duration_steps(
+        self, start: torch.Tensor, goal: torch.Tensor
+    ) -> torch.Tensor:
+        vmax = self._active_velocity_limits().unsqueeze(0)
+        # Quintic smoothstep has max ds/du=1.875 at u=0.5.
+        duration = (1.875 * (goal - start).abs() / vmax).amax(dim=1)
+        duration_steps = torch.ceil(duration / self.env.step_dt).to(torch.long)
+        return duration_steps.clamp_min(self.minimum_segment_steps)
+
+    def _reset_random_trajectory(
+        self,
+        env_ids: torch.Tensor,
+        start: torch.Tensor | None = None,
+    ) -> None:
+        if len(env_ids) == 0:
+            return
+        if start is None:
+            start = self._sample_random_targets(len(env_ids))
+        goal = self._sample_random_targets(len(env_ids))
+        next_goal = self._sample_random_targets(len(env_ids))
+        duration = self._segment_duration_steps(start, goal)
+        next_duration = self._segment_duration_steps(goal, next_goal)
+        self._random_prev_goal[env_ids] = start
+        self._random_start[env_ids] = start
+        self._random_goal[env_ids] = goal
+        self._random_next_goal[env_ids] = next_goal
+        self._random_prev_duration[env_ids] = duration
+        self._random_duration[env_ids] = duration
+        self._random_next_duration[env_ids] = next_duration
+        self._random_elapsed[env_ids] = 0
+
+    @staticmethod
+    def _quintic(u: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        u2 = u.square()
+        u3 = u2 * u
+        position = 10.0 * u3 - 15.0 * u3 * u + 6.0 * u3 * u2
+        derivative = 30.0 * u2 - 60.0 * u3 + 30.0 * u2.square()
+        return position, derivative
+
+    def _evaluate_random_trajectory(self) -> tuple[torch.Tensor, torch.Tensor]:
+        relative_step = self._random_elapsed[:, None] + self.future_steps[None, :]
+        current_duration = self._random_duration[:, None]
+        previous_duration = self._random_prev_duration[:, None]
+        next_duration = self._random_next_duration[:, None]
+
+        u_previous = ((previous_duration + relative_step) / previous_duration).clamp(0.0, 1.0)
+        u_current = (relative_step / current_duration).clamp(0.0, 1.0)
+        u_next = ((relative_step - current_duration) / next_duration).clamp(0.0, 1.0)
+        s_previous, ds_previous = self._quintic(u_previous)
+        s_current, ds_current = self._quintic(u_current)
+        s_next, ds_next = self._quintic(u_next)
+
+        def interpolate(
+            start: torch.Tensor,
+            goal: torch.Tensor,
+            s: torch.Tensor,
+            ds: torch.Tensor,
+            duration_steps: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            delta = goal - start
+            position = start[:, None, :] + s[:, :, None] * delta[:, None, :]
+            duration_seconds = duration_steps * self.env.step_dt
+            velocity = (
+                ds[:, :, None]
+                * delta[:, None, :]
+                / duration_seconds[:, :, None]
+            )
+            return position, velocity
+
+        q_previous, v_previous = interpolate(
+            self._random_prev_goal,
+            self._random_start,
+            s_previous,
+            ds_previous,
+            previous_duration,
+        )
+        q_current, v_current = interpolate(
+            self._random_start,
+            self._random_goal,
+            s_current,
+            ds_current,
+            current_duration,
+        )
+        q_next, v_next = interpolate(
+            self._random_goal,
+            self._random_next_goal,
+            s_next,
+            ds_next,
+            next_duration,
+        )
+        previous_mask = relative_step < 0
+        next_mask = relative_step > current_duration
+        position = torch.where(
+            previous_mask[:, :, None],
+            q_previous,
+            torch.where(next_mask[:, :, None], q_next, q_current),
+        )
+        velocity = torch.where(
+            previous_mask[:, :, None],
+            v_previous,
+            torch.where(next_mask[:, :, None], v_next, v_current),
+        )
+        return position, velocity
+
+    def _refresh_future_buffers(self):
+        super()._refresh_future_buffers()
+        random_pos, random_vel = self._evaluate_random_trajectory()
+        self.ref_joint_pos_future_[..., self.random_joint_indices_tracking] = random_pos
+        self.ref_joint_vel_future_[..., self.random_joint_indices_tracking] = random_vel
+
+    def _advance_random_trajectory(self) -> None:
+        self._random_elapsed += 1
+        finished = self._random_elapsed >= self._random_duration
+        if not torch.any(finished):
+            return
+        env_ids = torch.nonzero(finished, as_tuple=False).flatten()
+        self._random_elapsed[env_ids] -= self._random_duration[env_ids]
+        self._random_prev_goal[env_ids] = self._random_start[env_ids]
+        self._random_prev_duration[env_ids] = self._random_duration[env_ids]
+        self._random_start[env_ids] = self._random_goal[env_ids]
+        self._random_goal[env_ids] = self._random_next_goal[env_ids]
+        self._random_duration[env_ids] = self._random_next_duration[env_ids]
+        new_goal = self._sample_random_targets(len(env_ids))
+        self._random_next_goal[env_ids] = new_goal
+        self._random_next_duration[env_ids] = self._segment_duration_steps(
+            self._random_goal[env_ids], new_goal
+        )
+
+    def step(self):
+        super().step()
+        self._advance_random_trajectory()
+
+    def sample_init(
+        self,
+        env_ids: torch.Tensor,
+        reset_td: TensorDictBase | None = None,
+    ) -> None:
+        self._ensure_evaluation_curriculum()
+        if hasattr(self, "_curriculum_window") and reset_td is not None:
+            terminated = reset_td.get("terminated", None)
+            truncated = reset_td.get("truncated", None)
+            if terminated is not None or truncated is not None:
+                if terminated is None:
+                    terminated = torch.zeros(len(env_ids), device=self.device)
+                self._curriculum_window[7] += terminated.to(self.device).float().sum()
+                self._curriculum_window[8] += len(env_ids)
+        super().sample_init(env_ids, reset_td)
+        random_start = self._sample_random_targets(len(env_ids))
+        self.asset.write_joint_state_to_sim(
+            random_start,
+            torch.zeros_like(random_start),
+            joint_ids=self.random_joint_indices_asset,
+            env_ids=env_ids,
+        )
+        self._reset_random_trajectory(env_ids, start=random_start)
+
+    def _ensure_evaluation_curriculum(self) -> None:
+        if (
+            bool(getattr(self.env, "training", True))
+            or not self.eval_at_full_curriculum
+            or (
+                self.position_scale >= 1.0
+                and self.speed_level == len(self.speed_levels) - 1
+            )
+        ):
+            return
+        self.position_scale = 1.0
+        self.speed_level = len(self.speed_levels) - 1
+        self._resample_next_targets_after_promotion()
+        print(
+            "[mimic_lite][hybrid_curriculum] evaluation uses"
+            f" alpha_pos=1.00 speed=V{self.speed_level}"
+        )
+
+    def _accumulate_curriculum_metrics(self) -> None:
+        upper_error = self.joint_pos_error[:, self.random_joint_indices_tracking]
+        lower_error = self.joint_pos_error[:, self.lower_joint_indices_tracking]
+        upper_score = torch.exp(
+            -upper_error.square().mean(dim=1) / self.upper_position_sigma**2
+        )
+        lower_score = torch.exp(
+            -lower_error.square().mean(dim=1) / self.lower_position_sigma**2
+        )
+        root_position_score = torch.exp(
+            -self.body_pos_error[:, self.curriculum_root_body_index]
+            / self.root_position_sigma
+        )
+        root_orientation_score = torch.exp(
+            -self.body_ori_error[:, self.curriculum_root_body_index]
+            / self.root_orientation_sigma
+        )
+        self._curriculum_window[0] += upper_score.double().sum()
+        self._curriculum_window[1] += lower_score.double().sum()
+        self._curriculum_window[2] += root_position_score.double().sum()
+        self._curriculum_window[3] += root_orientation_score.double().sum()
+        self._curriculum_window[4] += self.num_envs
+
+        ref_velocity = self.ref_joint_vel[:, self.random_joint_indices_tracking]
+        robot_velocity = self.robot_joint_vel[:, self.random_joint_indices_tracking]
+        vmax = self._active_velocity_limits()
+        moving = ref_velocity.abs() > 0.1 * vmax
+        normalized_squared_error = ((robot_velocity - ref_velocity) / vmax).square()
+        self._curriculum_window[5] += normalized_squared_error[moving].double().sum()
+        self._curriculum_window[6] += moving.sum()
+
+    def _resample_next_targets_after_promotion(self) -> None:
+        next_goal = self._sample_random_targets(self.num_envs)
+        self._random_next_goal[:] = next_goal
+        self._random_next_duration[:] = self._segment_duration_steps(
+            self._random_goal, next_goal
+        )
+
+    def _maybe_advance_curriculum(self) -> None:
+        if not bool(getattr(self.env, "training", True)):
+            return
+        current_iter = int(getattr(self.env, "current_iter", 0))
+        if (
+            current_iter <= 0
+            or current_iter % self.curriculum_check_interval != 0
+            or current_iter == self._curriculum_last_check_iter
+        ):
+            return
+        self._curriculum_last_check_iter = current_iter
+        totals = self._curriculum_window.clone()
+        if dist.is_available() and dist.is_initialized():
+            dist.all_reduce(totals, op=dist.ReduceOp.SUM)
+        self._curriculum_window.zero_()
+
+        sample_count = max(1.0, totals[4].item())
+        upper_score = totals[0].item() / sample_count
+        lower_score = totals[1].item() / sample_count
+        root_position_score = totals[2].item() / sample_count
+        root_orientation_score = totals[3].item() / sample_count
+        velocity_nrmse = math.sqrt(
+            totals[5].item() / max(1.0, totals[6].item())
+        )
+        failure_rate = totals[7].item() / max(1.0, totals[8].item())
+        passed = (
+            upper_score >= self.upper_position_score_threshold
+            and velocity_nrmse <= self.upper_velocity_nrmse_threshold
+            and lower_score >= self.lower_tracking_score_threshold
+            and root_position_score >= self.root_position_score_threshold
+            and root_orientation_score >= self.root_orientation_score_threshold
+            and failure_rate <= self.non_timeout_failure_rate_threshold
+        )
+        self._curriculum_consecutive_successes = (
+            self._curriculum_consecutive_successes + 1 if passed else 0
+        )
+
+        promoted = False
+        if self._curriculum_consecutive_successes >= self.curriculum_success_windows:
+            if self.position_scale < 1.0:
+                self.position_scale = min(
+                    1.0, round(self.position_scale + self.position_scale_step, 6)
+                )
+                promoted = True
+            elif self.speed_level < len(self.speed_levels) - 1:
+                self.speed_level += 1
+                promoted = True
+            self._curriculum_consecutive_successes = 0
+            if promoted:
+                self._resample_next_targets_after_promotion()
+
+        if not dist.is_available() or not dist.is_initialized() or dist.get_rank() == 0:
+            print(
+                "[mimic_lite][hybrid_curriculum]"
+                f" iter={current_iter} passed={passed} promoted={promoted}"
+                f" alpha_pos={self.position_scale:.2f} speed=V{self.speed_level}"
+                f" upper={upper_score:.3f} vel_nrmse={velocity_nrmse:.3f}"
+                f" lower={lower_score:.3f} root_pos={root_position_score:.3f}"
+                f" root_ori={root_orientation_score:.3f} failures={failure_rate:.3f}"
+            )
+
+    def update(self):
+        self._ensure_evaluation_curriculum()
+        super().update()
+        self._maybe_advance_curriculum()
+        self._accumulate_curriculum_metrics()

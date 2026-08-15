@@ -1,5 +1,6 @@
 import math
 import mujoco
+import re
 from typing import cast
 
 from active_adaptation.assets import AssetCfg
@@ -132,6 +133,8 @@ class MjlabBackendEnv(_EnvBase):
             terrain=terrain_cfg,
         )
         scene = Scene(scene_cfg, device=str(self.device))
+        mj_model = scene.compile()
+        self._apply_terrain_only_collision_masks(mj_model)
         sim = Simulation(
             num_envs=scene.num_envs,
             cfg=SimulationCfg(
@@ -144,7 +147,7 @@ class MjlabBackendEnv(_EnvBase):
                     ls_iterations=20,
                 ),
             ),
-            model=scene.compile(),
+            model=mj_model,
             device=str(self.device),
         )
 
@@ -155,6 +158,60 @@ class MjlabBackendEnv(_EnvBase):
         viewer_cfg = self._make_viewer_cfg(ViewerConfig)
         viewer = MjLabViewer(self, sim) if not self.headless else None
         self.sim = MjlabSimAdapter(sim, viewer, viewer_cfg=viewer_cfg, scene=scene)
+
+    def _apply_terrain_only_collision_masks(self, model: mujoco.MjModel) -> None:
+        """Restrict configured geoms to terrain contacts without changing others."""
+        mask_cfg = self.cfg.sim.get("terrain_only_collision", None)
+        if not mask_cfg or not bool(mask_cfg.get("enabled", False)):
+            return
+
+        geom_exprs = tuple(mask_cfg.get("geom_names_expr", ()))
+        terrain_exprs = tuple(mask_cfg.get("terrain_geom_names_expr", ("terrain.*",)))
+        if not geom_exprs:
+            raise ValueError("terrain_only_collision.geom_names_expr cannot be empty")
+
+        geom_names = [
+            mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom_id) or ""
+            for geom_id in range(model.ngeom)
+        ]
+        arm_ids = [
+            geom_id
+            for geom_id, name in enumerate(geom_names)
+            if any(re.fullmatch(expr, name) for expr in geom_exprs)
+        ]
+        terrain_ids = [
+            geom_id
+            for geom_id, name in enumerate(geom_names)
+            if any(re.fullmatch(expr, name) for expr in terrain_exprs)
+        ]
+        if not arm_ids:
+            raise ValueError(
+                "terrain_only_collision matched no robot geoms; "
+                f"expressions={geom_exprs}"
+            )
+        if not terrain_ids:
+            raise ValueError(
+                "terrain_only_collision matched no terrain geoms; "
+                f"expressions={terrain_exprs}"
+            )
+
+        arm_bit = int(mask_cfg.get("arm_bit", 2))
+        terrain_bit = int(mask_cfg.get("terrain_bit", 4))
+        if arm_bit <= 0 or terrain_bit <= 0 or arm_bit & terrain_bit:
+            raise ValueError("arm_bit and terrain_bit must be distinct positive bit masks")
+
+        # MuJoCo enables a pair if either geom's type intersects the other's
+        # affinity. The arm's private pair of bits therefore admits terrain only.
+        model.geom_contype[arm_ids] = arm_bit
+        model.geom_conaffinity[arm_ids] = terrain_bit
+        model.geom_contype[terrain_ids] |= terrain_bit
+        model.geom_conaffinity[terrain_ids] |= arm_bit
+
+        print(
+            "[active_adaptation][collision] terrain-only"
+            f" geoms={[geom_names[i] for i in arm_ids]}"
+            f" terrain_geoms={len(terrain_ids)}"
+        )
 
     def _make_viewer_cfg(self, viewer_config_cls):
         lookat = tuple(float(v) for v in self.cfg.viewer.lookat)

@@ -14,17 +14,11 @@ shared:
     - base_link
     - ".*_knee_link"
     - ".*_ankle_roll_link"
-    - ".*_shoulder_roll_link"
-    - ".*_elbow_roll_link"
-    - neck_roll_link
   tracking_body_names:
     - base_link
     - ".*_hip_roll_link"
     - ".*_knee_link"
     - ".*_ankle_roll_link"
-    - ".*_shoulder_roll_link"
-    - ".*_elbow_roll_link"
-    - neck_roll_link
   tracking_joint_names:
     - ".*_hip_.*_joint"
     - ".*_knee_joint"
@@ -33,9 +27,68 @@ shared:
     - ".*_elbow_roll_joint"
     - "neck_.*_joint"
   reward_joint_names: ${task.shared.tracking_joint_names}
+  lower_joint_names:
+    - ".*_hip_.*_joint"
+    - ".*_knee_joint"
+    - ".*_ankle_.*_joint"
+  random_joint_names:
+    - ".*_shoulder_.*_joint"
+    - ".*_elbow_roll_joint"
+    - "neck_.*_joint"
+  arm_joint_names:
+    - ".*_shoulder_.*_joint"
+    - ".*_elbow_roll_joint"
+  neck_joint_names:
+    - "neck_.*_joint"
 
 robot:
   name: l0_v2
+
+sim:
+  terrain_only_collision:
+    enabled: true
+    geom_names_expr:
+      - ".*_(shoulder_roll|elbow_roll)_link_collision"
+    terrain_geom_names_expr:
+      - "terrain.*"
+
+command:
+  _target_: mimic_lite.HybridRandomJointTracking
+  random_joint_names: ${task.shared.random_joint_names}
+  lower_joint_names: ${task.shared.lower_joint_names}
+  arm_joint_names: ${task.shared.arm_joint_names}
+  neck_joint_names: ${task.shared.neck_joint_names}
+  random_joint_ranges:
+    ".*_shoulder_pitch_joint": [-2.50, 2.50]
+    ".*_shoulder_roll_joint": [-1.50, 1.50]
+    ".*_elbow_roll_joint": [-1.50, 1.50]
+    neck_yaw_joint: [-1.50, 1.50]
+    neck_pitch_joint: [-0.41, 0.26]
+    neck_roll_joint: [-0.28, 0.28]
+  # Position range grows first while speed stays at V0. Once alpha_pos reaches
+  # 1.0, the same performance gate advances V0 -> V3 without rollback.
+  speed_levels:
+    - {arm: 10.0, neck: 5.0}
+    - {arm: 15.0, neck: 8.0}
+    - {arm: 20.0, neck: 11.0}
+    - {arm: 25.0, neck: 14.0}
+  position_scale_start: 0.10
+  position_scale_step: 0.05
+  edge_probability_max: 0.20
+  edge_probability_start_scale: 0.80
+  minimum_segment_duration: 0.20
+  curriculum_check_interval: 32
+  curriculum_success_windows: 2
+  upper_position_score_threshold: 0.80
+  upper_position_sigma: 0.35
+  upper_velocity_nrmse_threshold: 0.20
+  lower_tracking_score_threshold: 0.75
+  lower_position_sigma: 0.25
+  root_position_score_threshold: 0.75
+  root_position_sigma: 0.30
+  root_orientation_score_threshold: 0.75
+  root_orientation_sigma: 0.40
+  non_timeout_failure_rate_threshold: 0.10
 
 # Keep this mapping outside input.action so Hydra does not recursively merge it
 # with the G1 mapping inherited from tracking-base.
@@ -46,12 +99,12 @@ l0_action_scaling:
   .*_knee_joint: 0.7599
   .*_ankle_pitch_joint: 0.2852
   .*_ankle_roll_joint: 0.5506
-  .*_shoulder_pitch_joint: 1.9902
-  .*_shoulder_roll_joint: 1.9902
-  .*_elbow_roll_joint: 1.9902
-  neck_yaw_joint: 0.5506
-  neck_pitch_joint: 0.5506
-  neck_roll_joint: 0.5506
+  .*_shoulder_pitch_joint: 2.50
+  .*_shoulder_roll_joint: 1.50
+  .*_elbow_roll_joint: 1.50
+  neck_yaw_joint: 1.50
+  neck_pitch_joint: 0.41
+  neck_roll_joint: 0.28
 
 l0_body_mass_ranges:
   base_link: [0.9, 1.1]
@@ -70,7 +123,49 @@ input:
     action_scaling: ${task.l0_action_scaling}
 
 reward:
+  tracking:
+    joint_pos:
+      _target_: mimic_lite.joint_pos_tracking_product
+      joint_names: ${task.shared.lower_joint_names}
+      weight: 0.5
+      sigma: 0.25
+    joint_vel:
+      _target_: mimic_lite.joint_vel_tracking_product
+      joint_names: ${task.shared.lower_joint_names}
+      weight: 0.5
+      sigma: 2.5
+    upper_joint_pos:
+      _target_: mimic_lite.joint_pos_tracking_squared_exp
+      joint_names: ${task.shared.random_joint_names}
+      weight: 1.0
+      sigma: 0.35
+    upper_joint_vel:
+      _target_: mimic_lite.joint_vel_tracking_squared_exp
+      joint_names: ${task.shared.random_joint_names}
+      weight: 0.25
+      sigma: 5.0
+  tracking_metrics:
+    curriculum_position_scale:
+      _target_: mimic_lite.curriculum_position_scale
+      weight: 1.0
+      enabled: false
+    curriculum_speed_level:
+      _target_: mimic_lite.curriculum_speed_level
+      weight: 1.0
+      enabled: false
   loco:
+    joint_pos_limits:
+      _target_: mimic_lite.joint_pos_limits
+      weight: 10.0
+      joint_names: ".*(hip|knee|ankle).*"
+      soft_factor: 0.9
+      enabled: true
+    upper_joint_pos_limits:
+      _target_: mimic_lite.joint_pos_limits
+      weight: 10.0
+      joint_names: ".*(shoulder|elbow|neck).*"
+      soft_factor: 0.98
+      enabled: true
     feet_air_time:
       enabled: false
       body_names: [left_ankle_roll_link, right_ankle_roll_link]

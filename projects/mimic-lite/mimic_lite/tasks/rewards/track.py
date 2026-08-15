@@ -161,6 +161,12 @@ class joint_pos_tracking_product(_tracking_joint, namespace="mimic_lite"):
         return torch.exp(-error.mean(dim=1) / self.sigma).unsqueeze(1)
 
 
+class joint_pos_tracking_squared_exp(_tracking_joint, namespace="mimic_lite"):
+    def _compute(self):
+        error = self.command_manager.joint_pos_error[:, self.joint_indices_tracking]
+        return torch.exp(-error.square().mean(dim=1) / self.sigma**2).unsqueeze(1)
+
+
 class joint_pos_error(_tracking_joint, namespace="mimic_lite"):
     def _compute(self):
         error = self.command_manager.joint_pos_error[:, self.joint_indices_tracking]
@@ -171,6 +177,30 @@ class joint_vel_tracking_product(_tracking_joint, namespace="mimic_lite"):
     def _compute(self):
         error = self.command_manager.joint_vel_error[:, self.joint_indices_tracking]
         return torch.exp(-error.mean(dim=1) / self.sigma).unsqueeze(1)
+
+
+class joint_vel_tracking_squared_exp(_tracking_joint, namespace="mimic_lite"):
+    def _compute(self):
+        error = self.command_manager.joint_vel_error[:, self.joint_indices_tracking]
+        return torch.exp(-error.square().mean(dim=1) / self.sigma**2).unsqueeze(1)
+
+
+class curriculum_position_scale(TrackReward, namespace="mimic_lite"):
+    def _compute(self):
+        return torch.full(
+            (self.num_envs, 1),
+            float(self.command_manager.position_scale),
+            device=self.device,
+        )
+
+
+class curriculum_speed_level(TrackReward, namespace="mimic_lite"):
+    def _compute(self):
+        return torch.full(
+            (self.num_envs, 1),
+            float(self.command_manager.speed_level),
+            device=self.device,
+        )
 
 
 class feet_air_time_ref(TrackReward, namespace="mimic_lite"):

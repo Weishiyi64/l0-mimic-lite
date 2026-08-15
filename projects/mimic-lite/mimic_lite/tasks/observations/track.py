@@ -89,8 +89,8 @@ class ref_joint_action(TrackObservation, namespace="mimic_lite"):
         super().__init__(env, **kwargs)
         action_manager = cast(JointPosition, self.env.action_manager)
         self.action_joint_ids = action_manager.joint_ids
-        self.action_indices_motion = [
-            self.command_manager.dataset.joint_names.index(joint_name)
+        self.action_indices_tracking = [
+            self.command_manager.tracking_joint_names.index(joint_name)
             for joint_name in action_manager.joint_names
         ]
 
@@ -100,8 +100,10 @@ class ref_joint_action(TrackObservation, namespace="mimic_lite"):
         ]
 
     def compute(self):
-        ref_joint_pos = self.command_manager.current_ref_motion.joint_pos[
-            :, self.action_indices_motion
+        # Use the hybrid buffer instead of the raw motion frame so randomized
+        # arm/neck commands and lower-body motion share one normalized action.
+        ref_joint_pos = self.command_manager.ref_joint_pos_future_[
+            :, self.command_manager.obs_current_step_index, self.action_indices_tracking
         ]
         ref_joint_action = (
             ref_joint_pos - self.default_joint_pos
