@@ -155,6 +155,14 @@ class _EnvBase(EnvBase, RegistryMixin):
 
         self.timestamp: int = 0
         self.stats: TensorDict = self.reward_spec["stats"].zero()
+        # TorchRL's step_and_maybe_reset() forwards only reset keys to
+        # _reset(), so termination causes are otherwise unavailable to
+        # reset-time components such as motion curricula. Cache the latest
+        # causes and attach them to partial-reset data below.
+        self._last_terminated = torch.zeros(
+            self.num_envs, 1, dtype=torch.bool, device=self.device
+        )
+        self._last_truncated = torch.zeros_like(self._last_terminated)
         self.input_tensordict = None
         self.extra = {}
         self._startup_done = False
@@ -462,6 +470,14 @@ class _EnvBase(EnvBase, RegistryMixin):
                 env_mask = env_mask.reshape(self.num_envs)
                 env_ids = env_mask.nonzero().squeeze(-1)
                 reset_td = tensordict[env_ids]
+                if "terminated" not in reset_td:
+                    reset_td.set(
+                        "terminated", self._last_terminated[env_ids].clone()
+                    )
+                if "truncated" not in reset_td:
+                    reset_td.set(
+                        "truncated", self._last_truncated[env_ids].clone()
+                    )
         else:
             env_ids = torch.arange(self.num_envs, device=self.device)
             reset_td = None
@@ -475,6 +491,8 @@ class _EnvBase(EnvBase, RegistryMixin):
             self.episode_count += num_envs
 
             self._reset_idx(env_ids, reset_td)
+            self._last_terminated[env_ids] = False
+            self._last_truncated[env_ids] = False
             self.scene.reset(env_ids)
             [callback(env_ids) for callback in self._reset_callbacks]
 
@@ -610,6 +628,8 @@ class _EnvBase(EnvBase, RegistryMixin):
         tensordict.set("terminated", terminated)
         tensordict.set("done", terminated | truncated)
         tensordict.set("discount", discount)
+        self._last_terminated.copy_(terminated)
+        self._last_truncated.copy_(truncated)
         return tensordict
 
     def _compute_observation(self, tensordict: TensorDictBase) -> TensorDictBase:

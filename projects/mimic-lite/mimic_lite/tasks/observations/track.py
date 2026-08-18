@@ -304,3 +304,15 @@ class ref_motion_phase(TrackObservation, namespace="mimic_lite"):
 class motion_length(TrackObservation, namespace="mimic_lite"):
     def compute(self):
         return self.command_manager.motion_len.to(torch.float32).unsqueeze(1)
+
+
+class pace_star_metadata(TrackObservation, namespace="mimic_lite"):
+    """Training-only [acquisition role, difficulty weight, bin id]."""
+
+    def compute(self):
+        metadata_fn = getattr(self.command_manager, "pace_star_metadata", None)
+        if metadata_fn is None:
+            raise TypeError(
+                "pace_star_metadata requires a progressive tracking command"
+            )
+        return metadata_fn()

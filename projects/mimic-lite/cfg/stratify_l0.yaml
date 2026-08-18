@@ -1,0 +1,31 @@
+hydra:
+  run:
+    dir: ./outputs/stratify/${now:%Y-%m-%d}/${now:%H-%M-%S}-${task.name}
+  job:
+    chdir: true
+
+headless: true
+backend: mjlab
+device: cuda
+seed: 42
+checkpoint_path: ???
+motion_role_output: motion_roles.json
+stratify_trials: 5
+mastered_completion_threshold: 0.8
+
+app:
+  headless: true
+  enable_cameras: false
+
+defaults:
+  - task: tracking-pace-star-l0
+  - algo: mimic_lite_ppo
+  - /algo/ppo/module: roa_student
+  - override /task/motion: l0/filtered_v1
+  - _self_
+
+task:
+  num_envs: 256
+  command:
+    motion_role_path: null
+    start_from_zero: true

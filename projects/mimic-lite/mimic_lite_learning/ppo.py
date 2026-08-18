@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import copy
+import os
+import warnings
 from collections import OrderedDict
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Mapping, Tuple, Union
-import os
-import warnings
 
 import torch
 import torch.distributions as D
@@ -139,6 +140,8 @@ class PPOConfig:
 
     lr: float = 3e-4
     desired_kl: float | None = 0.01
+    adaptive_lr_min: float = 1e-5
+    adaptive_lr_max: float = 1e-2
     opt: str = "muon"
     compile: bool = False
     compile_rollout: bool = False
@@ -181,6 +184,19 @@ class PPOConfig:
     rollout_amp_dtype: str | None = None
     train_amp_dtype: str | None = "bf16"
     grad_accum_steps: int = 1
+
+    # Progressive Acquisition and Consolidation for Expansion (PACE).
+    pace_enabled: bool = False
+    pace_metadata_key: str = "_pace_star"
+    pace_consolidation_base: float = 0.3
+    pace_consolidation_gain: float = 5.0
+    pace_reference_acquisition_ratio: float = 0.6
+    pace_ratio_ema_beta: float = 0.99
+
+    # Segment-Aware Trajectory Advantage Resampling (STAR).
+    star_enabled: bool = False
+    star_topk_ratio: float = 0.05
+    star_resample_ratio: float = 0.25
     
     def __post_init__(self):
         if isinstance(self.opt, str):
@@ -189,6 +205,11 @@ class PPOConfig:
         if self.opt not in {"adam", "adamw", "muon"}:
             raise ValueError(
                 "opt must be one of {'adam', 'adamw', 'muon'}, " f"got {self.opt!r}"
+            )
+        if not 0.0 < self.adaptive_lr_min <= self.adaptive_lr_max:
+            raise ValueError(
+                "adaptive_lr_min must be positive and no greater than "
+                "adaptive_lr_max"
             )
 
         if isinstance(self.grad_sync_mode, str):
@@ -241,6 +262,26 @@ class PPOConfig:
                 self.value_chunk_size = None
 
         self.grad_accum_steps = max(1, int(self.grad_accum_steps))
+
+        if self.pace_enabled:
+            if not 0.0 <= self.pace_consolidation_base <= 1.0:
+                raise ValueError("pace_consolidation_base must be in [0, 1]")
+            if self.pace_consolidation_gain < 0.0:
+                raise ValueError("pace_consolidation_gain must be non-negative")
+            if not 0.0 <= self.pace_reference_acquisition_ratio <= 1.0:
+                raise ValueError(
+                    "pace_reference_acquisition_ratio must be in [0, 1]"
+                )
+            if not 0.0 <= self.pace_ratio_ema_beta < 1.0:
+                raise ValueError("pace_ratio_ema_beta must be in [0, 1)")
+            if self.grad_accum_steps != 1:
+                raise ValueError("PACE currently requires grad_accum_steps=1")
+        if self.star_enabled and not self.pace_enabled:
+            raise ValueError("STAR requires pace_enabled=true")
+        if not 0.0 < self.star_topk_ratio <= 1.0:
+            raise ValueError("star_topk_ratio must be in (0, 1]")
+        if not 0.0 <= self.star_resample_ratio < 1.0:
+            raise ValueError("star_resample_ratio must be in [0, 1)")
 
         if isinstance(self.rollout_amp_dtype, str):
             self.rollout_amp_dtype = self.rollout_amp_dtype.lower()
@@ -350,6 +391,11 @@ class PPOPolicy(PPOBase):
         )
         if missing_keys:
             raise KeyError(f"Missing required observation keys: {missing_keys}")
+        if self.cfg.pace_enabled and self.cfg.pace_metadata_key not in observation_keys:
+            raise KeyError(
+                "PACE is enabled but the task does not expose observation group "
+                f"{self.cfg.pace_metadata_key!r}"
+            )
 
         actor_in_keys = list(self.cfg.actor_in_keys)
         critic_in_keys = [OBS_PRIV_KEY, OBS_KEY, CMD_KEY]
@@ -413,6 +459,19 @@ class PPOPolicy(PPOBase):
         self.lr_policy = self.cfg.lr
         self.opt_policy = self._make_optimizer([self.actor], lr=self.lr_policy)
         self.opt_critic = self._make_optimizer([self.critic], lr=self.cfg.lr)
+
+        self.pace_acquisition_ratio_ema = float(
+            self.cfg.pace_reference_acquisition_ratio
+        )
+        self.pace_consolidation_weight = float(
+            self.cfg.pace_consolidation_base
+        )
+        if self.cfg.pace_enabled:
+            self.pace_reference_actor = copy.deepcopy(
+                self._unwrap_ddp(self.actor)
+            ).to(self.device)
+            self.pace_reference_actor.eval()
+            self.pace_reference_actor.requires_grad_(False)
 
         self.update_ppo = self._update_ppo
         if self.cfg.compile and not aa.is_distributed():
@@ -773,12 +832,238 @@ class PPOPolicy(PPOBase):
             return None
         return gate.alpha.detach().item()
 
+    def _pace_roles(self, tensordict: TensorDict) -> torch.Tensor:
+        return tensordict[self.cfg.pace_metadata_key][..., 0] > 0.5
+
+    def _update_pace_consolidation_weight(
+        self, tensordict: TensorDict
+    ) -> dict[str, float]:
+        valid = ~tensordict["is_init"].squeeze(-1)
+        acquisition = self._pace_roles(tensordict)
+        counts = torch.stack(
+            [(valid & acquisition).sum(), (valid & ~acquisition).sum()]
+        ).to(dtype=torch.float32)
+        if aa.is_distributed():
+            dist.all_reduce(counts, op=dist.ReduceOp.SUM)
+        ratio = float((counts[0] / counts.sum().clamp_min(1.0)).item())
+        beta = self.cfg.pace_ratio_ema_beta
+        self.pace_acquisition_ratio_ema = (
+            beta * self.pace_acquisition_ratio_ema + (1.0 - beta) * ratio
+        )
+        self.pace_consolidation_weight = min(
+            1.0,
+            self.cfg.pace_consolidation_base
+            + self.cfg.pace_consolidation_gain
+            * max(
+                0.0,
+                self.pace_acquisition_ratio_ema
+                - self.cfg.pace_reference_acquisition_ratio,
+            ),
+        )
+        return {
+            "pace/acquisition_sample_ratio": ratio,
+            "pace/acquisition_sample_ratio_ema": self.pace_acquisition_ratio_ema,
+            "pace/consolidation_weight": self.pace_consolidation_weight,
+        }
+
+    @torch.no_grad()
+    def _build_star_pool(
+        self, tensordict: TensorDict
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, float]] | None:
+        metadata = tensordict[self.cfg.pace_metadata_key]
+        acquisition = metadata[..., 0] > 0.5
+        difficulty = metadata[..., 1]
+        bin_ids = metadata[..., 2].long()
+        valid = ~tensordict["is_init"].squeeze(-1)
+        high = valid & acquisition & (difficulty > 1.0)
+        if not torch.any(high):
+            return None
+
+        num_envs, horizon = acquisition.shape
+        fragment_local = torch.cumsum(
+            tensordict["is_init"].squeeze(-1).long(), dim=1
+        )
+        fragment_ids = (
+            torch.arange(num_envs, device=self.device).unsqueeze(1)
+            * (horizon + 1)
+            + fragment_local
+        )
+        fragment_span = num_envs * (horizon + 1) + 1
+        pair_keys = bin_ids[high] * fragment_span + fragment_ids[high]
+        unique_pairs, inverse = torch.unique(pair_keys, return_inverse=True)
+        raw_advantage = tensordict["star_raw_advantage"].squeeze(-1)[high]
+        score_sums = torch.zeros(
+            len(unique_pairs), dtype=torch.float32, device=self.device
+        )
+        score_counts = torch.zeros_like(score_sums)
+        score_sums.scatter_add_(0, inverse, raw_advantage.float())
+        score_counts.scatter_add_(0, inverse, torch.ones_like(raw_advantage).float())
+        pair_scores = score_sums / score_counts.clamp_min_(1.0)
+        pair_bins = torch.div(unique_pairs, fragment_span, rounding_mode="floor")
+
+        score_order = torch.argsort(pair_scores, descending=True, stable=True)
+        bin_order = torch.argsort(pair_bins[score_order], stable=True)
+        order = score_order[bin_order]
+        sorted_bins = pair_bins[order]
+        _, counts = torch.unique_consecutive(sorted_bins, return_counts=True)
+        starts = counts.cumsum(0) - counts
+        ranks = torch.arange(len(order), device=self.device) - torch.repeat_interleave(
+            starts, counts
+        )
+        keep_counts = torch.ceil(
+            counts.float() * self.cfg.star_topk_ratio
+        ).long().clamp_min_(1)
+        keep = ranks < torch.repeat_interleave(keep_counts, counts)
+        selected_fragments = torch.unique(
+            unique_pairs[order[keep]] % fragment_span
+        )
+
+        flat_fragment_ids = fragment_ids.reshape(-1)
+        pool_mask = torch.isin(flat_fragment_ids, selected_fragments)
+        pool_mask &= (valid & acquisition).reshape(-1)
+        pool_indices = torch.nonzero(pool_mask, as_tuple=False).flatten()
+        if not len(pool_indices):
+            return None
+
+        pool_fragments = flat_fragment_ids[pool_indices]
+        unique_fragments, fragment_inverse = torch.unique(
+            pool_fragments, return_inverse=True
+        )
+        flat_difficulty = difficulty.reshape(-1).float()
+        eta_sums = torch.zeros(
+            len(unique_fragments), dtype=torch.float32, device=self.device
+        )
+        eta_counts = torch.zeros_like(eta_sums)
+        eta_sums.scatter_add_(0, fragment_inverse, flat_difficulty[pool_indices])
+        eta_counts.scatter_add_(
+            0, fragment_inverse, torch.ones_like(flat_difficulty[pool_indices])
+        )
+        eta = eta_sums / eta_counts.clamp_min_(1.0)
+        pool_weights = eta[fragment_inverse].clamp_min_(1e-6)
+        pool_weights /= pool_weights.sum()
+        metrics = {
+            "star/high_transition_fraction": float(high.float().mean().item()),
+            "star/selected_fragments": float(len(selected_fragments)),
+            "star/pool_transition_fraction": float(pool_mask.float().mean().item()),
+        }
+        return pool_indices, pool_weights, metrics
+
+    def _make_training_batches(
+        self,
+        tensordict: TensorDict,
+        star_pool: tuple[torch.Tensor, torch.Tensor, dict[str, float]] | None,
+    ):
+        if not self.cfg.pace_enabled:
+            yield from make_batch(tensordict, self.cfg.num_minibatches)
+            return
+
+        flat = tensordict.reshape(-1)
+        acquisition = self._pace_roles(flat)
+        acquisition_indices = torch.nonzero(
+            acquisition, as_tuple=False
+        ).flatten()
+        consolidation_indices = torch.nonzero(
+            ~acquisition, as_tuple=False
+        ).flatten()
+        acquisition_per_batch = len(acquisition_indices) // self.cfg.num_minibatches
+        consolidation_per_batch = (
+            len(consolidation_indices) // self.cfg.num_minibatches
+        )
+        if acquisition_per_batch == 0 or consolidation_per_batch == 0:
+            raise RuntimeError(
+                "PACE requires at least one acquisition and consolidation "
+                "sample in every mini-batch"
+            )
+
+        star_count = 0
+        if (
+            self.cfg.star_enabled
+            and star_pool is not None
+            and self.cfg.star_resample_ratio > 0.0
+        ):
+            star_count = min(
+                acquisition_per_batch,
+                max(1, int(acquisition_per_batch * self.cfg.star_resample_ratio)),
+            )
+        standard_acquisition_count = acquisition_per_batch - star_count
+        acquisition_perm = acquisition_indices[
+            torch.randperm(len(acquisition_indices), device=self.device)
+        ]
+        consolidation_perm = consolidation_indices[
+            torch.randperm(len(consolidation_indices), device=self.device)
+        ]
+        sampled_pool = torch.empty(0, dtype=torch.long, device=self.device)
+        if star_count:
+            assert star_pool is not None
+            pool_indices, pool_weights, _ = star_pool
+            sampled_pool = pool_indices[
+                torch.multinomial(
+                    pool_weights,
+                    self.cfg.num_minibatches * star_count,
+                    replacement=True,
+                )
+            ]
+        for batch_index in range(self.cfg.num_minibatches):
+            acquisition_start = batch_index * standard_acquisition_count
+            consolidation_start = batch_index * consolidation_per_batch
+            star_start = batch_index * star_count
+            indices = torch.cat(
+                [
+                    acquisition_perm[
+                        acquisition_start : acquisition_start
+                        + standard_acquisition_count
+                    ],
+                    consolidation_perm[
+                        consolidation_start : consolidation_start
+                        + consolidation_per_batch
+                    ],
+                    sampled_pool[star_start : star_start + star_count],
+                ]
+            )
+            indices = indices[torch.randperm(len(indices), device=self.device)]
+            yield flat[indices]
+
+    def _adapt_policy_lr(self, kl: torch.Tensor) -> None:
+        """Apply the adaptive-KL schedule before the next PPO mini-batch."""
+        if self.desired_kl is None:
+            return
+        mean_kl = kl.detach().float().to(self.device)
+        if aa.is_distributed():
+            dist.all_reduce(mean_kl, op=dist.ReduceOp.AVG)
+        mean_kl_value = float(mean_kl.item())
+        if mean_kl_value > self.desired_kl * 2.0:
+            self.lr_policy = max(
+                self.cfg.adaptive_lr_min, self.lr_policy / 1.2
+            )
+        elif 0.0 < mean_kl_value < self.desired_kl / 2.0:
+            self.lr_policy = min(
+                self.cfg.adaptive_lr_max, self.lr_policy * 1.2
+            )
+        for param_group in self.opt_policy.param_groups:
+            param_group["lr"] = self.lr_policy
+
     def train_policy(self, tensordict: TensorDict):
         infos = []
+        pace_info: dict[str, float] = {}
+        star_pool = None
         with ScopedTimer("training.policy.compute_advantage", sync=False):
             self._compute_advantage(
                 tensordict, self.critic, "adv", "ret", update_value_norm=True
             )
+        if self.cfg.pace_enabled:
+            pace_info = self._update_pace_consolidation_weight(tensordict)
+        if self.cfg.star_enabled:
+            star_pool = self._build_star_pool(tensordict)
+            if star_pool is not None:
+                pace_info.update(star_pool[2])
+            else:
+                pace_info.update(
+                    {
+                        "star/high_transition_fraction": 0.0,
+                        "star/selected_fragments": 0.0,
+                        "star/pool_transition_fraction": 0.0,
+                    }
+                )
 
         with ScopedTimer("training.policy.entropy_schedule", sync=False):
             current_iter = self._get_current_iter()
@@ -801,26 +1086,17 @@ class PPOPolicy(PPOBase):
 
         with ScopedTimer("training.policy.minibatch_loop", sync=False):
             for _ in range(self.cfg.ppo_epochs):
-                for minibatch in make_batch(tensordict, self.cfg.num_minibatches):
+                for minibatch in self._make_training_batches(tensordict, star_pool):
                     with ScopedTimer("training.policy.update_ppo", sync=False):
                         info = self.update_ppo(minibatch)
                     infos.append(info)
+                    self._adapt_policy_lr(info["actor/kl"])
 
         with ScopedTimer("training.policy.aggregate_infos", sync=False):
             infos = pytree.tree_map(lambda *xs: sum(xs).item() / len(xs), *infos)
-            if self.desired_kl is not None:
-                mean_kl = torch.tensor(infos["actor/kl"], device=self.device)
-                if aa.is_distributed():
-                    dist.all_reduce(mean_kl, op=dist.ReduceOp.AVG)
-                mean_kl = mean_kl.item()
-                if mean_kl > self.desired_kl * 2.0:
-                    self.lr_policy = max(1e-5, self.lr_policy / 1.2)
-                elif 0.0 < mean_kl < self.desired_kl / 2.0:
-                    self.lr_policy = min(1e-2, self.lr_policy * 1.2)
-                for param_group in self.opt_policy.param_groups:
-                    param_group["lr"] = self.lr_policy
             infos["actor/lr"] = self.lr_policy
             infos["actor/entropy_coef"] = self.entropy_coef
+            infos.update(pace_info)
 
             ret = tensordict["ret"]
             ret_mean = ret.mean(dim=(0, 1))
@@ -904,7 +1180,28 @@ class PPOPolicy(PPOBase):
         mask = ~tensordict["is_init"].squeeze(-1)
 
         with ScopedTimer("training.policy.adv.normalize", sync=PROFILE_SYNC_TIMERS):
-            if self.cfg.normalize_before_sum:
+            if self.cfg.star_enabled:
+                adv *= self.reward_scales
+                raw_advantage = adv.sum(dim=2, keepdim=True)
+                metadata = tensordict[self.cfg.pace_metadata_key]
+                acquisition = metadata[..., 0] > 0.5
+                high = mask & acquisition & (metadata[..., 1] > 1.0)
+                remaining = mask & acquisition & ~high
+                high_mean, high_std = _global_mean_std(raw_advantage, high)
+                remaining_mean, remaining_std = _global_mean_std(
+                    raw_advantage, remaining
+                )
+                high_normalized = (
+                    raw_advantage - high_mean
+                ) / (high_std + 1e-5)
+                remaining_normalized = (
+                    raw_advantage - remaining_mean
+                ) / (remaining_std + 1e-5)
+                adv_final = torch.where(
+                    high.unsqueeze(-1), high_normalized, remaining_normalized
+                )
+                tensordict["star_raw_advantage"] = raw_advantage
+            elif self.cfg.normalize_before_sum:
                 mean, std = _global_mean_std(adv, mask)
                 adv_norm = (adv - mean) / (std + 1e-5)
                 adv_norm *= self.reward_scales
@@ -954,11 +1251,20 @@ class PPOPolicy(PPOBase):
 
                 with set_composite_lp_aggregate(True):
                     log_probs = dist_now.log_prob(action_old)
-                entropy = dist_now.entropy().mean()
+                entropy_values = dist_now.entropy()
             log_probs = log_probs.float()
-            entropy = entropy.float()
+            entropy_values = entropy_values.float()
 
         valid = ~tensordict["is_init"].squeeze(-1)
+        if self.cfg.pace_enabled:
+            acquisition = self._pace_roles(tensordict)
+            acquisition_valid = valid & acquisition
+            consolidation_valid = valid & ~acquisition
+        else:
+            acquisition_valid = valid
+            consolidation_valid = torch.zeros_like(valid)
+        policy_mask = acquisition_valid
+        entropy = entropy_values[policy_mask].mean()
 
         with ScopedTimer("training.policy.ppo.policy_loss", sync=PROFILE_SYNC_TIMERS):
             adv = tensordict["adv"]
@@ -966,8 +1272,18 @@ class PPOPolicy(PPOBase):
             ratio = torch.exp(log_ratio)
             surr1 = adv * ratio
             surr2 = adv * ratio.clamp(1.0 - self.clip_param, 1.0 + self.clip_param)
-            policy_loss = -(torch.min(surr1, surr2)[valid]).mean()
+            policy_loss = -(torch.min(surr1, surr2)[policy_mask]).mean()
             entropy_loss = -self.entropy_coef * entropy
+
+            consolidation_loss = tensordict["loc"].sum() * 0.0
+            if self.cfg.pace_enabled and torch.any(consolidation_valid):
+                reference_td = tensordict.exclude(*self.dist_keys).clone(False)
+                with torch.no_grad(), self._train_autocast():
+                    self.pace_reference_actor(reference_td)
+                action_error = (
+                    tensordict["loc"].float() - reference_td["loc"].float()
+                ).square().mean(dim=-1)
+                consolidation_loss = action_error[consolidation_valid].mean()
 
         with ScopedTimer("training.policy.ppo.critic", sync=PROFILE_SYNC_TIMERS):
             b_returns = tensordict["ret"]
@@ -975,9 +1291,14 @@ class PPOPolicy(PPOBase):
                 values = self.critic(tensordict)["state_value"]
             values = values.float()
             value_loss = F.mse_loss(b_returns, values, reduction="none")
-            value_loss = value_loss[valid].mean(dim=0)
+            value_loss = value_loss[acquisition_valid].mean(dim=0)
 
-        loss = policy_loss + entropy_loss + value_loss.mean()
+        loss = (
+            policy_loss
+            + entropy_loss
+            + value_loss.mean()
+            + self.pace_consolidation_weight * consolidation_loss
+        )
 
         with ScopedTimer("training.policy.ppo.backward", sync=PROFILE_SYNC_TIMERS):
             self.opt_policy.zero_grad()
@@ -1010,12 +1331,14 @@ class PPOPolicy(PPOBase):
 
         with ScopedTimer("training.policy.ppo.metrics", sync=PROFILE_SYNC_TIMERS):
             with torch.no_grad():
-                explained_var = 1 - value_loss / b_returns[valid].var(
+                explained_var = 1 - value_loss / b_returns[acquisition_valid].var(
                     dim=0, unbiased=False
                 )
-                clipfrac = ((ratio - 1.0).abs() > self.clip_param).float().mean()
+                clipfrac = (
+                    ((ratio - 1.0).abs() > self.clip_param).float()[policy_mask]
+                ).mean()
                 dist_old = self.dist_cls(**dist_kwargs_old)
-                kl = D.kl_divergence(dist_old, dist_now).mean()
+                kl = D.kl_divergence(dist_old, dist_now)[policy_mask].mean()
 
         info = {
             "actor/policy_loss": policy_loss.detach(),
@@ -1027,6 +1350,8 @@ class PPOPolicy(PPOBase):
             "opt/grad_norm.encoder_priv": encoder_grad_norm.detach(),
             "opt/grad_norm.critic": critic_grad_norm.detach(),
         }
+        if self.cfg.pace_enabled:
+            info["pace/consolidation_loss"] = consolidation_loss.detach()
 
         for i, group_name in enumerate(self.reward_groups):
             info[f"critic/{group_name}.explained_var"] = explained_var[i]
@@ -1227,12 +1552,28 @@ class PPOPolicy(PPOBase):
                 module = module.module
             state_dict[name] = module.state_dict()
         state_dict["last_iter"] = self._get_current_iter()
+        if self.cfg.pace_enabled:
+            pace_state = {
+                "acquisition_ratio_ema": self.pace_acquisition_ratio_ema,
+                "consolidation_weight": self.pace_consolidation_weight,
+            }
+            command = getattr(
+                getattr(self.env, "base_env", None),
+                "command_manager",
+                None,
+            )
+            difficulty_scores = getattr(command, "_difficulty_scores", None)
+            if difficulty_scores is not None:
+                pace_state["difficulty_scores"] = difficulty_scores.detach().cpu()
+            state_dict["pace_state"] = pace_state
         return state_dict
 
     def load_state_dict(self, state_dict, strict=True):
         succeed_keys = []
         failed_keys = []
         for name, module in self.named_children():
+            if name == "pace_reference_actor" and name not in state_dict:
+                continue
             _state_dict = state_dict.get(name, {})
             try:
                 if isinstance(module, DDP):
@@ -1243,6 +1584,36 @@ class PPOPolicy(PPOBase):
             except Exception as exc:
                 warnings.warn(f"Failed to load state dict for {name}: {str(exc)}")
                 failed_keys.append(name)
+        if self.cfg.pace_enabled and "pace_reference_actor" not in state_dict:
+            self.pace_reference_actor.load_state_dict(
+                self._unwrap_ddp(self.actor).state_dict()
+            )
+            print("Initialized PACE reference actor from the loaded base actor.")
+        pace_state = state_dict.get("pace_state", {})
+        self.pace_acquisition_ratio_ema = float(
+            pace_state.get(
+                "acquisition_ratio_ema",
+                self.cfg.pace_reference_acquisition_ratio,
+            )
+        )
+        self.pace_consolidation_weight = float(
+            pace_state.get(
+                "consolidation_weight", self.cfg.pace_consolidation_base
+            )
+        )
+        difficulty_scores = pace_state.get("difficulty_scores", None)
+        if self.cfg.pace_enabled and difficulty_scores is not None:
+            command = getattr(
+                getattr(self.env, "base_env", None),
+                "command_manager",
+                None,
+            )
+            current_scores = getattr(command, "_difficulty_scores", None)
+            if current_scores is None or current_scores.shape != difficulty_scores.shape:
+                raise ValueError(
+                    "Checkpoint PACE difficulty state does not match the task"
+                )
+            current_scores.copy_(difficulty_scores.to(current_scores))
         print(f"Successfully loaded {succeed_keys}.")
 
         start_iter = state_dict.get("last_iter", 0)

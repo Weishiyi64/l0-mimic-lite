@@ -1,0 +1,42 @@
+# @package _global_
+defaults:
+  - /algo/ppo/module: roa_student
+  - override /algo: mimic_lite_ppo
+
+total_iters: 5000
+checkpoint_interval: 1000
+upload_interval: 1000
+
+algo:
+  # Extreme-RGMT Table III optimization settings. The paper does not report
+  # the number of parallel environments, so that remains a launch-time choice.
+  train_every: 24
+  ppo_epochs: 5
+  num_minibatches: 4
+  # Checkpoints omit optimizer state, so Stage II starts at the adaptive floor
+  # and ramps toward the paper's 1e-3 ceiling according to observed KL.
+  lr: 1.0e-7
+  desired_kl: 0.01
+  adaptive_lr_min: 1.0e-7
+  adaptive_lr_max: 1.0e-3
+  opt: muon
+  # Keep rollout and update distribution calculations in the same precision;
+  # BF16 creates a nonzero KL floor for low-variance action dimensions.
+  train_amp_dtype: null
+  clip_param: 0.2
+  gamma: 0.99
+  lmbda: 0.95
+  entropy_coef_start: 0.005
+  entropy_coef_end: 0.005
+  pace_enabled: true
+  pace_metadata_key: _pace_star
+  pace_consolidation_base: 0.3
+  pace_consolidation_gain: 5.0
+  pace_reference_acquisition_ratio: 0.6
+  pace_ratio_ema_beta: 0.99
+  star_enabled: true
+  star_topk_ratio: 0.05
+  star_resample_ratio: 0.25
+
+task:
+  num_envs: 8192

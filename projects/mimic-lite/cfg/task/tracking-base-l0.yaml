@@ -67,11 +67,12 @@ command:
     neck_roll_joint: [-0.28, 0.28]
   # Position range grows first while speed stays at V0. Once alpha_pos reaches
   # 1.0, the same performance gate advances V0 -> V3 without rollback.
+  # The motion corpus has 99% / 99.9% neck-speed quantiles of 2.13 / 5.35 rad/s.
   speed_levels:
-    - {arm: 10.0, neck: 5.0}
-    - {arm: 15.0, neck: 8.0}
-    - {arm: 20.0, neck: 11.0}
-    - {arm: 25.0, neck: 14.0}
+    - {arm: 10.0, neck: 1.5}
+    - {arm: 15.0, neck: 3.0}
+    - {arm: 20.0, neck: 4.5}
+    - {arm: 25.0, neck: 6.0}
   position_scale_start: 0.10
   position_scale_step: 0.05
   edge_probability_max: 0.20
@@ -81,7 +82,7 @@ command:
   curriculum_success_windows: 2
   upper_position_score_threshold: 0.80
   upper_position_sigma: 0.35
-  upper_velocity_nrmse_threshold: 0.20
+  upper_velocity_nrmse_threshold: 1.0
   lower_tracking_score_threshold: 0.75
   lower_position_sigma: 0.25
   root_position_score_threshold: 0.75
@@ -134,16 +135,63 @@ reward:
       joint_names: ${task.shared.lower_joint_names}
       weight: 0.5
       sigma: 2.5
-    upper_joint_pos:
+    arm_joint_pos:
       _target_: mimic_lite.joint_pos_tracking_squared_exp
-      joint_names: ${task.shared.random_joint_names}
+      joint_names: ${task.shared.arm_joint_names}
       weight: 1.0
       sigma: 0.35
-    upper_joint_vel:
+    arm_joint_vel:
       _target_: mimic_lite.joint_vel_tracking_squared_exp
-      joint_names: ${task.shared.random_joint_names}
+      joint_names: ${task.shared.arm_joint_names}
       weight: 0.25
       sigma: 5.0
+    hand_endpoint_pos:
+      _target_: mimic_lite.l0_hand_endpoint_pos_exp
+      hand_body_names:
+        - left_elbow_roll_link
+        - right_elbow_roll_link
+      arm_joint_names:
+        - left_shoulder_pitch_joint
+        - left_shoulder_roll_joint
+        - left_elbow_roll_joint
+        - right_shoulder_pitch_joint
+        - right_shoulder_roll_joint
+        - right_elbow_roll_joint
+      weight: 1.0
+      sigma: 0.08
+    hand_endpoint_ori:
+      _target_: mimic_lite.l0_hand_endpoint_ori_exp
+      hand_body_names:
+        - left_elbow_roll_link
+        - right_elbow_roll_link
+      arm_joint_names:
+        - left_shoulder_pitch_joint
+        - left_shoulder_roll_joint
+        - left_elbow_roll_joint
+        - right_shoulder_pitch_joint
+        - right_shoulder_roll_joint
+        - right_elbow_roll_joint
+      weight: 0.5
+      sigma: 0.25
+    neck_joint_pos:
+      _target_: mimic_lite.joint_pos_tracking_squared_exp
+      joint_names: ${task.shared.neck_joint_names}
+      weight: 1.0
+      sigma: 0.15
+    neck_joint_vel:
+      _target_: mimic_lite.joint_vel_tracking_squared_exp
+      joint_names: ${task.shared.neck_joint_names}
+      weight: 0.5
+      sigma: 1.25
+    head_ori:
+      _target_: mimic_lite.l0_head_ori_exp
+      body_name: neck_roll_link
+      neck_joint_names:
+        - neck_yaw_joint
+        - neck_pitch_joint
+        - neck_roll_joint
+      weight: 1.0
+      sigma: 0.15
   tracking_metrics:
     curriculum_position_scale:
       _target_: mimic_lite.curriculum_position_scale

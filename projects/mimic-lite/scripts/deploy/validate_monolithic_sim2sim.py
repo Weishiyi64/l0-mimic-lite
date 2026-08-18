@@ -99,6 +99,13 @@ def selected_history(history: deque[np.ndarray]) -> np.ndarray:
     return np.concatenate([newest[index] for index in HISTORY_STEPS])[None].astype(np.float32)
 
 
+def _axis_quaternion(angle: float, axis: int) -> np.ndarray:
+    quat = np.zeros(4, dtype=np.float64)
+    quat[0] = np.cos(0.5 * angle)
+    quat[axis + 1] = np.sin(0.5 * angle)
+    return quat
+
+
 def run(args: argparse.Namespace) -> None:
     with args.config.open(encoding="utf-8") as stream:
         cfg = yaml.safe_load(stream)["RobotCfg"]
@@ -108,6 +115,7 @@ def run(args: argparse.Namespace) -> None:
         raise ValueError("Motion and rl_config joint order differ")
     model = mujoco.MjModel.from_xml_path(str(args.model))
     data = mujoco.MjData(model)
+    reference_data = mujoco.MjData(model)
     model.opt.timestep = args.physics_dt
     control_dt = 1.0 / float(cfg["policy_frequency"])
     substeps = round(control_dt / model.opt.timestep)
@@ -115,6 +123,21 @@ def run(args: argparse.Namespace) -> None:
         raise ValueError("control period must be divisible by physics timestep")
     qpos_ids, qvel_ids, actuator_ids = _joint_addresses(model, joint_names)
     root_qpos, root_qvel, root_body_id = _root_addresses(model, "base_link")
+    head_body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "neck_roll_link")
+    hand_body_ids = np.asarray([
+        mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_BODY, "left_elbow_roll_link"
+        ),
+        mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_BODY, "right_elbow_roll_link"
+        ),
+    ])
+    hand_endpoint_offsets = np.asarray(
+        [[0.0, 0.065, 0.0], [0.0, -0.065, 0.0]], dtype=np.float64
+    )
+    neck_joint_indices = [joint_names.index(name) for name in (
+        "neck_yaw_joint", "neck_pitch_joint", "neck_roll_joint"
+    )]
     effort = np.maximum(
         np.abs(model.actuator_forcerange[actuator_ids, 0]),
         np.abs(model.actuator_forcerange[actuator_ids, 1]),
@@ -173,6 +196,23 @@ def run(args: argparse.Namespace) -> None:
         "max_abs_joint_vel": 0.0,
         "max_joint_tracking_error": 0.0,
     }
+    joint_squared_error_sum = np.zeros(len(joint_names), dtype=np.float64)
+    joint_absolute_error_sum = np.zeros(len(joint_names), dtype=np.float64)
+    head_angle_squared_error_sum = 0.0
+    head_angle_absolute_error_sum = 0.0
+    head_angle_max_error = 0.0
+    hand_position_squared_error_sum = np.zeros(2, dtype=np.float64)
+    hand_position_error_sum = np.zeros(2, dtype=np.float64)
+    hand_position_max_error = np.zeros(2, dtype=np.float64)
+    hand_orientation_squared_error_sum = np.zeros(2, dtype=np.float64)
+    hand_orientation_absolute_error_sum = np.zeros(2, dtype=np.float64)
+    hand_orientation_max_error = np.zeros(2, dtype=np.float64)
+    hand_relative_position_squared_error_sum = np.zeros(2, dtype=np.float64)
+    hand_relative_position_error_sum = np.zeros(2, dtype=np.float64)
+    hand_relative_orientation_squared_error_sum = np.zeros(2, dtype=np.float64)
+    hand_relative_orientation_absolute_error_sum = np.zeros(2, dtype=np.float64)
+    root_position_squared_error_sum = 0.0
+    root_position_error_sum = 0.0
     steps = int(np.ceil(args.duration / control_dt)) if args.duration > 0 else None
     viewer = None
     if not args.headless:
@@ -258,6 +298,126 @@ def run(args: argparse.Namespace) -> None:
         metrics["max_joint_tracking_error"] = max(
             metrics["max_joint_tracking_error"], float(np.max(np.abs(data.qpos[qpos_ids] - ref["joint_pos"])))
         )
+        joint_error = data.qpos[qpos_ids] - ref["joint_pos"]
+        joint_squared_error_sum += np.square(joint_error)
+        joint_absolute_error_sum += np.abs(joint_error)
+        yaw, pitch, roll = (
+            float(ref["joint_pos"][index]) for index in neck_joint_indices
+        )
+        target_head_quat = _quat_multiply(
+            _quat_multiply(
+                _quat_multiply(ref_quat, _axis_quaternion(yaw, 2)),
+                _axis_quaternion(pitch, 1),
+            ),
+            _axis_quaternion(roll, 0),
+        )
+        robot_head_quat = _quat_normalize(data.xquat[head_body_id].copy())
+        head_angle_error = 2.0 * np.arccos(
+            np.clip(abs(float(np.dot(target_head_quat, robot_head_quat))), 0.0, 1.0)
+        )
+        head_angle_squared_error_sum += head_angle_error * head_angle_error
+        head_angle_absolute_error_sum += head_angle_error
+        head_angle_max_error = max(head_angle_max_error, head_angle_error)
+        reference_data.qpos[root_qpos : root_qpos + 3] = ref["body_pos_w"][
+            root_motion_index
+        ]
+        reference_data.qpos[root_qpos + 3 : root_qpos + 7] = ref_quat
+        reference_data.qpos[qpos_ids] = ref["joint_pos"]
+        mujoco.mj_forward(model, reference_data)
+        robot_hand_positions = np.stack([
+            data.xpos[body_id]
+            + _quat_to_matrix(data.xquat[body_id]) @ endpoint_offset
+            for body_id, endpoint_offset in zip(
+                hand_body_ids, hand_endpoint_offsets
+            )
+        ])
+        target_hand_positions = np.stack([
+            reference_data.xpos[body_id]
+            + _quat_to_matrix(reference_data.xquat[body_id]) @ endpoint_offset
+            for body_id, endpoint_offset in zip(
+                hand_body_ids, hand_endpoint_offsets
+            )
+        ])
+        hand_position_error = np.linalg.norm(
+            robot_hand_positions - target_hand_positions, axis=1
+        )
+        hand_orientation_error = np.asarray([
+            2.0
+            * np.arccos(
+                np.clip(
+                    abs(
+                        float(
+                            np.dot(
+                                data.xquat[body_id],
+                                reference_data.xquat[body_id],
+                            )
+                        )
+                    ),
+                    0.0,
+                    1.0,
+                )
+            )
+            for body_id in hand_body_ids
+        ])
+        robot_root_position = data.qpos[root_qpos : root_qpos + 3]
+        target_root_position = ref["body_pos_w"][root_motion_index]
+        metric_robot_quat = _quat_normalize(
+            data.qpos[root_qpos + 3 : root_qpos + 7].copy()
+        )
+        robot_hand_positions_root = np.stack([
+            _quat_rotate_inverse(
+                metric_robot_quat, position - robot_root_position
+            )
+            for position in robot_hand_positions
+        ])
+        target_hand_positions_root = np.stack([
+            _quat_rotate_inverse(ref_quat, position - target_root_position)
+            for position in target_hand_positions
+        ])
+        hand_relative_position_error = np.linalg.norm(
+            robot_hand_positions_root - target_hand_positions_root, axis=1
+        )
+        robot_hand_quats_root = [
+            _quat_multiply(_quat_conjugate(metric_robot_quat), data.xquat[body_id])
+            for body_id in hand_body_ids
+        ]
+        target_hand_quats_root = [
+            _quat_multiply(
+                _quat_conjugate(ref_quat), reference_data.xquat[body_id]
+            )
+            for body_id in hand_body_ids
+        ]
+        hand_relative_orientation_error = np.asarray([
+            2.0 * np.arccos(np.clip(abs(float(np.dot(robot, target))), 0.0, 1.0))
+            for robot, target in zip(
+                robot_hand_quats_root, target_hand_quats_root
+            )
+        ])
+        root_position_error = np.linalg.norm(
+            robot_root_position - target_root_position
+        )
+        hand_position_squared_error_sum += np.square(hand_position_error)
+        hand_position_error_sum += hand_position_error
+        hand_position_max_error = np.maximum(
+            hand_position_max_error, hand_position_error
+        )
+        hand_orientation_squared_error_sum += np.square(hand_orientation_error)
+        hand_orientation_absolute_error_sum += hand_orientation_error
+        hand_orientation_max_error = np.maximum(
+            hand_orientation_max_error, hand_orientation_error
+        )
+        hand_relative_position_squared_error_sum += np.square(
+            hand_relative_position_error
+        )
+        hand_relative_position_error_sum += hand_relative_position_error
+        hand_relative_orientation_squared_error_sum += np.square(
+            hand_relative_orientation_error
+        )
+        hand_relative_orientation_absolute_error_sum += (
+            hand_relative_orientation_error
+        )
+        root_position_squared_error_sum += root_position_error * root_position_error
+        root_position_error_sum += root_position_error
         if not np.all(np.isfinite(data.qpos)) or not np.all(np.isfinite(data.qvel)):
             raise RuntimeError(f"Simulation became non-finite at control step {control_index}")
         control_index += 1
@@ -281,8 +441,80 @@ def run(args: argparse.Namespace) -> None:
         f"physics_dt={model.opt.timestep:g} action_delay={action_delay} "
         f"action_alpha={action_alpha:.6g} tn_motor={args.tn_motor}"
     )
+    joint_rmse = np.sqrt(joint_squared_error_sum / control_index)
+    joint_mae = joint_absolute_error_sum / control_index
+    lower_count = 12
+    metrics["lower_joint_tracking_rmse"] = float(
+        np.sqrt(np.mean(joint_squared_error_sum[:lower_count]) / control_index)
+    )
+    metrics["upper_joint_tracking_rmse"] = float(
+        np.sqrt(np.mean(joint_squared_error_sum[lower_count:]) / control_index)
+    )
+    metrics["lower_joint_tracking_mae"] = float(
+        np.mean(joint_absolute_error_sum[:lower_count]) / control_index
+    )
+    metrics["upper_joint_tracking_mae"] = float(
+        np.mean(joint_absolute_error_sum[lower_count:]) / control_index
+    )
+    metrics["head_orientation_rmse_deg"] = float(
+        np.degrees(np.sqrt(head_angle_squared_error_sum / control_index))
+    )
+    metrics["head_orientation_mae_deg"] = float(
+        np.degrees(head_angle_absolute_error_sum / control_index)
+    )
+    metrics["head_orientation_max_error_deg"] = float(
+        np.degrees(head_angle_max_error)
+    )
+    metrics["hand_endpoint_position_rmse_m"] = float(
+        np.sqrt(np.mean(hand_position_squared_error_sum) / control_index)
+    )
+    metrics["hand_endpoint_position_mean_error_m"] = float(
+        np.mean(hand_position_error_sum) / control_index
+    )
+    metrics["hand_endpoint_position_max_error_m"] = float(
+        np.max(hand_position_max_error)
+    )
+    metrics["hand_endpoint_orientation_rmse_deg"] = float(
+        np.degrees(
+            np.sqrt(np.mean(hand_orientation_squared_error_sum) / control_index)
+        )
+    )
+    metrics["hand_endpoint_orientation_mae_deg"] = float(
+        np.degrees(np.mean(hand_orientation_absolute_error_sum) / control_index)
+    )
+    metrics["hand_endpoint_orientation_max_error_deg"] = float(
+        np.degrees(np.max(hand_orientation_max_error))
+    )
+    metrics["hand_endpoint_root_relative_position_rmse_m"] = float(
+        np.sqrt(np.mean(hand_relative_position_squared_error_sum) / control_index)
+    )
+    metrics["hand_endpoint_root_relative_position_mean_error_m"] = float(
+        np.mean(hand_relative_position_error_sum) / control_index
+    )
+    metrics["hand_endpoint_root_relative_orientation_rmse_deg"] = float(
+        np.degrees(
+            np.sqrt(
+                np.mean(hand_relative_orientation_squared_error_sum)
+                / control_index
+            )
+        )
+    )
+    metrics["hand_endpoint_root_relative_orientation_mae_deg"] = float(
+        np.degrees(
+            np.mean(hand_relative_orientation_absolute_error_sum) / control_index
+        )
+    )
+    metrics["root_position_rmse_m"] = float(
+        np.sqrt(root_position_squared_error_sum / control_index)
+    )
+    metrics["root_position_mean_error_m"] = float(
+        root_position_error_sum / control_index
+    )
     for name, value in metrics.items():
         print(f"{name}={value:.8g}")
+    for name, rmse, mae in zip(joint_names, joint_rmse, joint_mae):
+        print(f"joint_tracking_rmse/{name}={rmse:.8g}")
+        print(f"joint_tracking_mae/{name}={mae:.8g}")
     if video_path is not None:
         print(f"video={video_path}")
 

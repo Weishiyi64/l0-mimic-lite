@@ -1,0 +1,22 @@
+# @package task
+defaults:
+  - /task/tracking-base-l0@_here_
+  - _self_
+
+name: L0V2TrackPaceStar
+
+# This task is isolated from tracking-base-l0. Stage I continues to use
+# tracking-base-l0; Stage II points motion_role_path at the stratification JSON.
+command:
+  _target_: mimic_lite.ProgressiveL0Tracking
+  motion_role_path: null
+  acquisition_fraction: 0.8
+  difficulty_bin_steps: 20
+  difficulty_ema_alpha: 0.05
+  difficulty_uniform_ratio: 0.1
+  stage2_full_upper_curriculum: true
+
+observation:
+  _pace_star:
+    metadata:
+      _target_: mimic_lite.pace_star_metadata

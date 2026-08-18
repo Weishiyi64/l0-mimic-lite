@@ -2,6 +2,12 @@ from mimic_lite.tasks.command import RobotTracking
 
 from active_adaptation.envs.mdp.rewards.base import Reward as BaseReward
 from active_adaptation.envs.utils import find_bodies, find_joints, find_sensor_bodies
+from active_adaptation.utils.math import (
+    quat_angle_magnitude,
+    quat_conjugate,
+    quat_mul,
+    quat_rotate,
+)
 
 from typing import List, TYPE_CHECKING
 
@@ -11,6 +17,16 @@ if TYPE_CHECKING:
     from mjlab.sensor import ContactSensor
 
 TrackReward = BaseReward[RobotTracking]
+
+
+def _axis_quaternion(angle: torch.Tensor, axis: int) -> torch.Tensor:
+    quaternion = torch.zeros(
+        (*angle.shape, 4), device=angle.device, dtype=angle.dtype
+    )
+    half_angle = 0.5 * angle
+    quaternion[..., 0] = torch.cos(half_angle)
+    quaternion[..., axis + 1] = torch.sin(half_angle)
+    return quaternion
 
 
 def _select_tracking_body_names(
@@ -105,6 +121,219 @@ class body_ori_exp(_tracking_body, namespace="mimic_lite"):
 class body_ori_local_exp(_tracking_body, namespace="mimic_lite"):
     def _compute(self):
         error = self.command_manager.body_ori_error_local[:, self.body_indices_tracking]
+        return torch.exp(-error.mean(dim=1) / self.sigma).unsqueeze(1)
+
+
+class l0_head_ori_exp(TrackReward, namespace="mimic_lite"):
+    """Track the L0 head orientation implied by root and hybrid neck targets."""
+
+    def __init__(
+        self,
+        env,
+        body_name: str,
+        neck_joint_names: List[str],
+        sigma: float = 0.25,
+        **kwargs,
+    ):
+        super().__init__(env, **kwargs)
+        if sigma <= 0.0:
+            raise ValueError("l0_head_ori_exp sigma must be positive")
+        if len(neck_joint_names) != 3:
+            raise ValueError("l0_head_ori_exp expects yaw, pitch, and roll joints")
+
+        body_indices, matched_body_names = find_bodies(
+            self.command_manager.asset, [body_name]
+        )
+        if len(body_indices) != 1 or matched_body_names != [body_name]:
+            raise ValueError(f"Expected exactly one head body named {body_name!r}")
+
+        tracking_joint_names = self.command_manager.tracking_joint_names
+        neck_joint_indices = []
+        for joint_name in neck_joint_names:
+            _, matched_joint_names = find_joints(
+                self.command_manager.asset, [joint_name]
+            )
+            if matched_joint_names != [joint_name]:
+                raise ValueError(f"Expected exactly one neck joint named {joint_name!r}")
+            if joint_name not in tracking_joint_names:
+                raise ValueError(f"Neck joint {joint_name!r} is not tracked")
+            neck_joint_indices.append(tracking_joint_names.index(joint_name))
+
+        self.sigma = float(sigma)
+        self.body_index_asset = body_indices[0]
+        self.neck_joint_indices_tracking = neck_joint_indices
+
+    def _compute(self):
+        neck_joint_pos = self.command_manager.ref_joint_pos[
+            :, self.neck_joint_indices_tracking
+        ]
+        yaw = _axis_quaternion(neck_joint_pos[:, 0], axis=2)
+        pitch = _axis_quaternion(neck_joint_pos[:, 1], axis=1)
+        roll = _axis_quaternion(neck_joint_pos[:, 2], axis=0)
+        head_quat_root = quat_mul(quat_mul(yaw, pitch), roll)
+        ref_root_quat_w = self.command_manager.ref_root_quat_future_w[
+            :, self.command_manager.reward_current_step_index
+        ]
+        target_head_quat_w = quat_mul(
+            ref_root_quat_w, head_quat_root
+        )
+        robot_head_quat_w = self.command_manager.asset.data.body_link_quat_w[
+            :, self.body_index_asset
+        ]
+        error = quat_angle_magnitude(
+            quat_mul(quat_conjugate(target_head_quat_w), robot_head_quat_w)
+        )
+        return torch.exp(-error / self.sigma).unsqueeze(1)
+
+
+class _l0_hand_endpoint_tracking(TrackReward, namespace="mimic_lite"):
+    """Build L0 hand targets from reference root pose and hybrid arm targets."""
+
+    def __init__(
+        self,
+        env,
+        hand_body_names: List[str],
+        arm_joint_names: List[str],
+        sigma: float,
+        **kwargs,
+    ):
+        super().__init__(env, **kwargs)
+        if sigma <= 0.0:
+            raise ValueError("L0 hand endpoint tracking sigma must be positive")
+        if len(hand_body_names) != 2:
+            raise ValueError("Expected left and right hand body names")
+        if len(arm_joint_names) != 6:
+            raise ValueError(
+                "Expected left then right shoulder-pitch, shoulder-roll, and elbow joints"
+            )
+
+        body_indices, matched_body_names = find_bodies(
+            self.command_manager.asset, hand_body_names
+        )
+        if matched_body_names != hand_body_names:
+            raise ValueError(
+                f"Expected hand bodies {hand_body_names}, matched {matched_body_names}"
+            )
+
+        tracking_joint_names = list(self.command_manager.tracking_joint_names)
+        arm_joint_indices = []
+        for joint_name in arm_joint_names:
+            _, matched_joint_names = find_joints(
+                self.command_manager.asset, [joint_name]
+            )
+            if matched_joint_names != [joint_name]:
+                raise ValueError(f"Expected exactly one arm joint named {joint_name!r}")
+            if joint_name not in tracking_joint_names:
+                raise ValueError(f"Arm joint {joint_name!r} is not tracked")
+            arm_joint_indices.append(tracking_joint_names.index(joint_name))
+
+        self.sigma = float(sigma)
+        self.hand_body_indices_asset = body_indices
+        self.arm_joint_indices_tracking = arm_joint_indices
+
+        # Side order is left, right. Values come from l0_v2.xml. The tracked
+        # body origin is at the elbow joint, so the final offset reaches the
+        # physical end of the terminal link and makes elbow roll observable.
+        dtype = torch.float32
+        self.shoulder_pos_root = torch.tensor(
+            [[0.0, 0.093516, 0.13032], [0.0, -0.093516, 0.13032]],
+            device=self.device,
+            dtype=dtype,
+        )
+        self.shoulder_quat_root = torch.tensor(
+            [
+                [0.9925459137065508, -0.1218712812127138, 0.0, 0.0],
+                [0.9925459137065508, 0.1218712812127138, 0.0, 0.0],
+            ],
+            device=self.device,
+            dtype=dtype,
+        )
+        self.shoulder_roll_offset = torch.tensor(
+            [[0.0, 0.0499, 0.0], [0.0, -0.0499, 0.0]],
+            device=self.device,
+            dtype=dtype,
+        )
+        self.elbow_offset = torch.tensor(
+            [[0.0, 0.065, 0.0], [0.0, -0.065, 0.0]],
+            device=self.device,
+            dtype=dtype,
+        )
+        self.endpoint_offset = self.elbow_offset.clone()
+
+    def _target_endpoint_pose(self) -> tuple[torch.Tensor, torch.Tensor]:
+        arm_pos = self.command_manager.ref_joint_pos[
+            :, self.arm_joint_indices_tracking
+        ].reshape(-1, 2, 3)
+        ref_step = self.command_manager.reward_current_step_index
+        root_pos_w = self.command_manager.ref_root_pos_future_w[:, ref_step]
+        root_quat_w = self.command_manager.ref_root_quat_future_w[:, ref_step]
+        num_envs = root_pos_w.shape[0]
+        root_quat_w_sides = root_quat_w[:, None].expand(-1, 2, -1)
+        shoulder_pos_root = self.shoulder_pos_root[None].expand(num_envs, -1, -1)
+        shoulder_quat_root = self.shoulder_quat_root[None].expand(
+            num_envs, -1, -1
+        )
+        shoulder_roll_offset = self.shoulder_roll_offset[None].expand(
+            num_envs, -1, -1
+        )
+        elbow_offset = self.elbow_offset[None].expand(num_envs, -1, -1)
+        endpoint_offset = self.endpoint_offset[None].expand(num_envs, -1, -1)
+
+        shoulder_pos_w = root_pos_w[:, None] + quat_rotate(
+            root_quat_w_sides, shoulder_pos_root
+        )
+        shoulder_quat_w = quat_mul(root_quat_w_sides, shoulder_quat_root)
+        shoulder_quat_w = quat_mul(
+            shoulder_quat_w, _axis_quaternion(arm_pos[..., 0], axis=1)
+        )
+
+        shoulder_roll_pos_w = shoulder_pos_w + quat_rotate(
+            shoulder_quat_w, shoulder_roll_offset
+        )
+        shoulder_roll_quat_w = quat_mul(
+            shoulder_quat_w, _axis_quaternion(arm_pos[..., 1], axis=0)
+        )
+
+        elbow_pos_w = shoulder_roll_pos_w + quat_rotate(
+            shoulder_roll_quat_w, elbow_offset
+        )
+        elbow_quat_w = quat_mul(
+            shoulder_roll_quat_w, _axis_quaternion(arm_pos[..., 2], axis=0)
+        )
+        endpoint_pos_w = elbow_pos_w + quat_rotate(
+            elbow_quat_w, endpoint_offset
+        )
+        return endpoint_pos_w, elbow_quat_w
+
+    def _robot_endpoint_pose(self) -> tuple[torch.Tensor, torch.Tensor]:
+        elbow_pos_w = self.command_manager.asset.data.body_link_pos_w[
+            :, self.hand_body_indices_asset
+        ]
+        elbow_quat_w = self.command_manager.asset.data.body_link_quat_w[
+            :, self.hand_body_indices_asset
+        ]
+        endpoint_pos_w = elbow_pos_w + quat_rotate(
+            elbow_quat_w,
+            self.endpoint_offset[None].expand(elbow_quat_w.shape[0], -1, -1),
+        )
+        return endpoint_pos_w, elbow_quat_w
+
+
+class l0_hand_endpoint_pos_exp(_l0_hand_endpoint_tracking, namespace="mimic_lite"):
+    def _compute(self):
+        target_pos_w, _ = self._target_endpoint_pose()
+        robot_pos_w, _ = self._robot_endpoint_pose()
+        error = torch.linalg.vector_norm(target_pos_w - robot_pos_w, dim=-1)
+        return torch.exp(-error.mean(dim=1) / self.sigma).unsqueeze(1)
+
+
+class l0_hand_endpoint_ori_exp(_l0_hand_endpoint_tracking, namespace="mimic_lite"):
+    def _compute(self):
+        _, target_quat_w = self._target_endpoint_pose()
+        _, robot_quat_w = self._robot_endpoint_pose()
+        error = quat_angle_magnitude(
+            quat_mul(quat_conjugate(target_quat_w), robot_quat_w)
+        )
         return torch.exp(-error.mean(dim=1) / self.sigma).unsqueeze(1)
 
 
