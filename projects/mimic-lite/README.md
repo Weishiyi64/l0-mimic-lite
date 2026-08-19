@@ -94,6 +94,16 @@ Keep `algo.compile=false`, `algo.compile_rollout=false`, and
 new controlled training ablation. BF16 and DDP were separately cleared and
 should remain enabled.
 
+### L0 Stage-II status
+
+The current L0 PACE/STAR Stage-II result is **not usable for deployment**.
+Starting from the validated position-only Stage-I checkpoint, the 5,000-update
+Stage-II run drifted to KL `0.08` despite the learning rate reaching its
+`1e-7` floor. Body-orientation termination rose to `98.3%`; Charston-relevant
+hand, head, body-orientation, and root-orientation tracking all regressed.
+Keep and deploy the Stage-I checkpoint. Treat `ppo/pace_star` as experimental
+until a new controlled run demonstrates acquisition without forgetting.
+
 Each `motion_cfgs` entry controls partitioning and runtime storage independently:
 
 - `shard: true` gives each distributed rank a disjoint, motion-aligned subset; it defaults to `false`.

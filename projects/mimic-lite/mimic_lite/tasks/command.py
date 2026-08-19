@@ -1129,7 +1129,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         arm_joint_names: List[str],
         neck_joint_names: List[str],
         random_joint_ranges: Mapping[str, Tuple[float, float]],
-        speed_levels: List[Mapping[str, float]],
+        velocity_limits: Mapping[str, float],
         position_scale_start: float = 0.10,
         position_scale_step: float = 0.05,
         edge_probability_max: float = 0.20,
@@ -1139,7 +1139,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         curriculum_success_windows: int = 2,
         upper_position_score_threshold: float = 0.80,
         upper_position_sigma: float = 0.35,
-        upper_velocity_nrmse_threshold: float = 0.20,
         lower_tracking_score_threshold: float = 0.75,
         lower_position_sigma: float = 0.25,
         root_position_score_threshold: float = 0.75,
@@ -1228,17 +1227,12 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                 f"{invalid_names}"
             )
 
-        if not speed_levels:
-            raise ValueError("speed_levels cannot be empty")
-        self.speed_levels = [
-            {"arm": float(level["arm"]), "neck": float(level["neck"])}
-            for level in speed_levels
-        ]
-        if any(
-            level["arm"] <= 0.0 or level["neck"] <= 0.0
-            for level in self.speed_levels
-        ):
-            raise ValueError("All arm and neck speed limits must be positive")
+        self.velocity_limits = {
+            "arm": float(velocity_limits["arm"]),
+            "neck": float(velocity_limits["neck"]),
+        }
+        if any(limit <= 0.0 for limit in self.velocity_limits.values()):
+            raise ValueError("All arm and neck velocity limits must be positive")
         arm_name_set = set(resolved_arm_names)
         self._random_is_arm = torch.tensor(
             [name in arm_name_set for name in self.random_joint_names],
@@ -1262,7 +1256,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         use_full_curriculum = eval_at_full_curriculum and not training
         self.position_scale = 1.0 if use_full_curriculum else position_scale_start
         self.position_scale_step = position_scale_step
-        self.speed_level = len(self.speed_levels) - 1 if use_full_curriculum else 0
         self.edge_probability_max = edge_probability_max
         self.edge_probability_start_scale = edge_probability_start_scale
         self.minimum_segment_steps = max(
@@ -1273,7 +1266,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self.curriculum_success_windows = curriculum_success_windows
         self.upper_position_score_threshold = upper_position_score_threshold
         self.upper_position_sigma = upper_position_sigma
-        self.upper_velocity_nrmse_threshold = upper_velocity_nrmse_threshold
         self.lower_tracking_score_threshold = lower_tracking_score_threshold
         self.lower_position_sigma = lower_position_sigma
         self.root_position_score_threshold = root_position_score_threshold
@@ -1287,9 +1279,9 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self.curriculum_root_body_index = self.tracking_body_names.index(root_name)
         self._curriculum_last_check_iter = -1
         self._curriculum_consecutive_successes = 0
-        # upper/lower/root-pos/root-ori score sums, sample count,
-        # moving velocity squared error/count, failures/episodes.
-        self._curriculum_window = torch.zeros(9, device=self.device, dtype=torch.float64)
+        # Upper/lower/root-pos/root-ori score sums, sample count, and
+        # non-timeout failures/episodes.
+        self._curriculum_window = torch.zeros(7, device=self.device, dtype=torch.float64)
 
         num_random = len(self.random_joint_names)
         self._random_prev_goal = torch.zeros(self.num_envs, num_random, device=self.device)
@@ -1316,16 +1308,14 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             "[mimic_lite][hybrid_reference]"
             f" random_joints={self.random_joint_names}"
             f" position_scale={self.position_scale:.2f}"
-            f" speed_level=V{self.speed_level}"
-            f" vmax={self._active_velocity_limits().tolist()}"
+            f" vmax={self._random_velocity_limits().tolist()}"
         )
 
-    def _active_velocity_limits(self) -> torch.Tensor:
-        level = self.speed_levels[self.speed_level]
+    def _random_velocity_limits(self) -> torch.Tensor:
         return torch.where(
             self._random_is_arm,
-            torch.as_tensor(level["arm"], device=self.device),
-            torch.as_tensor(level["neck"], device=self.device),
+            torch.as_tensor(self.velocity_limits["arm"], device=self.device),
+            torch.as_tensor(self.velocity_limits["neck"], device=self.device),
         )
 
     def _scaled_random_limits(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1375,7 +1365,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
     def _segment_duration_steps(
         self, start: torch.Tensor, goal: torch.Tensor
     ) -> torch.Tensor:
-        vmax = self._active_velocity_limits().unsqueeze(0)
+        vmax = self._random_velocity_limits().unsqueeze(0)
         # Quintic smoothstep has max ds/du=1.875 at u=0.5.
         duration = (1.875 * (goal - start).abs() / vmax).amax(dim=1)
         duration_steps = torch.ceil(duration / self.env.step_dt).to(torch.long)
@@ -1516,8 +1506,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             if terminated is not None or truncated is not None:
                 if terminated is None:
                     terminated = torch.zeros(len(env_ids), device=self.device)
-                self._curriculum_window[7] += terminated.to(self.device).float().sum()
-                self._curriculum_window[8] += len(env_ids)
+                self._curriculum_window[5] += terminated.to(self.device).float().sum()
+                self._curriculum_window[6] += len(env_ids)
         super().sample_init(env_ids, reset_td)
         random_start = self._sample_random_targets(len(env_ids))
         self.asset.write_joint_state_to_sim(
@@ -1532,18 +1522,14 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         if (
             bool(getattr(self.env, "training", True))
             or not self.eval_at_full_curriculum
-            or (
-                self.position_scale >= 1.0
-                and self.speed_level == len(self.speed_levels) - 1
-            )
+            or self.position_scale >= 1.0
         ):
             return
         self.position_scale = 1.0
-        self.speed_level = len(self.speed_levels) - 1
         self._resample_next_targets_after_promotion()
         print(
             "[mimic_lite][hybrid_curriculum] evaluation uses"
-            f" alpha_pos=1.00 speed=V{self.speed_level}"
+            " alpha_pos=1.00"
         )
 
     def _accumulate_curriculum_metrics(self) -> None:
@@ -1568,14 +1554,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self._curriculum_window[2] += root_position_score.double().sum()
         self._curriculum_window[3] += root_orientation_score.double().sum()
         self._curriculum_window[4] += self.num_envs
-
-        ref_velocity = self.ref_joint_vel[:, self.random_joint_indices_tracking]
-        robot_velocity = self.robot_joint_vel[:, self.random_joint_indices_tracking]
-        vmax = self._active_velocity_limits()
-        moving = ref_velocity.abs() > 0.1 * vmax
-        normalized_squared_error = ((robot_velocity - ref_velocity) / vmax).square()
-        self._curriculum_window[5] += normalized_squared_error[moving].double().sum()
-        self._curriculum_window[6] += moving.sum()
 
     def _resample_next_targets_after_promotion(self) -> None:
         next_goal = self._sample_random_targets(self.num_envs)
@@ -1605,13 +1583,9 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         lower_score = totals[1].item() / sample_count
         root_position_score = totals[2].item() / sample_count
         root_orientation_score = totals[3].item() / sample_count
-        velocity_nrmse = math.sqrt(
-            totals[5].item() / max(1.0, totals[6].item())
-        )
-        failure_rate = totals[7].item() / max(1.0, totals[8].item())
+        failure_rate = totals[5].item() / max(1.0, totals[6].item())
         passed = (
             upper_score >= self.upper_position_score_threshold
-            and velocity_nrmse <= self.upper_velocity_nrmse_threshold
             and lower_score >= self.lower_tracking_score_threshold
             and root_position_score >= self.root_position_score_threshold
             and root_orientation_score >= self.root_orientation_score_threshold
@@ -1628,9 +1602,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                     1.0, round(self.position_scale + self.position_scale_step, 6)
                 )
                 promoted = True
-            elif self.speed_level < len(self.speed_levels) - 1:
-                self.speed_level += 1
-                promoted = True
             self._curriculum_consecutive_successes = 0
             if promoted:
                 self._resample_next_targets_after_promotion()
@@ -1639,8 +1610,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             print(
                 "[mimic_lite][hybrid_curriculum]"
                 f" iter={current_iter} passed={passed} promoted={promoted}"
-                f" alpha_pos={self.position_scale:.2f} speed=V{self.speed_level}"
-                f" upper={upper_score:.3f} vel_nrmse={velocity_nrmse:.3f}"
+                f" alpha_pos={self.position_scale:.2f}"
+                f" upper={upper_score:.3f}"
                 f" lower={lower_score:.3f} root_pos={root_position_score:.3f}"
                 f" root_ori={root_orientation_score:.3f} failures={failure_rate:.3f}"
             )

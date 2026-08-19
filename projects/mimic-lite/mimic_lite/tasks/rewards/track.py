@@ -423,15 +423,6 @@ class curriculum_position_scale(TrackReward, namespace="mimic_lite"):
         )
 
 
-class curriculum_speed_level(TrackReward, namespace="mimic_lite"):
-    def _compute(self):
-        return torch.full(
-            (self.num_envs, 1),
-            float(self.command_manager.speed_level),
-            device=self.device,
-        )
-
-
 class feet_air_time_ref(TrackReward, namespace="mimic_lite"):
     def __init__(self, env, body_names: List[str] | str, thres: float, **kwargs):
         super().__init__(env, **kwargs)

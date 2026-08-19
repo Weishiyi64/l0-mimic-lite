@@ -65,14 +65,9 @@ command:
     neck_yaw_joint: [-1.50, 1.50]
     neck_pitch_joint: [-0.41, 0.26]
     neck_roll_joint: [-0.28, 0.28]
-  # Position range grows first while speed stays at V0. Once alpha_pos reaches
-  # 1.0, the same performance gate advances V0 -> V3 without rollback.
-  # The motion corpus has 99% / 99.9% neck-speed quantiles of 2.13 / 5.35 rad/s.
-  speed_levels:
-    - {arm: 10.0, neck: 1.5}
-    - {arm: 15.0, neck: 3.0}
-    - {arm: 20.0, neck: 4.5}
-    - {arm: 25.0, neck: 6.0}
+  # Fixed limits determine quintic segment durations. Only the sampled position
+  # range is curriculum-controlled; the trajectory remains smoothly interpolated.
+  velocity_limits: {arm: 25.0, neck: 6.0}
   position_scale_start: 0.10
   position_scale_step: 0.05
   edge_probability_max: 0.20
@@ -82,7 +77,6 @@ command:
   curriculum_success_windows: 2
   upper_position_score_threshold: 0.80
   upper_position_sigma: 0.35
-  upper_velocity_nrmse_threshold: 1.0
   lower_tracking_score_threshold: 0.75
   lower_position_sigma: 0.25
   root_position_score_threshold: 0.75
@@ -195,10 +189,6 @@ reward:
   tracking_metrics:
     curriculum_position_scale:
       _target_: mimic_lite.curriculum_position_scale
-      weight: 1.0
-      enabled: false
-    curriculum_speed_level:
-      _target_: mimic_lite.curriculum_speed_level
       weight: 1.0
       enabled: false
   loco:

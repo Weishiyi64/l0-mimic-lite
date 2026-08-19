@@ -98,6 +98,14 @@ algo.compile_train_modules=false
 
 BF16和DDP已分别完成验证，建议保持启用。
 
+### L0 Stage II 状态
+
+当前 L0 PACE/STAR Stage II 结果**不可用于部署**。从已验证的纯位置课程
+Stage I checkpoint继续训练5,000轮后，即使学习率已降至下限 `1e-7`，KL仍漂移至
+`0.08`，body orientation终止率升至 `98.3%`，手端、头部、身体姿态和根部姿态
+tracking均明显退化。当前应保留并部署 Stage I checkpoint；在新的受控实验证明
+能够学习困难动作且不发生遗忘前，`ppo/pace_star` 仅作为实验配置使用。
+
 每个 `motion_cfgs` 条目都可单独控制数据划分和运行时存储：
 
 - `shard: true`：每个分布式 rank获得互不重叠且按motion对齐的数据子集，默认为 `false`。

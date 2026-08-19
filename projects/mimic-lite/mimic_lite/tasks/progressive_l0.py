@@ -93,9 +93,8 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             if self.stage2_full_upper_curriculum:
                 # A new Stage-II process cannot restore the command-side
                 # curriculum from the policy checkpoint. Keep the mature
-                # Stage-I upper-body distribution instead of restarting V0.
+                # Stage-I upper-body position distribution.
                 self.position_scale = 1.0
-                self.speed_level = len(self.speed_levels) - 1
 
         print(
             "[mimic_lite][progressive_l0]"
