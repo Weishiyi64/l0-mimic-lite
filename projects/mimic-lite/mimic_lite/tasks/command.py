@@ -1129,12 +1129,12 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         arm_joint_names: List[str],
         neck_joint_names: List[str],
         random_joint_ranges: Mapping[str, Tuple[float, float]],
-        velocity_limits: Mapping[str, float],
+        segment_duration: float = 1.0,
+        reference_velocity_limits: Mapping[str, float] | None = None,
         position_scale_start: float = 0.10,
         position_scale_step: float = 0.05,
         edge_probability_max: float = 0.20,
         edge_probability_start_scale: float = 0.80,
-        minimum_segment_duration: float = 0.20,
         curriculum_check_interval: int = 32,
         curriculum_success_windows: int = 2,
         upper_position_score_threshold: float = 0.80,
@@ -1227,19 +1227,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                 f"{invalid_names}"
             )
 
-        self.velocity_limits = {
-            "arm": float(velocity_limits["arm"]),
-            "neck": float(velocity_limits["neck"]),
-        }
-        if any(limit <= 0.0 for limit in self.velocity_limits.values()):
-            raise ValueError("All arm and neck velocity limits must be positive")
-        arm_name_set = set(resolved_arm_names)
-        self._random_is_arm = torch.tensor(
-            [name in arm_name_set for name in self.random_joint_names],
-            dtype=torch.bool,
-            device=self.device,
-        )
-
         if not 0.0 < position_scale_start <= 1.0:
             raise ValueError("position_scale_start must be in (0, 1]")
         if not 0.0 < position_scale_step <= 1.0:
@@ -1248,6 +1235,22 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             raise ValueError("edge_probability_max must be in [0, 1]")
         if not 0.0 <= edge_probability_start_scale < 1.0:
             raise ValueError("edge_probability_start_scale must be in [0, 1)")
+        if segment_duration <= 0.0:
+            raise ValueError("segment_duration must be positive")
+        if reference_velocity_limits is None:
+            reference_velocity_limits = {"arm": 25.0, "neck": 6.0}
+        self.reference_velocity_limits = {
+            "arm": float(reference_velocity_limits["arm"]),
+            "neck": float(reference_velocity_limits["neck"]),
+        }
+        if any(limit <= 0.0 for limit in self.reference_velocity_limits.values()):
+            raise ValueError("Reference velocity limits must be positive")
+        arm_name_set = set(resolved_arm_names)
+        self._random_is_arm = torch.tensor(
+            [name in arm_name_set for name in self.random_joint_names],
+            dtype=torch.bool,
+            device=self.device,
+        )
         if curriculum_check_interval <= 0 or curriculum_success_windows <= 0:
             raise ValueError("Curriculum intervals must be positive")
 
@@ -1258,8 +1261,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self.position_scale_step = position_scale_step
         self.edge_probability_max = edge_probability_max
         self.edge_probability_start_scale = edge_probability_start_scale
-        self.minimum_segment_steps = max(
-            1, math.ceil(minimum_segment_duration / self.env.step_dt)
+        self.segment_duration_steps = max(
+            1, math.ceil(segment_duration / self.env.step_dt)
         )
 
         self.curriculum_check_interval = curriculum_check_interval
@@ -1308,15 +1311,24 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             "[mimic_lite][hybrid_reference]"
             f" random_joints={self.random_joint_names}"
             f" position_scale={self.position_scale:.2f}"
-            f" vmax={self._random_velocity_limits().tolist()}"
+            f" segment_duration_steps={self.segment_duration_steps}"
+            f" reference_velocity_limits={self._reference_velocity_limits().tolist()}"
         )
 
-    def _random_velocity_limits(self) -> torch.Tensor:
+    def _reference_velocity_limits(self) -> torch.Tensor:
         return torch.where(
             self._random_is_arm,
-            torch.as_tensor(self.velocity_limits["arm"], device=self.device),
-            torch.as_tensor(self.velocity_limits["neck"], device=self.device),
+            torch.as_tensor(self.reference_velocity_limits["arm"], device=self.device),
+            torch.as_tensor(self.reference_velocity_limits["neck"], device=self.device),
         )
+
+    def _cap_target_velocity(
+        self, start: torch.Tensor, goal: torch.Tensor
+    ) -> torch.Tensor:
+        duration = self.segment_duration_steps * self.env.step_dt
+        # Quintic smoothstep reaches max ds/du=1.875 at u=0.5.
+        max_delta = self._reference_velocity_limits() * duration / 1.875
+        return start + (goal - start).clamp(-max_delta, max_delta)
 
     def _scaled_random_limits(self) -> tuple[torch.Tensor, torch.Tensor]:
         center = self.random_joint_limits.mean(dim=1)
@@ -1362,15 +1374,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         )
         return samples
 
-    def _segment_duration_steps(
-        self, start: torch.Tensor, goal: torch.Tensor
-    ) -> torch.Tensor:
-        vmax = self._random_velocity_limits().unsqueeze(0)
-        # Quintic smoothstep has max ds/du=1.875 at u=0.5.
-        duration = (1.875 * (goal - start).abs() / vmax).amax(dim=1)
-        duration_steps = torch.ceil(duration / self.env.step_dt).to(torch.long)
-        return duration_steps.clamp_min(self.minimum_segment_steps)
-
     def _reset_random_trajectory(
         self,
         env_ids: torch.Tensor,
@@ -1380,17 +1383,19 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             return
         if start is None:
             start = self._sample_random_targets(len(env_ids))
-        goal = self._sample_random_targets(len(env_ids))
-        next_goal = self._sample_random_targets(len(env_ids))
-        duration = self._segment_duration_steps(start, goal)
-        next_duration = self._segment_duration_steps(goal, next_goal)
+        goal = self._cap_target_velocity(
+            start, self._sample_random_targets(len(env_ids))
+        )
+        next_goal = self._cap_target_velocity(
+            goal, self._sample_random_targets(len(env_ids))
+        )
         self._random_prev_goal[env_ids] = start
         self._random_start[env_ids] = start
         self._random_goal[env_ids] = goal
         self._random_next_goal[env_ids] = next_goal
-        self._random_prev_duration[env_ids] = duration
-        self._random_duration[env_ids] = duration
-        self._random_next_duration[env_ids] = next_duration
+        self._random_prev_duration[env_ids] = self.segment_duration_steps
+        self._random_duration[env_ids] = self.segment_duration_steps
+        self._random_next_duration[env_ids] = self.segment_duration_steps
         self._random_elapsed[env_ids] = 0
 
     @staticmethod
@@ -1484,11 +1489,11 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self._random_start[env_ids] = self._random_goal[env_ids]
         self._random_goal[env_ids] = self._random_next_goal[env_ids]
         self._random_duration[env_ids] = self._random_next_duration[env_ids]
-        new_goal = self._sample_random_targets(len(env_ids))
-        self._random_next_goal[env_ids] = new_goal
-        self._random_next_duration[env_ids] = self._segment_duration_steps(
-            self._random_goal[env_ids], new_goal
+        new_goal = self._cap_target_velocity(
+            self._random_goal[env_ids], self._sample_random_targets(len(env_ids))
         )
+        self._random_next_goal[env_ids] = new_goal
+        self._random_next_duration[env_ids] = self.segment_duration_steps
 
     def step(self):
         super().step()
@@ -1556,11 +1561,11 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self._curriculum_window[4] += self.num_envs
 
     def _resample_next_targets_after_promotion(self) -> None:
-        next_goal = self._sample_random_targets(self.num_envs)
-        self._random_next_goal[:] = next_goal
-        self._random_next_duration[:] = self._segment_duration_steps(
-            self._random_goal, next_goal
+        next_goal = self._cap_target_velocity(
+            self._random_goal, self._sample_random_targets(self.num_envs)
         )
+        self._random_next_goal[:] = next_goal
+        self._random_next_duration[:] = self.segment_duration_steps
 
     def _maybe_advance_curriculum(self) -> None:
         if not bool(getattr(self.env, "training", True)):

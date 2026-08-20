@@ -65,14 +65,15 @@ command:
     neck_yaw_joint: [-1.50, 1.50]
     neck_pitch_joint: [-0.41, 0.26]
     neck_roll_joint: [-0.28, 0.28]
-  # Fixed limits determine quintic segment durations. Only the sampled position
-  # range is curriculum-controlled; the trajectory remains smoothly interpolated.
-  velocity_limits: {arm: 25.0, neck: 6.0}
+  # Every pair of random targets uses the same quintic interpolation duration.
+  # Velocity varies naturally with the sampled position delta and is capped
+  # without introducing a velocity curriculum.
+  segment_duration: 1.0
+  reference_velocity_limits: {arm: 25.0, neck: 6.0}
   position_scale_start: 0.10
   position_scale_step: 0.05
   edge_probability_max: 0.20
   edge_probability_start_scale: 0.80
-  minimum_segment_duration: 0.20
   curriculum_check_interval: 32
   curriculum_success_windows: 2
   upper_position_score_threshold: 0.80
