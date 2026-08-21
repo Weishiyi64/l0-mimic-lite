@@ -1,0 +1,19 @@
+# @package task.command
+
+motion_cfgs:
+  lafan:
+    path: /data/home/zsj/motions/lafan1
+    weight: 0.4
+    full_motion: true
+  100style:
+    path: /data/home/zsj/motions/100style_new
+    weight: 0.25
+    full_motion: true
+  soma:
+    path: /data/home/zsj/motions/l0_soma_filtered
+    weight: 0.3
+    full_motion: false
+  soma_oneleg:
+    path: /data/home/zsj/motions/l0_soma_oneleg_filtered
+    weight: 0.05
+    full_motion: true
