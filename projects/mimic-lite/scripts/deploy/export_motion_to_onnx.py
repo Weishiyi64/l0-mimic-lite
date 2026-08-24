@@ -87,37 +87,52 @@ def _load_motion_arrays(
     model = mujoco.MjModel.from_xml_path(str(model_path))
     joint_names, body_names = _model_names(model)
     with np.load(motion_path, allow_pickle=False) as payload:
-        required = {"fps", "joint_pos"}
-        missing = sorted(required.difference(payload.files))
-        if missing:
-            raise KeyError(f"Motion NPZ is missing fields: {', '.join(missing)}")
-        fps = float(np.asarray(payload["fps"]).reshape(-1)[0])
-        joint_pos = np.asarray(payload["joint_pos"], dtype=np.float32)
-        if "joint_names" in payload.files:
-            source_joint_names = np.asarray(payload["joint_names"]).astype(str).tolist()
-            missing_joints = [name for name in joint_names if name not in source_joint_names]
-            if missing_joints:
-                raise ValueError(f"Motion is missing model joints: {missing_joints}")
-            joint_pos = joint_pos[:, [source_joint_names.index(name) for name in joint_names]]
-
-        if {"root_pos", "root_quat_w"}.issubset(payload.files):
-            root_pos = np.asarray(payload["root_pos"], dtype=np.float32)
-            root_quat = np.asarray(payload["root_quat_w"], dtype=np.float32)
-        elif {"body_pos_w", "body_quat_w", "body_names"}.issubset(payload.files):
-            source_body_names = np.asarray(payload["body_names"]).astype(str).tolist()
-            root_body_name = body_names[0]
-            if root_body_name not in source_body_names:
+        if "qpos" in payload.files:
+            packed = np.asarray(payload["qpos"], dtype=np.float32)
+            expected_dim = 7 + len(joint_names)
+            if packed.ndim != 2 or packed.shape[1] != expected_dim:
                 raise ValueError(
-                    f"Motion body_names has no model root body {root_body_name!r}"
+                    f"qpos has shape {packed.shape}, expected (T, {expected_dim})"
                 )
-            root_index = source_body_names.index(root_body_name)
-            root_pos = np.asarray(payload["body_pos_w"], dtype=np.float32)[:, root_index]
-            root_quat = np.asarray(payload["body_quat_w"], dtype=np.float32)[:, root_index]
+            root_pos = packed[:, :3]
+            root_quat = packed[:, 3:7]
+            joint_pos = packed[:, 7:]
+            if "fps" in payload.files:
+                fps = float(np.asarray(payload["fps"]).reshape(-1)[0])
+            else:
+                fps = float(target_fps)
         else:
-            raise KeyError(
-                "Motion NPZ needs root_pos/root_quat_w or "
-                "body_pos_w/body_quat_w/body_names"
-            )
+            required = {"fps", "joint_pos"}
+            missing = sorted(required.difference(payload.files))
+            if missing:
+                raise KeyError(f"Motion NPZ is missing fields: {', '.join(missing)}")
+            fps = float(np.asarray(payload["fps"]).reshape(-1)[0])
+            joint_pos = np.asarray(payload["joint_pos"], dtype=np.float32)
+            if "joint_names" in payload.files:
+                source_joint_names = np.asarray(payload["joint_names"]).astype(str).tolist()
+                missing_joints = [name for name in joint_names if name not in source_joint_names]
+                if missing_joints:
+                    raise ValueError(f"Motion is missing model joints: {missing_joints}")
+                joint_pos = joint_pos[:, [source_joint_names.index(name) for name in joint_names]]
+
+            if {"root_pos", "root_quat_w"}.issubset(payload.files):
+                root_pos = np.asarray(payload["root_pos"], dtype=np.float32)
+                root_quat = np.asarray(payload["root_quat_w"], dtype=np.float32)
+            elif {"body_pos_w", "body_quat_w", "body_names"}.issubset(payload.files):
+                source_body_names = np.asarray(payload["body_names"]).astype(str).tolist()
+                root_body_name = body_names[0]
+                if root_body_name not in source_body_names:
+                    raise ValueError(
+                        f"Motion body_names has no model root body {root_body_name!r}"
+                    )
+                root_index = source_body_names.index(root_body_name)
+                root_pos = np.asarray(payload["body_pos_w"], dtype=np.float32)[:, root_index]
+                root_quat = np.asarray(payload["body_quat_w"], dtype=np.float32)[:, root_index]
+            else:
+                raise KeyError(
+                    "Motion NPZ needs qpos, root_pos/root_quat_w, or "
+                    "body_pos_w/body_quat_w/body_names"
+                )
     if fps <= 0 or not np.isfinite(fps):
         raise ValueError(f"Motion FPS must be positive and finite, got {fps}")
     frames = joint_pos.shape[0]
@@ -135,15 +150,23 @@ def _load_motion_arrays(
     qpos = np.zeros((frames, model.nq), dtype=np.float32)
     scalar_qpos = []
     free_joints = []
+    free_type = int(mujoco.mjtJoint.mjJNT_FREE)
+    hinge_type = int(mujoco.mjtJoint.mjJNT_HINGE)
+    slide_type = int(mujoco.mjtJoint.mjJNT_SLIDE)
     for joint_id in range(model.njnt):
-        joint_type = model.jnt_type[joint_id]
+        joint_type = int(model.jnt_type[joint_id])
         address = int(model.jnt_qposadr[joint_id])
-        if joint_type == mujoco.mjtJoint.mjJNT_FREE:
+        if joint_type == free_type:
             free_joints.append(address)
-        elif joint_type in (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE):
+        elif joint_type in (hinge_type, slide_type):
             scalar_qpos.append(address)
     if len(free_joints) != 1:
         raise ValueError(f"Expected exactly one free root joint, got {len(free_joints)}")
+    if len(scalar_qpos) != joint_pos.shape[1]:
+        raise ValueError(
+            f"Model has {len(scalar_qpos)} hinge/slide qpos addresses, "
+            f"joint_pos has {joint_pos.shape[1]} columns"
+        )
     root_address = free_joints[0]
     qpos[:, root_address : root_address + 3] = root_pos
     qpos[:, root_address + 3 : root_address + 7] = root_quat

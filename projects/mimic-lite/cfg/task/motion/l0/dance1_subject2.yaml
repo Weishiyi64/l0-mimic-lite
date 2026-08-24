@@ -1,0 +1,9 @@
+# @package task.command
+
+motion_cfgs:
+  lafan_dance1_subject2:
+    path: /data/home/zsj/motions/lafan1_lowerbody_curated_v1
+    weight: 1.0
+    full_motion: true
+    filenames:
+      - dance1_subject2.npz

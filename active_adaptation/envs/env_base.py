@@ -599,10 +599,12 @@ class _EnvBase(EnvBase, RegistryMixin):
             rewards *= self.step_dt
 
         self.stats["episode_len"][:] = self.episode_length_buf.reshape(self.num_envs, 1)
-        self.stats["success"][:] = (
-            (self.episode_length_buf.reshape(self.num_envs, 1) >= self.max_episode_length * 0.9)
-            .float()
-        )
+        episode_len = self.episode_length_buf.reshape(self.num_envs, 1)
+        horizon = self.max_episode_length
+        command = getattr(self, "command_manager", None)
+        if command is not None and hasattr(command, "success_horizon"):
+            horizon = command.success_horizon.reshape(self.num_envs, 1)
+        self.stats["success"][:] = (episode_len >= horizon * 0.9).float()
         tensordict.set("reward", rewards)
         return tensordict
 

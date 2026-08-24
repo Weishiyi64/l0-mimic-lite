@@ -85,6 +85,13 @@ command:
   root_orientation_score_threshold: 0.55
   root_orientation_sigma: 0.40
   non_timeout_failure_rate_threshold: 0.30
+  use_motion_upper_body: false
+
+# World-frame XY lock is not the L0 objective: tracking reward uses windowed
+# root displacement, and this term is already a timeout rather than a failure.
+termination:
+  root_pos_error:
+    enabled: false
 
 # Keep this mapping outside input.action so Hydra does not recursively merge it
 # with the G1 mapping inherited from tracking-base.

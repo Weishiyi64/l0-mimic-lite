@@ -476,6 +476,9 @@ class RobotTracking(Command, namespace="mimic_lite"):
             self.motion_ids = torch.zeros(self.num_envs, dtype=torch.long)
             self.motion_len = torch.zeros(self.num_envs, dtype=torch.long)
             self.t = torch.zeros(self.num_envs, dtype=torch.long)
+            self.success_horizon = self.env.max_episode_length.reshape(self.num_envs).to(
+                dtype=torch.long
+            )
             self.future_steps = torch.tensor(future_steps)
             self.diff_future_steps = torch.tensor(diff_future_steps)
             self.future_one_step = torch.zeros(1, dtype=torch.long)
@@ -587,6 +590,8 @@ class RobotTracking(Command, namespace="mimic_lite"):
         self.motion_ids[env_ids] = sampled_motion.motion_id
         self.motion_len[env_ids] = sampled_motion.motion_len
         self.t[env_ids] = sampled_motion.start_t
+        remaining = (self.motion_len[env_ids] - self.t[env_ids]).clamp(min=1)
+        self.success_horizon[env_ids] = remaining
         self.first_sample_motion = False
 
     def sample_init(
@@ -1148,12 +1153,14 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         non_timeout_failure_rate_threshold: float = 0.10,
         curriculum_root_body_name: str | None = None,
         eval_at_full_curriculum: bool = True,
+        use_motion_upper_body: bool = False,
         call_update: bool = True,
         **kwargs,
     ):
         super().__init__(env, call_update=False, **kwargs)
         if self.replay_motion:
             raise ValueError("HybridRandomJointTracking does not support replay_motion")
+        self.use_motion_upper_body = bool(use_motion_upper_body)
 
         random_joint_indices_asset, resolved_random_names = find_joints(
             self.asset, random_joint_names
@@ -1313,6 +1320,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             f" position_scale={self.position_scale:.2f}"
             f" segment_duration_steps={self.segment_duration_steps}"
             f" reference_velocity_limits={self._reference_velocity_limits().tolist()}"
+            f" use_motion_upper_body={self.use_motion_upper_body}"
         )
 
     def _reference_velocity_limits(self) -> torch.Tensor:
@@ -1473,6 +1481,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
 
     def _refresh_future_buffers(self):
         super()._refresh_future_buffers()
+        if self.use_motion_upper_body:
+            return
         random_pos, random_vel = self._evaluate_random_trajectory()
         self.ref_joint_pos_future_[..., self.random_joint_indices_tracking] = random_pos
         self.ref_joint_vel_future_[..., self.random_joint_indices_tracking] = random_vel
@@ -1497,7 +1507,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
 
     def step(self):
         super().step()
-        self._advance_random_trajectory()
+        if not self.use_motion_upper_body:
+            self._advance_random_trajectory()
 
     def sample_init(
         self,
@@ -1514,6 +1525,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                 self._curriculum_window[5] += terminated.to(self.device).float().sum()
                 self._curriculum_window[6] += len(env_ids)
         super().sample_init(env_ids, reset_td)
+        if self.use_motion_upper_body:
+            return
         random_start = self._sample_random_targets(len(env_ids))
         self.asset.write_joint_state_to_sim(
             random_start,

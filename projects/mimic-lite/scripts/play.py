@@ -213,7 +213,8 @@ def main(cfg: DictConfig):
         progress = tqdm(range(max_steps), total=max_steps, desc="Playing", unit="step")
     else:
         progress = itertools.count()
-    output_path = _make_render_output_path()
+    render_path = cfg.get("render_path", None)
+    output_path = Path(render_path) if render_path else _make_render_output_path()
 
     with (
         env.get_recorder(output_path, enabled=render_enabled) as recorder,
