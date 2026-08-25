@@ -6,24 +6,29 @@ defaults:
 total_iters: 5000
 checkpoint_interval: 1000
 upload_interval: 1000
+checkpoint_path: ???
 
 algo:
   # Extreme-RGMT Table III optimization settings. The paper does not report
   # the number of parallel environments, so that remains a launch-time choice.
   train_every: 24
-  ppo_epochs: 5
+  # Stage-II is a conservative fine-tune of the validated Stage-I actor.
+  # Two epochs plus a global KL stop avoid repeatedly updating against a stale
+  # rollout distribution after the policy has already moved too far.
+  ppo_epochs: 2
   num_minibatches: 4
-  # Checkpoints omit optimizer state, so Stage II starts at the adaptive floor
-  # and ramps toward the paper's 1e-3 ceiling according to observed KL.
-  lr: 1.0e-7
+  policy_lr: 1.0e-5
+  critic_lr: 3.0e-4
   desired_kl: 0.01
+  kl_early_stop_multiplier: 2.0
   adaptive_lr_min: 1.0e-7
-  adaptive_lr_max: 1.0e-3
+  adaptive_lr_max: 3.0e-5
   opt: muon
   # Keep rollout and update distribution calculations in the same precision;
   # BF16 creates a nonzero KL floor for low-variance action dimensions.
   train_amp_dtype: null
-  clip_param: 0.2
+  clip_param: 0.1
+  max_grad_norm: 1.0
   gamma: 0.99
   lmbda: 0.95
   entropy_coef_start: 0.005
@@ -34,9 +39,19 @@ algo:
   pace_consolidation_gain: 5.0
   pace_reference_acquisition_ratio: 0.6
   pace_ratio_ema_beta: 0.99
-  star_enabled: true
-  star_topk_ratio: 0.05
-  star_resample_ratio: 0.25
+  # Preserve the Stage-I raw-observation policy during consolidation.
+  pace_freeze_vecnorm: true
+  # The first retention gate is PACE-only. STAR is enabled only after the
+  # corrected optimizer retains mastered clips and improves the hard panel.
+  star_enabled: false
+  star_topk_ratio: 0.10
+  star_resample_ratio: 0.10
 
 task:
   num_envs: 8192
+  command:
+    # Stage-II training must consume the exact role map generated from its
+    # Stage-I checkpoint. Stratification uses cfg/stratify_l0.yaml instead.
+    motion_role_path: ???
+    # Copy this value from the Stage-I checkpoint's final curriculum log.
+    stage2_upper_position_scale: ???

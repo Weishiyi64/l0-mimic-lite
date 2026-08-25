@@ -104,6 +104,32 @@ hand, head, body-orientation, and root-orientation tracking all regressed.
 Keep and deploy the Stage-I checkpoint. Treat `ppo/pace_star` as experimental
 until a new controlled run demonstrates acquisition without forgetting.
 
+For the controlled rerun, first generate a version-2 role map. The upper-body
+position scale must be copied from the selected Stage-I checkpoint's final
+curriculum log; stratification and Stage-II training reject mismatched values.
+
+```bash
+uv --project venv/mjlab run projects/mimic-lite/scripts/stratify_l0_motions.py \
+  checkpoint_path=/path/to/stage1.pt \
+  stage1_upper_position_scale=1.0 \
+  motion_role_output=/path/to/motion_roles.json
+```
+
+The stratifier partitions motions into 10-second clips, runs five trials per
+clip, and records full motion paths plus step ranges. Start the first diagnostic
+with PACE only and a short horizon; enable STAR only after mastered performance
+is retained.
+
+```bash
+bash scripts/launch_ddp.sh 0 projects/mimic-lite/scripts/train.py venv/mjlab \
+  task=tracking-pace-star-l0 task/motion=l0/filtered_v1 \
+  +exp=ppo/pace_star backend=mjlab \
+  checkpoint_path=/path/to/stage1.pt \
+  task.command.motion_role_path=/path/to/motion_roles.json \
+  task.command.stage2_upper_position_scale=1.0 \
+  algo.star_enabled=false total_iters=500 task.num_envs=256
+```
+
 Each `motion_cfgs` entry controls partitioning and runtime storage independently:
 
 - `shard: true` gives each distributed rank a disjoint, motion-aligned subset; it defaults to `false`.

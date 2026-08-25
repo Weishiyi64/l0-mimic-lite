@@ -12,6 +12,10 @@ checkpoint_path: ???
 motion_role_output: motion_roles.json
 stratify_trials: 5
 mastered_completion_threshold: 0.8
+stratify_clip_seconds: 10.0
+stratify_clip_filter: null
+stratify_require_both_roles: true
+stage1_upper_position_scale: ???
 
 app:
   headless: true
@@ -29,3 +33,5 @@ task:
   command:
     motion_role_path: null
     start_from_zero: true
+    position_scale_start: ${stage1_upper_position_scale}
+    eval_at_full_curriculum: false

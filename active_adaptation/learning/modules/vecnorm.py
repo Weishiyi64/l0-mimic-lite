@@ -162,10 +162,11 @@ class VecNorm(nn.Module):
 
     class freeze(_DecoratorContextManager):
         def __enter__(self):
+            self._previous = VecNorm.FROZEN
             VecNorm.FROZEN = True
         
         def __exit__(self, exc_type, exc_value, traceback):
-            VecNorm.FROZEN = False
+            VecNorm.FROZEN = self._previous
 
 
 if __name__ == "__main__":

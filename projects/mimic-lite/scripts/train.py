@@ -160,12 +160,14 @@ def main(cfg: DictConfig):
         run.save(str(cfg_save_path), policy="now")
         run.save(str(run_dir / "config.yaml"), policy="now")
 
-        if cfg.wandb.mode == "disabled":
+        if cfg.wandb.mode in {"disabled", "offline"}:
             hydra_output_dir = Path(HydraConfig.get().runtime.output_dir)
             hydra_output_dir.mkdir(parents=True, exist_ok=True)
             metrics_path = hydra_output_dir / "metrics.jsonl"
             OmegaConf.save(cfg, hydra_output_dir / "cfg.yaml")
-            logging.info(f"Disabled-W&B metrics will be written to {metrics_path}")
+            logging.info(
+                f"Local W&B metrics will also be written to {metrics_path}"
+            )
 
         if cfg.tensorboard.enabled:
             configured_log_dir = cfg.tensorboard.get("log_dir", None)

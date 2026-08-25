@@ -8,6 +8,8 @@ import torch
 from any4hdmi.dataset.full import FullMotionDataset
 
 from mimic_lite.tasks.command import HybridRandomJointTracking
+from mimic_lite.tasks.multi_dataset import WeightedMultiMotionDataset
+from mimic_lite.tasks.pace_star_roles import MotionClip, validate_role_payload
 
 
 class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
@@ -27,13 +29,19 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         difficulty_bin_steps: int = 20,
         difficulty_ema_alpha: float = 0.05,
         difficulty_uniform_ratio: float = 0.1,
-        stage2_full_upper_curriculum: bool = True,
+        stage2_upper_position_scale: float | None = None,
         **kwargs,
     ) -> None:
         super().__init__(env, **kwargs)
-        if not isinstance(self.dataset, FullMotionDataset):
+        supports_forced_motion_state = isinstance(
+            self.dataset, FullMotionDataset
+        ) or (
+            isinstance(self.dataset, WeightedMultiMotionDataset)
+            and self.dataset.supports_forced_motion_state
+        )
+        if not supports_forced_motion_state:
             raise TypeError(
-                "ProgressiveL0Tracking requires one full_motion=true dataset"
+                "ProgressiveL0Tracking requires one or more full_motion=true datasets"
             )
         if motion_role_path is not None and self.num_envs < 2:
             raise ValueError("Stage II requires at least two parallel environments")
@@ -51,8 +59,13 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         self.difficulty_bin_steps = int(difficulty_bin_steps)
         self.difficulty_ema_alpha = float(difficulty_ema_alpha)
         self.difficulty_uniform_ratio = float(difficulty_uniform_ratio)
-        self.stage2_full_upper_curriculum = bool(stage2_full_upper_curriculum)
         self._forced_motion_ids: torch.Tensor | None = None
+        self._forced_start_ts: torch.Tensor | None = None
+        self._forced_end_ts: torch.Tensor | None = None
+        self._active_clip_start = torch.zeros(
+            self.num_envs, dtype=torch.long, device=self.device
+        )
+        self._active_clip_end = torch.zeros_like(self._active_clip_start)
 
         num_acquisition = int(round(self.num_envs * self.acquisition_fraction))
         if self.num_envs > 1:
@@ -81,20 +94,35 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             num_bins, dtype=torch.float32, device=self.device
         )
 
-        self.mastered_motion_ids = torch.arange(
+        all_motion_ids = torch.arange(
             self.dataset.num_motions, dtype=torch.long, device=self.device
         )
-        self.challenging_motion_ids = self.mastered_motion_ids
-        self._challenging_bin_ids = torch.arange(
-            num_bins, dtype=torch.long, device=self.device
+        whole_motion_clips = torch.stack(
+            [
+                all_motion_ids,
+                torch.zeros_like(all_motion_ids),
+                motion_lengths,
+            ],
+            dim=-1,
         )
+        self._configure_role_clips(whole_motion_clips, whole_motion_clips)
         if motion_role_path is not None:
             self._load_motion_roles(Path(motion_role_path))
-            if self.stage2_full_upper_curriculum:
-                # A new Stage-II process cannot restore the command-side
-                # curriculum from the policy checkpoint. Keep the mature
-                # Stage-I upper-body position distribution.
-                self.position_scale = 1.0
+            if stage2_upper_position_scale is None:
+                raise ValueError(
+                    "Stage II requires stage2_upper_position_scale from the "
+                    "selected Stage-I checkpoint logs"
+                )
+            if not 0.0 < stage2_upper_position_scale <= 1.0:
+                raise ValueError("stage2_upper_position_scale must be in (0, 1]")
+            if abs(
+                float(stage2_upper_position_scale) - self._role_position_scale
+            ) > 1e-6:
+                raise ValueError(
+                    "stage2_upper_position_scale does not match the Stage-I "
+                    "stratification role map"
+                )
+            self.position_scale = float(stage2_upper_position_scale)
 
         print(
             "[mimic_lite][progressive_l0]"
@@ -114,57 +142,109 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             path = Path.cwd() / path
         with path.open() as file:
             payload = json.load(file)
-        mastered_names = set(payload.get("mastered", []))
-        challenging_names = set(payload.get("challenging", []))
-        if not mastered_names or not challenging_names:
-            raise ValueError(
-                "Motion role map must contain non-empty mastered and challenging lists"
+        try:
+            self._role_position_scale = float(
+                payload["stage1_upper_position_scale"]
             )
-        overlap = mastered_names & challenging_names
-        if overlap:
+        except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(
-                "Motion role map contains overlapping clips: "
-                f"{sorted(overlap)[:5]}"
+                "Motion role map is missing stage1_upper_position_scale"
+            ) from exc
+        if not 0.0 < self._role_position_scale <= 1.0:
+            raise ValueError(
+                "Motion role map stage1_upper_position_scale must be in (0, 1]"
             )
+        try:
+            role_target_fps = int(payload["target_fps"])
+            role_clip_steps = int(payload["clip_steps"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                "Motion role map is missing target_fps or clip_steps"
+            ) from exc
+        current_target_fps = int(round(1.0 / float(self.env.step_dt)))
+        if role_target_fps != current_target_fps:
+            raise ValueError(
+                "Motion role map target_fps does not match the Stage-II task"
+            )
+        if role_clip_steps <= 0 or (
+            role_clip_steps % self.difficulty_bin_steps != 0
+        ):
+            raise ValueError(
+                "Motion role map clip_steps must align with difficulty_bin_steps"
+            )
+        clips = validate_role_payload(
+            payload,
+            self.dataset.motion_paths,
+            self.dataset.lengths.detach().cpu().tolist(),
+        )
+        mastered = self._clip_tensor(
+            [clip for clip in clips if clip.role == "mastered"]
+        )
+        challenging = self._clip_tensor(
+            [clip for clip in clips if clip.role == "challenging"]
+        )
+        self._configure_role_clips(mastered, challenging)
 
-        dataset_names = [Path(path).name for path in self.dataset.motion_paths]
-        name_to_id = {name: index for index, name in enumerate(dataset_names)}
-        if len(name_to_id) != len(dataset_names):
-            raise ValueError("Dataset contains duplicate motion basenames")
-        unknown = (mastered_names | challenging_names) - set(name_to_id)
-        missing = set(name_to_id) - (mastered_names | challenging_names)
-        if unknown or missing:
+    def _clip_tensor(self, clips: list[MotionClip]) -> torch.Tensor:
+        return torch.tensor(
+            [
+                [clip.motion_id, clip.start_step, clip.end_step]
+                for clip in clips
+            ],
+            dtype=torch.long,
+            device=self.device,
+        )
+
+    def _configure_role_clips(
+        self,
+        mastered_clips: torch.Tensor,
+        challenging_clips: torch.Tensor,
+    ) -> None:
+        self._mastered_clips = mastered_clips
+        self._challenging_clips = challenging_clips
+        self.mastered_motion_ids = torch.unique(mastered_clips[:, 0])
+        self.challenging_motion_ids = torch.unique(challenging_clips[:, 0])
+
+        bin_ids = []
+        bin_starts = []
+        bin_ends = []
+        clip_starts = []
+        clip_ends = []
+        for motion_id, clip_start, clip_end in challenging_clips.tolist():
+            first_local_bin = clip_start // self.difficulty_bin_steps
+            last_local_bin = (clip_end - 1) // self.difficulty_bin_steps
+            for local_bin in range(first_local_bin, last_local_bin + 1):
+                bin_ids.append(
+                    int(self._motion_bin_offsets[motion_id].item()) + local_bin
+                )
+                bin_starts.append(
+                    max(clip_start, local_bin * self.difficulty_bin_steps)
+                )
+                bin_ends.append(
+                    min(clip_end, (local_bin + 1) * self.difficulty_bin_steps)
+                )
+                clip_starts.append(clip_start)
+                clip_ends.append(clip_end)
+        if len(set(bin_ids)) != len(bin_ids):
             raise ValueError(
-                "Motion role map does not match the loaded dataset: "
-                f"unknown={sorted(unknown)[:5]}, missing={sorted(missing)[:5]}"
+                "Challenging clip boundaries reuse a difficulty bin; choose a "
+                "stratification clip length aligned with difficulty_bin_steps"
             )
-        self.mastered_motion_ids = torch.tensor(
-            [
-                motion_id
-                for motion_id, name in enumerate(dataset_names)
-                if name in mastered_names
-            ],
-            dtype=torch.long,
-            device=self.device,
+        self._challenging_bin_ids = torch.tensor(
+            bin_ids, dtype=torch.long, device=self.device
         )
-        self.challenging_motion_ids = torch.tensor(
-            [
-                motion_id
-                for motion_id, name in enumerate(dataset_names)
-                if name in challenging_names
-            ],
-            dtype=torch.long,
-            device=self.device,
+        self._challenging_bin_starts = torch.tensor(
+            bin_starts, dtype=torch.long, device=self.device
         )
-        challenging_bins = [
-            torch.arange(
-                self._motion_bin_offsets[motion_id],
-                self._motion_bin_offsets[motion_id + 1],
-                device=self.device,
-            )
-            for motion_id in self.challenging_motion_ids.tolist()
-        ]
-        self._challenging_bin_ids = torch.cat(challenging_bins)
+        self._challenging_bin_ends = torch.tensor(
+            bin_ends, dtype=torch.long, device=self.device
+        )
+        self._challenging_bin_clip_starts = torch.tensor(
+            clip_starts, dtype=torch.long, device=self.device
+        )
+        self._challenging_bin_clip_ends = torch.tensor(
+            clip_ends, dtype=torch.long, device=self.device
+        )
 
     def force_motion_ids(self, motion_ids: Sequence[int] | torch.Tensor) -> None:
         forced = torch.as_tensor(
@@ -176,10 +256,44 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             )
         if torch.any((forced < 0) | (forced >= self.dataset.num_motions)):
             raise ValueError("Forced motion ids are outside the dataset")
+        self.force_motion_clips(
+            forced,
+            torch.zeros_like(forced),
+            self.dataset.lengths[forced].long(),
+        )
+
+    def force_motion_clips(
+        self,
+        motion_ids: Sequence[int] | torch.Tensor,
+        start_ts: Sequence[int] | torch.Tensor,
+        end_ts: Sequence[int] | torch.Tensor,
+    ) -> None:
+        forced = torch.as_tensor(
+            motion_ids, dtype=torch.long, device=self.device
+        ).reshape(-1)
+        starts = torch.as_tensor(
+            start_ts, dtype=torch.long, device=self.device
+        ).reshape(-1)
+        ends = torch.as_tensor(
+            end_ts, dtype=torch.long, device=self.device
+        ).reshape(-1)
+        if not (len(forced) == len(starts) == len(ends) == self.num_envs):
+            raise ValueError(
+                "Forced motion ids, starts, and ends must match num_envs"
+            )
+        if torch.any((forced < 0) | (forced >= self.dataset.num_motions)):
+            raise ValueError("Forced motion ids are outside the dataset")
+        lengths = self.dataset.lengths[forced].long()
+        if torch.any((starts < 0) | (starts >= ends) | (ends > lengths)):
+            raise ValueError("Forced clip ranges are outside their motions")
         self._forced_motion_ids = forced
+        self._forced_start_ts = starts
+        self._forced_end_ts = ends
 
     def clear_forced_motion_ids(self) -> None:
         self._forced_motion_ids = None
+        self._forced_start_ts = None
+        self._forced_end_ts = None
 
     def _difficulty_probabilities(self) -> torch.Tensor:
         scores = self._difficulty_scores[self._challenging_bin_ids]
@@ -232,12 +346,15 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             self.t[env_ids] < self.motion_len[env_ids]
         )
         valid = episode_end & self.pace_acquisition_env[env_ids]
-        if not torch.any(valid):
-            return
+        terminal_t = torch.minimum(
+            self.t[env_ids], self.motion_len[env_ids] - 1
+        ).clamp_min_(0)
         bin_ids = self._motion_bin_ids(
-            self.motion_ids[env_ids][valid], self.t[env_ids][valid]
+            self.motion_ids[env_ids][valid], terminal_t[valid]
         )
         outcomes = failure[valid].float()
+        if not len(bin_ids):
+            return
         unique_bins, inverse = torch.unique(bin_ids, return_inverse=True)
         sums = torch.zeros(
             len(unique_bins), dtype=torch.float32, device=self.device
@@ -257,13 +374,37 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         env_ids: torch.Tensor,
         motion_ids: torch.Tensor,
         start_t: torch.Tensor,
+        clip_start: torch.Tensor | None = None,
+        clip_end: torch.Tensor | None = None,
     ) -> None:
-        motion_lengths = self.dataset.lengths[motion_ids].long()
+        full_motion_lengths = self.dataset.lengths[motion_ids].long()
+        if clip_start is None:
+            clip_start = torch.zeros_like(start_t)
+        if clip_end is None:
+            clip_end = full_motion_lengths
+        if torch.any(
+            (clip_start < 0)
+            | (clip_start > start_t)
+            | (start_t >= clip_end)
+            | (clip_end > full_motion_lengths)
+        ):
+            raise ValueError("Motion state is outside the selected clip")
         self.motion_ids[env_ids] = motion_ids
-        self.motion_len[env_ids] = motion_lengths
+        self.motion_len[env_ids] = clip_end
         self.t[env_ids] = start_t
-        self.dataset._env_motion_id.index_copy_(0, env_ids, motion_ids)
-        self.dataset._env_motion_len.index_copy_(0, env_ids, motion_lengths)
+        self.success_horizon[env_ids] = (clip_end - start_t).clamp_min_(1)
+        self._active_clip_start[env_ids] = clip_start
+        self._active_clip_end[env_ids] = clip_end
+        if isinstance(self.dataset, FullMotionDataset):
+            self.dataset._env_motion_id.index_copy_(0, env_ids, motion_ids)
+            self.dataset._env_motion_len.index_copy_(
+                0, env_ids, full_motion_lengths
+            )
+        else:
+            assert isinstance(self.dataset, WeightedMultiMotionDataset)
+            self.dataset.set_motion_state(
+                env_ids, motion_ids, full_motion_lengths
+            )
 
     def _sample_motions(
         self,
@@ -274,9 +415,15 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
     ) -> None:
         self._update_difficulty(env_ids, terminated, truncated)
         if self._forced_motion_ids is not None:
+            assert self._forced_start_ts is not None
+            assert self._forced_end_ts is not None
             motion_ids = self._forced_motion_ids[env_ids]
             self._set_dataset_state(
-                env_ids, motion_ids, torch.zeros_like(motion_ids)
+                env_ids,
+                motion_ids,
+                self._forced_start_ts[env_ids],
+                self._forced_start_ts[env_ids],
+                self._forced_end_ts[env_ids],
             )
             self.first_sample_motion = False
             return
@@ -300,6 +447,8 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
 
         motion_ids = self.motion_ids[env_ids].clone()
         start_t = torch.empty_like(motion_ids)
+        clip_starts = self._active_clip_start[env_ids].clone()
+        clip_ends = self._active_clip_end[env_ids].clone()
         if torch.any(rewind_mask):
             rewind_steps = torch.randint(
                 *self.rewind_steps_range,
@@ -308,7 +457,10 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             )
             start_t[rewind_mask] = (
                 self.t[env_ids][rewind_mask] - rewind_steps
-            ).clamp_min_(0)
+            )
+            start_t[rewind_mask] = torch.maximum(
+                start_t[rewind_mask], clip_starts[rewind_mask]
+            )
 
         fresh_mask = ~rewind_mask
         fresh_env_ids = env_ids[fresh_mask]
@@ -325,39 +477,47 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
                 selected_motion_ids = torch.searchsorted(
                     self._motion_bin_offsets[1:], bin_ids, right=True
                 )
-                local_bin = bin_ids - self._motion_bin_offsets[selected_motion_ids]
-                offsets = torch.randint(
-                    self.difficulty_bin_steps,
-                    (len(acquisition_positions),),
-                    device=self.device,
+                selected_starts = self._challenging_bin_starts[selected]
+                selected_ends = self._challenging_bin_ends[selected]
+                random_fraction = torch.rand(
+                    len(acquisition_positions), device=self.device
                 )
-                selected_t = local_bin * self.difficulty_bin_steps + offsets
-                selected_t = torch.minimum(
-                    selected_t,
-                    self.dataset.lengths[selected_motion_ids].long() - 1,
-                )
+                selected_t = selected_starts + (
+                    random_fraction * (selected_ends - selected_starts).float()
+                ).long()
                 motion_ids[acquisition_positions] = selected_motion_ids
                 start_t[acquisition_positions] = selected_t
+                clip_starts[acquisition_positions] = (
+                    self._challenging_bin_clip_starts[selected]
+                )
+                clip_ends[acquisition_positions] = (
+                    self._challenging_bin_clip_ends[selected]
+                )
 
             consolidation_positions = fresh_positions[~acquisition]
             if len(consolidation_positions):
                 selected = torch.randint(
-                    len(self.mastered_motion_ids),
+                    len(self._mastered_clips),
                     (len(consolidation_positions),),
                     device=self.device,
                 )
-                selected_motion_ids = self.mastered_motion_ids[selected]
+                selected_clips = self._mastered_clips[selected]
+                selected_motion_ids = selected_clips[:, 0]
                 random_fraction = torch.rand(
                     len(consolidation_positions), device=self.device
                 )
-                selected_t = (
+                selected_t = selected_clips[:, 1] + (
                     random_fraction
-                    * self.dataset.lengths[selected_motion_ids].float()
+                    * (selected_clips[:, 2] - selected_clips[:, 1]).float()
                 ).long()
                 motion_ids[consolidation_positions] = selected_motion_ids
                 start_t[consolidation_positions] = selected_t
+                clip_starts[consolidation_positions] = selected_clips[:, 1]
+                clip_ends[consolidation_positions] = selected_clips[:, 2]
 
-        self._set_dataset_state(env_ids, motion_ids, start_t)
+        self._set_dataset_state(
+            env_ids, motion_ids, start_t, clip_starts, clip_ends
+        )
         self.first_sample_motion = False
 
     def pace_star_metadata(self) -> torch.Tensor:

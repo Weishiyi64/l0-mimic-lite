@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 import torch
 from any4hdmi import BaseDataset, MotionDatasetRouter, MotionSample
+from any4hdmi.dataset.full import FullMotionDataset
 
 
 @dataclass(frozen=True)
@@ -254,6 +255,56 @@ class WeightedMultiMotionDataset(BaseDataset):
         steps: torch.Tensor,
     ):
         return self.router.get_slice(motion_ids, starts, steps)
+
+    @property
+    def supports_forced_motion_state(self) -> bool:
+        return all(
+            isinstance(dataset, FullMotionDataset) for dataset in self.datasets
+        )
+
+    def set_motion_state(
+        self,
+        env_ids: torch.Tensor,
+        motion_ids: torch.Tensor,
+        motion_lengths: torch.Tensor,
+    ) -> None:
+        """Update rewind state for explicitly selected global motion IDs."""
+        if not self.supports_forced_motion_state:
+            raise TypeError(
+                "Forced motion selection requires every child dataset to use "
+                "full_motion=true"
+            )
+        env_ids = env_ids.to(device=self.device, dtype=torch.long)
+        motion_ids = motion_ids.to(device=self.device, dtype=torch.long)
+        motion_lengths = motion_lengths.to(device=self.device, dtype=torch.long)
+        if not (len(env_ids) == len(motion_ids) == len(motion_lengths)):
+            raise ValueError(
+                "env_ids, motion_ids, and motion_lengths must have identical lengths"
+            )
+        if torch.any((motion_ids < 0) | (motion_ids >= self.num_motions)):
+            raise ValueError("motion_ids are outside the routed dataset")
+
+        dataset_ids = torch.bucketize(
+            motion_ids, self.router.route_ends, right=True
+        )
+        for dataset_index, dataset in enumerate(self.datasets):
+            positions = torch.nonzero(
+                dataset_ids == dataset_index, as_tuple=False
+            ).squeeze(-1)
+            if not positions.numel():
+                continue
+            assert isinstance(dataset, FullMotionDataset)
+            child_env_ids = env_ids[positions]
+            child_motion_ids = (
+                motion_ids[positions] - self.router.route_offsets[dataset_index]
+            )
+            dataset._env_motion_id.index_copy_(
+                0, child_env_ids, child_motion_ids
+            )
+            dataset._env_motion_len.index_copy_(
+                0, child_env_ids, motion_lengths[positions]
+            )
+        self._env_dataset_id.index_copy_(0, env_ids, dataset_ids)
 
     def sample_motion(
         self,

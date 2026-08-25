@@ -139,9 +139,15 @@ class PPOConfig:
     lmbda: float = 0.95
 
     lr: float = 3e-4
+    # Optional split rates keep historical configs compatible while allowing
+    # Stage-II fine-tuning to update the critic at a useful rate independently
+    # from the conservatively updated actor.
+    policy_lr: float | None = None
+    critic_lr: float | None = None
     desired_kl: float | None = 0.01
     adaptive_lr_min: float = 1e-5
     adaptive_lr_max: float = 1e-2
+    kl_early_stop_multiplier: float | None = None
     opt: str = "muon"
     compile: bool = False
     compile_rollout: bool = False
@@ -192,6 +198,7 @@ class PPOConfig:
     pace_consolidation_gain: float = 5.0
     pace_reference_acquisition_ratio: float = 0.6
     pace_ratio_ema_beta: float = 0.99
+    pace_freeze_vecnorm: bool = True
 
     # Segment-Aware Trajectory Advantage Resampling (STAR).
     star_enabled: bool = False
@@ -210,6 +217,17 @@ class PPOConfig:
             raise ValueError(
                 "adaptive_lr_min must be positive and no greater than "
                 "adaptive_lr_max"
+            )
+        if self.policy_lr is not None and self.policy_lr <= 0.0:
+            raise ValueError("policy_lr must be positive when configured")
+        if self.critic_lr is not None and self.critic_lr <= 0.0:
+            raise ValueError("critic_lr must be positive when configured")
+        if (
+            self.kl_early_stop_multiplier is not None
+            and self.kl_early_stop_multiplier <= 0.0
+        ):
+            raise ValueError(
+                "kl_early_stop_multiplier must be positive when configured"
             )
 
         if isinstance(self.grad_sync_mode, str):
@@ -396,6 +414,12 @@ class PPOPolicy(PPOBase):
                 "PACE is enabled but the task does not expose observation group "
                 f"{self.cfg.pace_metadata_key!r}"
             )
+        command = getattr(getattr(env, "base_env", None), "command_manager", None)
+        if self.cfg.pace_enabled and not getattr(command, "pace_enabled", False):
+            raise ValueError(
+                "PACE is enabled but the task has no motion role map. "
+                "Set task.command.motion_role_path to a Stage-I stratification JSON."
+            )
 
         actor_in_keys = list(self.cfg.actor_in_keys)
         critic_in_keys = [OBS_PRIV_KEY, OBS_KEY, CMD_KEY]
@@ -456,9 +480,14 @@ class PPOPolicy(PPOBase):
                 self._wrap_ddp(local_rank=aa.get_local_rank())
             self._broadcast_parameters()
 
-        self.lr_policy = self.cfg.lr
+        self.lr_policy = (
+            self.cfg.lr if self.cfg.policy_lr is None else self.cfg.policy_lr
+        )
+        self.lr_critic = (
+            self.cfg.lr if self.cfg.critic_lr is None else self.cfg.critic_lr
+        )
         self.opt_policy = self._make_optimizer([self.actor], lr=self.lr_policy)
-        self.opt_critic = self._make_optimizer([self.critic], lr=self.cfg.lr)
+        self.opt_critic = self._make_optimizer([self.critic], lr=self.lr_critic)
 
         self.pace_acquisition_ratio_ema = float(
             self.cfg.pace_reference_acquisition_ratio
@@ -761,7 +790,9 @@ class PPOPolicy(PPOBase):
             out_keys = [f"{ACTION_KEY}_log_prob", ACTION_KEY] + self.dist_keys
 
         rollout_policy = Seq(*modules, selected_out_keys=out_keys)
-        if mode == "deploy":
+        if mode == "deploy" or (
+            self.cfg.pace_enabled and self.cfg.pace_freeze_vecnorm
+        ):
             rollout_policy.forward = VecNorm.freeze()(rollout_policy.forward)
         if (self.cfg.compile or self.cfg.compile_rollout) and mode != "deploy":
             # Rollout inference is rank-local even when PPO training uses DDP.
@@ -785,6 +816,20 @@ class PPOPolicy(PPOBase):
 
         if aa.is_distributed():
             with ScopedTimer("training.distributed_sync", sync=PROFILE_SYNC_TIMERS):
+                command = getattr(
+                    getattr(self.env, "base_env", None),
+                    "command_manager",
+                    None,
+                )
+                difficulty_scores = getattr(command, "_difficulty_scores", None)
+                if difficulty_scores is not None:
+                    # Each rank observes different acquisition failures.  Keep
+                    # the next rollout's PACE sampler and the rank-0 checkpoint
+                    # on one shared EMA state instead of letting rank-local
+                    # difficulty distributions drift apart.
+                    dist.all_reduce(difficulty_scores, op=dist.ReduceOp.SUM)
+                    difficulty_scores.div_(aa.get_world_size())
+
                 for module in [self.value_norm]:
                     for param in module.parameters():
                         dist.all_reduce(param, op=dist.ReduceOp.AVG)
@@ -914,35 +959,39 @@ class PPOPolicy(PPOBase):
             counts.float() * self.cfg.star_topk_ratio
         ).long().clamp_min_(1)
         keep = ranks < torch.repeat_interleave(keep_counts, counts)
-        selected_fragments = torch.unique(
-            unique_pairs[order[keep]] % fragment_span
-        )
+        selected_pairs = unique_pairs[order[keep]]
+        selected_fragments = torch.unique(selected_pairs % fragment_span)
 
         flat_fragment_ids = fragment_ids.reshape(-1)
-        pool_mask = torch.isin(flat_fragment_ids, selected_fragments)
+        flat_pair_keys = bin_ids.reshape(-1) * fragment_span + flat_fragment_ids
+        # STAR ranks a fragment independently inside each difficulty bin.  A
+        # fragment can cross bin boundaries, so retaining only its fragment id
+        # would also admit transitions from bins that were not selected.
+        pool_mask = torch.isin(flat_pair_keys, selected_pairs)
         pool_mask &= (valid & acquisition).reshape(-1)
         pool_indices = torch.nonzero(pool_mask, as_tuple=False).flatten()
         if not len(pool_indices):
             return None
 
-        pool_fragments = flat_fragment_ids[pool_indices]
-        unique_fragments, fragment_inverse = torch.unique(
-            pool_fragments, return_inverse=True
+        pool_pairs = flat_pair_keys[pool_indices]
+        unique_pool_pairs, pair_inverse = torch.unique(
+            pool_pairs, return_inverse=True
         )
         flat_difficulty = difficulty.reshape(-1).float()
         eta_sums = torch.zeros(
-            len(unique_fragments), dtype=torch.float32, device=self.device
+            len(unique_pool_pairs), dtype=torch.float32, device=self.device
         )
         eta_counts = torch.zeros_like(eta_sums)
-        eta_sums.scatter_add_(0, fragment_inverse, flat_difficulty[pool_indices])
+        eta_sums.scatter_add_(0, pair_inverse, flat_difficulty[pool_indices])
         eta_counts.scatter_add_(
-            0, fragment_inverse, torch.ones_like(flat_difficulty[pool_indices])
+            0, pair_inverse, torch.ones_like(flat_difficulty[pool_indices])
         )
         eta = eta_sums / eta_counts.clamp_min_(1.0)
-        pool_weights = eta[fragment_inverse].clamp_min_(1e-6)
+        pool_weights = eta[pair_inverse].clamp_min_(1e-6)
         pool_weights /= pool_weights.sum()
         metrics = {
             "star/high_transition_fraction": float(high.float().mean().item()),
+            "star/selected_pairs": float(len(selected_pairs)),
             "star/selected_fragments": float(len(selected_fragments)),
             "star/pool_transition_fraction": float(pool_mask.float().mean().item()),
         }
@@ -959,11 +1008,12 @@ class PPOPolicy(PPOBase):
 
         flat = tensordict.reshape(-1)
         acquisition = self._pace_roles(flat)
+        valid = ~flat["is_init"].squeeze(-1)
         acquisition_indices = torch.nonzero(
-            acquisition, as_tuple=False
+            valid & acquisition, as_tuple=False
         ).flatten()
         consolidation_indices = torch.nonzero(
-            ~acquisition, as_tuple=False
+            valid & ~acquisition, as_tuple=False
         ).flatten()
         acquisition_per_batch = len(acquisition_indices) // self.cfg.num_minibatches
         consolidation_per_batch = (
@@ -1023,24 +1073,35 @@ class PPOPolicy(PPOBase):
             indices = indices[torch.randperm(len(indices), device=self.device)]
             yield flat[indices]
 
-    def _adapt_policy_lr(self, kl: torch.Tensor) -> None:
-        """Apply the adaptive-KL schedule before the next PPO mini-batch."""
-        if self.desired_kl is None:
-            return
+    def _global_mean_kl(self, kl: torch.Tensor) -> float:
+        """Return the rank-synchronized KL for one PPO mini-batch."""
         mean_kl = kl.detach().float().to(self.device)
         if aa.is_distributed():
             dist.all_reduce(mean_kl, op=dist.ReduceOp.AVG)
-        mean_kl_value = float(mean_kl.item())
-        if mean_kl_value > self.desired_kl * 2.0:
+        return float(mean_kl.item())
+
+    def _adapt_policy_lr(self, mean_kl: float) -> None:
+        """Adapt once per rollout from its maximum observed mini-batch KL."""
+        if self.desired_kl is None:
+            return
+        if mean_kl > self.desired_kl * 2.0:
             self.lr_policy = max(
                 self.cfg.adaptive_lr_min, self.lr_policy / 1.2
             )
-        elif 0.0 < mean_kl_value < self.desired_kl / 2.0:
+        elif 0.0 < mean_kl < self.desired_kl / 2.0:
             self.lr_policy = min(
                 self.cfg.adaptive_lr_max, self.lr_policy * 1.2
             )
         for param_group in self.opt_policy.param_groups:
             param_group["lr"] = self.lr_policy
+
+    def _should_early_stop_kl(self, mean_kl: float) -> bool:
+        multiplier = self.cfg.kl_early_stop_multiplier
+        return (
+            self.desired_kl is not None
+            and multiplier is not None
+            and mean_kl > self.desired_kl * multiplier
+        )
 
     def train_policy(self, tensordict: TensorDict):
         infos = []
@@ -1084,18 +1145,38 @@ class PPOPolicy(PPOBase):
             else:
                 self.entropy_coef = self.cfg.entropy_coef_end
 
+        kl_early_stopped = False
+        ppo_epochs_executed = 0
+        minibatches_executed = 0
+        max_mean_kl = 0.0
         with ScopedTimer("training.policy.minibatch_loop", sync=False):
             for _ in range(self.cfg.ppo_epochs):
+                ppo_epochs_executed += 1
                 for minibatch in self._make_training_batches(tensordict, star_pool):
                     with ScopedTimer("training.policy.update_ppo", sync=False):
                         info = self.update_ppo(minibatch)
                     infos.append(info)
-                    self._adapt_policy_lr(info["actor/kl"])
+                    minibatches_executed += 1
+                    mean_kl = self._global_mean_kl(info["actor/kl"])
+                    max_mean_kl = max(max_mean_kl, mean_kl)
+                    if self._should_early_stop_kl(mean_kl):
+                        kl_early_stopped = True
+                        break
+                if kl_early_stopped:
+                    break
+        # Updating the rate once from the rollout maximum prevents low-KL
+        # opening mini-batches from immediately undoing the reduction caused
+        # by a later high-KL mini-batch in the same PPO iteration.
+        self._adapt_policy_lr(max_mean_kl)
 
         with ScopedTimer("training.policy.aggregate_infos", sync=False):
             infos = pytree.tree_map(lambda *xs: sum(xs).item() / len(xs), *infos)
             infos["actor/lr"] = self.lr_policy
+            infos["critic/lr"] = self.lr_critic
             infos["actor/entropy_coef"] = self.entropy_coef
+            infos["actor/kl_early_stop"] = float(kl_early_stopped)
+            infos["actor/ppo_epochs_executed"] = float(ppo_epochs_executed)
+            infos["actor/minibatches_executed"] = float(minibatches_executed)
             infos.update(pace_info)
 
             ret = tensordict["ret"]
@@ -1282,7 +1363,7 @@ class PPOPolicy(PPOBase):
                     self.pace_reference_actor(reference_td)
                 action_error = (
                     tensordict["loc"].float() - reference_td["loc"].float()
-                ).square().mean(dim=-1)
+                ).square().sum(dim=-1)
                 consolidation_loss = action_error[consolidation_valid].mean()
 
         with ScopedTimer("training.policy.ppo.critic", sync=PROFILE_SYNC_TIMERS):
@@ -1552,6 +1633,13 @@ class PPOPolicy(PPOBase):
                 module = module.module
             state_dict[name] = module.state_dict()
         state_dict["last_iter"] = self._get_current_iter()
+        state_dict["optimizer_state"] = {
+            "policy": self.opt_policy.state_dict(),
+            "critic": self.opt_critic.state_dict(),
+            "lr_policy": self.lr_policy,
+            "lr_critic": self.lr_critic,
+            "num_updates": self.num_updates,
+        }
         if self.cfg.pace_enabled:
             pace_state = {
                 "acquisition_ratio_ema": self.pace_acquisition_ratio_ema,
@@ -1589,6 +1677,11 @@ class PPOPolicy(PPOBase):
                 self._unwrap_ddp(self.actor).state_dict()
             )
             print("Initialized PACE reference actor from the loaded base actor.")
+        if self.cfg.pace_enabled and failed_keys:
+            raise RuntimeError(
+                "PACE requires a complete Stage-I policy checkpoint; failed to load "
+                f"modules: {failed_keys}"
+            )
         pace_state = state_dict.get("pace_state", {})
         self.pace_acquisition_ratio_ema = float(
             pace_state.get(
@@ -1614,6 +1707,23 @@ class PPOPolicy(PPOBase):
                     "Checkpoint PACE difficulty state does not match the task"
                 )
             current_scores.copy_(difficulty_scores.to(current_scores))
+        optimizer_state = state_dict.get("optimizer_state", None)
+        if optimizer_state is not None:
+            self.opt_policy.load_state_dict(optimizer_state["policy"])
+            self.opt_critic.load_state_dict(optimizer_state["critic"])
+            self.lr_policy = float(
+                optimizer_state.get("lr_policy", self.lr_policy)
+            )
+            self.lr_critic = float(
+                optimizer_state.get("lr_critic", self.lr_critic)
+            )
+            self.num_updates = int(
+                optimizer_state.get("num_updates", self.num_updates)
+            )
+            for param_group in self.opt_policy.param_groups:
+                param_group["lr"] = self.lr_policy
+            for param_group in self.opt_critic.param_groups:
+                param_group["lr"] = self.lr_critic
         print(f"Successfully loaded {succeed_keys}.")
 
         start_iter = state_dict.get("last_iter", 0)
