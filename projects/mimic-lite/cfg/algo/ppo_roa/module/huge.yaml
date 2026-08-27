@@ -1,6 +1,8 @@
 # @package algo
 
+# Same capacity as G1 priv teacher / ROA student (roa_teacher.yaml).
 encoder_teacher_dims: [1024, 1024]
 encoder_student_dims: [1024, 1024]
 actor_hidden_dims: [1024, 1024, 1024]
+critic_hidden_dims: [1024, 512, 512]
 latent_dim: 1024

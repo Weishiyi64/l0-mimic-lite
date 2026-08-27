@@ -417,6 +417,9 @@ class RobotTracking(Command, namespace="mimic_lite"):
         tracking_body_indices_asset, self.tracking_body_names = find_bodies(
             self.asset, tracking_body_names
         )
+        # Priv body diffs use this name list. L0 hybrid FK appends elbow/neck
+        # here so teacher priv stays one G1-style diff_body_* group.
+        self.diff_body_names = list(self.tracking_body_names)
         if obs_body_names is None:
             obs_body_names = self.tracking_body_names
         _, self.obs_body_names = find_bodies(self.asset, obs_body_names)
@@ -1358,6 +1361,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         print(
             "[mimic_lite][hybrid_reference]"
             f" random_joints={self.random_joint_names}"
+            f" diff_body_names={self.diff_body_names}"
             f" position_scale={self.position_scale:.2f}"
             f" segment_duration_steps={self.segment_duration_steps}"
             f" reference_velocity_limits={self._reference_velocity_limits().tolist()}"
@@ -1558,6 +1562,19 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                 f"{L0_HYBRID_PRIV_BODY_NAMES}, missing {missing_bodies}"
             )
         self.hybrid_upper_body_names = list(L0_HYBRID_PRIV_BODY_NAMES)
+        overlap = [
+            name
+            for name in self.hybrid_upper_body_names
+            if name in self.tracking_body_names
+        ]
+        if overlap:
+            raise ValueError(
+                "Hybrid FK bodies must not already be tracking bodies: "
+                f"{overlap}"
+            )
+        self.diff_body_names = list(self.tracking_body_names) + list(
+            self.hybrid_upper_body_names
+        )
         self.hybrid_upper_body_indices_asset = [
             name_to_index[name] for name in L0_HYBRID_PRIV_BODY_NAMES
         ]
@@ -1631,10 +1648,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self.ref_hybrid_upper_body_ang_vel_future_w = _finite_diff_ang_vel(
             self.ref_hybrid_upper_body_quat_future_w, self.future_steps, dt
         )
-        (
-            self.diff_hybrid_upper_body_pos_future_local,
-            self.diff_hybrid_upper_body_ori_future_local_matrix,
-        ) = _compute_body_diff_obs(
+        hybrid_pos, hybrid_ori = _compute_body_diff_obs(
             self.ref_anchor_pos_future_w[:, self.obs_current_step_index],
             self.ref_anchor_quat_future_w[:, self.obs_current_step_index],
             self.robot_anchor_pos_w,
@@ -1644,13 +1658,31 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             self.robot_hybrid_upper_body_pos_w,
             self.robot_hybrid_upper_body_quat_w,
         )
-        self.diff_hybrid_upper_body_lin_vel_future = (
-            self.ref_hybrid_upper_body_lin_vel_future_w[:, self.diff_future_step_indices]
-            - self.robot_hybrid_upper_body_lin_vel_w.unsqueeze(1)
+        self.diff_body_pos_future_local = torch.cat(
+            [self.diff_body_pos_future_local, hybrid_pos], dim=2
         )
-        self.diff_hybrid_upper_body_ang_vel_future = (
-            self.ref_hybrid_upper_body_ang_vel_future_w[:, self.diff_future_step_indices]
-            - self.robot_hybrid_upper_body_ang_vel_w.unsqueeze(1)
+        self.diff_body_ori_future_local_matrix = torch.cat(
+            [self.diff_body_ori_future_local_matrix, hybrid_ori], dim=2
+        )
+        self.diff_body_lin_vel_future = torch.cat(
+            [
+                self.diff_body_lin_vel_future,
+                self.ref_hybrid_upper_body_lin_vel_future_w[
+                    :, self.diff_future_step_indices
+                ]
+                - self.robot_hybrid_upper_body_lin_vel_w.unsqueeze(1),
+            ],
+            dim=2,
+        )
+        self.diff_body_ang_vel_future = torch.cat(
+            [
+                self.diff_body_ang_vel_future,
+                self.ref_hybrid_upper_body_ang_vel_future_w[
+                    :, self.diff_future_step_indices
+                ]
+                - self.robot_hybrid_upper_body_ang_vel_w.unsqueeze(1),
+            ],
+            dim=2,
         )
 
     def _advance_random_trajectory(self) -> None:

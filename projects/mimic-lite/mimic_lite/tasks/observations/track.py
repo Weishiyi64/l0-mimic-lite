@@ -241,6 +241,7 @@ class ref_body_ori_future_local(
 # body_local_diff_obs
 
 class _diff_body_future_observation(_tracking_body_future_observation):
+    available_body_names_attr = "diff_body_names"
     available_future_steps_attr = "diff_future_steps"
 
 
@@ -293,46 +294,6 @@ class diff_body_ang_vel_future(
     def compute(self):
         return self._select_body_future(
             self.command_manager.diff_body_ang_vel_future
-        ).reshape(self.num_envs, -1)
-
-
-def _require_hybrid_upper_body_obs(command_manager, attr: str) -> torch.Tensor:
-    value = getattr(command_manager, attr, None)
-    if value is None:
-        raise TypeError(
-            "Hybrid upper-body priv diffs require HybridRandomJointTracking "
-            f"with {attr}"
-        )
-    return value
-
-
-class diff_hybrid_upper_body_pos_future_local(TrackObservation, namespace="mimic_lite"):
-    """FK hybrid arm/neck target pose minus robot pose in the heading frame."""
-
-    def compute(self):
-        return _require_hybrid_upper_body_obs(
-            self.command_manager, "diff_hybrid_upper_body_pos_future_local"
-        ).reshape(self.num_envs, -1)
-
-
-class diff_hybrid_upper_body_ori_future_local(TrackObservation, namespace="mimic_lite"):
-    def compute(self):
-        return _require_hybrid_upper_body_obs(
-            self.command_manager, "diff_hybrid_upper_body_ori_future_local_matrix"
-        )[:, :, :, :2, :].reshape(self.num_envs, -1)
-
-
-class diff_hybrid_upper_body_lin_vel_future(TrackObservation, namespace="mimic_lite"):
-    def compute(self):
-        return _require_hybrid_upper_body_obs(
-            self.command_manager, "diff_hybrid_upper_body_lin_vel_future"
-        ).reshape(self.num_envs, -1)
-
-
-class diff_hybrid_upper_body_ang_vel_future(TrackObservation, namespace="mimic_lite"):
-    def compute(self):
-        return _require_hybrid_upper_body_obs(
-            self.command_manager, "diff_hybrid_upper_body_ang_vel_future"
         ).reshape(self.num_envs, -1)
 
 
