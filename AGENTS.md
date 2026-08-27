@@ -35,7 +35,7 @@ Decision-value-driven experiments
 When launching training remotely, follow these operational rules:
 
 - Before every launch, check live GPU occupancy with `nvidia-smi` and relevant `pgrep`/`tmux ls`; do not overlap GPUs with existing runs.
-- Use an experiment directory under `projects/hdmi/scripts/experiments/<date>_<name>/` for launch scripts, records, plots, and a live markdown log. Keep run keys, hosts, GPU ids, seeds, W&B ids, status, and exact commands in that log.
+- Use an experiment directory under `projects/mimic-lite/experiments/<date>_<name>/` for launch scripts, records, plots, and a live markdown log. Keep run keys, hosts, GPU ids, seeds, W&B ids, status, and exact commands in that log. Do not put L0 experiment records under `projects/hdmi/`.
 - For G1/HDMI runs that resolve assets through `mjhub.resolve_asset_reference`, set `HF_HUB_OFFLINE=1` and `HF_HUB_DISABLE_TELEMETRY=1` unless intentionally refreshing the cache. If cache is missing, test asset resolution separately before launching the full DDP job; try host proxy port `7890` only for cache refresh, not as a default training dependency.
 - When syncing to remote hosts with `sync-4090.sh` or `sync-h200.sh`, exclude experiment `records/` and `outputs/` directories before running `rsync --delete`, so live logs and generated plots are not wiped.
 - Launch long runs in named `tmux` sessions and pipe stdout/stderr through `tee` into the experiment `records/` directory.

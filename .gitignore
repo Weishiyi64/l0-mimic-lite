@@ -12,6 +12,9 @@ __pycache__/
 outputs
 outputs_play
 
+# Local L0 experiment records and host launchers
+projects/mimic-lite/experiments/
+
 
 # C extensions
 *.so
@@ -183,6 +186,9 @@ MUJOCO_LOG.TXT
 *.mp4
 active_adaptation/assets/motions/
 projects/mimic-lite/deploy_bundles/
+
+# Local one-off L0 pipelines (kept out of the committed recipe)
+projects/mimic-lite/scripts/run_l0_*.sh
 
 # local scripts
 scripts/*.png
