@@ -9,6 +9,7 @@ backend: mjlab
 device: cuda
 seed: 42
 checkpoint_path: ???
+checkpoint_load_mode: eval
 motion_role_output: motion_roles.json
 stratify_trials: 5
 mastered_completion_threshold: 0.8

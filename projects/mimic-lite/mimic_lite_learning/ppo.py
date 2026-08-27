@@ -202,6 +202,7 @@ class PPOConfig:
 
     # Segment-Aware Trajectory Advantage Resampling (STAR).
     star_enabled: bool = False
+    star_start_update: int = 0
     star_topk_ratio: float = 0.05
     star_resample_ratio: float = 0.25
     
@@ -296,6 +297,8 @@ class PPOConfig:
                 raise ValueError("PACE currently requires grad_accum_steps=1")
         if self.star_enabled and not self.pace_enabled:
             raise ValueError("STAR requires pace_enabled=true")
+        if self.star_start_update < 0:
+            raise ValueError("star_start_update must be non-negative")
         if not 0.0 < self.star_topk_ratio <= 1.0:
             raise ValueError("star_topk_ratio must be in (0, 1]")
         if not 0.0 <= self.star_resample_ratio < 1.0:
@@ -1103,6 +1106,9 @@ class PPOPolicy(PPOBase):
             and mean_kl > self.desired_kl * multiplier
         )
 
+    def _star_active(self) -> bool:
+        return self.cfg.star_enabled and self.num_updates >= self.cfg.star_start_update
+
     def train_policy(self, tensordict: TensorDict):
         infos = []
         pace_info: dict[str, float] = {}
@@ -1113,7 +1119,10 @@ class PPOPolicy(PPOBase):
             )
         if self.cfg.pace_enabled:
             pace_info = self._update_pace_consolidation_weight(tensordict)
-        if self.cfg.star_enabled:
+        star_active = self._star_active()
+        pace_info["star/active"] = float(star_active)
+        pace_info["star/start_update"] = float(self.cfg.star_start_update)
+        if star_active:
             star_pool = self._build_star_pool(tensordict)
             if star_pool is not None:
                 pace_info.update(star_pool[2])
@@ -1261,7 +1270,7 @@ class PPOPolicy(PPOBase):
         mask = ~tensordict["is_init"].squeeze(-1)
 
         with ScopedTimer("training.policy.adv.normalize", sync=PROFILE_SYNC_TIMERS):
-            if self.cfg.star_enabled:
+            if self._star_active():
                 adv *= self.reward_scales
                 raw_advantage = adv.sum(dim=2, keepdim=True)
                 metadata = tensordict[self.cfg.pace_metadata_key]

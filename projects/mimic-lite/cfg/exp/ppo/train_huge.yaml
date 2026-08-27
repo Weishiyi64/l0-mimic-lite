@@ -1,0 +1,19 @@
+# @package _global_
+
+# L0 Stage-I single-MLP huge. Does not use the roa_student encoder.
+defaults:
+  - /algo/ppo/module: huge
+  - override /algo: mimic_lite_ppo
+
+total_iters: 10000
+checkpoint_interval: 1000
+upload_interval: 1000
+
+algo:
+  entropy_coef_start: 0.008
+  entropy_coef_end: 0.002
+  entropy_decay_start: 2500
+  entropy_decay_end: 3500
+
+task:
+  num_envs: 8192

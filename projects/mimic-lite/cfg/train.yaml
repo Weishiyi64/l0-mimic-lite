@@ -26,6 +26,7 @@ render_interval: -1
 render_decimation: 4
 seed: 42
 checkpoint_path: null
+checkpoint_load_mode: resume
 export_policy: false
 
 camera_follow: true

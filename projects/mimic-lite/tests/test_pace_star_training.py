@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import torch
 from tensordict import TensorDict
+from active_adaptation.helpers import prepare_policy_checkpoint
 
 MIMIC_LITE_ROOT = Path(__file__).resolve().parents[1]
 if str(MIMIC_LITE_ROOT) not in sys.path:
@@ -24,6 +25,7 @@ class PaceStarTrainingTests(unittest.TestCase):
             "pace_metadata_key": "_pace_star",
             "pace_enabled": True,
             "star_enabled": True,
+            "star_start_update": 0,
             "star_topk_ratio": 0.05,
             "star_resample_ratio": 0.25,
             "num_minibatches": 2,
@@ -33,6 +35,46 @@ class PaceStarTrainingTests(unittest.TestCase):
         object.__setattr__(policy, "cfg", SimpleNamespace(**cfg))
         object.__setattr__(policy, "device", torch.device("cpu"))
         return policy
+
+    def test_star_can_start_after_a_pace_only_stabilization_window(self):
+        policy = self._policy(star_start_update=50)
+        object.__setattr__(policy, "num_updates", 49)
+        self.assertFalse(policy._star_active())
+
+        object.__setattr__(policy, "num_updates", 50)
+        self.assertTrue(policy._star_active())
+
+    def test_checkpoint_transfer_drops_training_state(self):
+        policy_state = {
+            "actor": {"weight": torch.ones(1)},
+            "critic": {"weight": torch.ones(1)},
+            "last_iter": 10000,
+            "optimizer_state": {"lr_policy": 1.0e-4},
+            "pace_state": {"consolidation_weight": 0.9},
+        }
+
+        transferred = prepare_policy_checkpoint(
+            {"policy": policy_state}, "transfer"
+        )
+
+        self.assertEqual(set(transferred), {"actor", "critic"})
+        self.assertIn("optimizer_state", policy_state)
+
+    def test_checkpoint_resume_keeps_training_state(self):
+        policy_state = {
+            "actor": {},
+            "last_iter": 200,
+            "optimizer_state": {"lr_policy": 1.0e-5},
+            "pace_state": {"consolidation_weight": 0.3},
+        }
+
+        resumed = prepare_policy_checkpoint({"policy": policy_state}, "resume")
+
+        self.assertIs(resumed, policy_state)
+
+    def test_checkpoint_without_policy_fails_immediately(self):
+        with self.assertRaisesRegex(KeyError, "policy"):
+            prepare_policy_checkpoint({}, "transfer")
 
     def test_star_pool_keeps_only_the_selected_bin_fragment_pair(self):
         policy = self._policy(num_minibatches=1)

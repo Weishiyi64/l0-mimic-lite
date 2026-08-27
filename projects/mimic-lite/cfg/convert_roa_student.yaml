@@ -1,0 +1,31 @@
+hydra:
+  run:
+    dir: ./outputs/convert/${now:%Y-%m-%d}/${now:%H-%M-%S}-roa-student
+  job:
+    chdir: true
+
+headless: true
+backend: mjlab
+device: cuda
+seed: 42
+checkpoint_path: null
+checkpoint_load_mode: eval
+src_checkpoint: ???
+output_path: ???
+
+app:
+  headless: true
+  enable_cameras: false
+
+defaults:
+  - task: tracking-base-l0
+  - algo: mimic_lite_ppo
+  - /algo/ppo/module: ppo_roa_student
+  - override /task/motion: l0/filtered_v1
+  - _self_
+
+algo:
+  pace_enabled: false
+
+task:
+  num_envs: 16

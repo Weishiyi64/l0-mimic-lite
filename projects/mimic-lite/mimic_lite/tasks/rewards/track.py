@@ -77,6 +77,129 @@ def _axis_quaternion(angle: torch.Tensor, axis: int) -> torch.Tensor:
     return quaternion
 
 
+# Same XML offsets as l0_hand_endpoint / l0_head_ori. Used to FK the three
+# hybrid links that motion npz files do not store.
+L0_HYBRID_PRIV_BODY_NAMES = (
+    "left_elbow_roll_link",
+    "right_elbow_roll_link",
+    "neck_roll_link",
+)
+L0_HYBRID_ARM_JOINT_NAMES = (
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "left_elbow_roll_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+    "right_elbow_roll_joint",
+)
+L0_HYBRID_NECK_JOINT_NAMES = (
+    "neck_yaw_joint",
+    "neck_pitch_joint",
+    "neck_roll_joint",
+)
+
+
+def fk_l0_elbow_roll_pose(
+    root_pos_w: torch.Tensor,
+    root_quat_w: torch.Tensor,
+    arm_joints: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Elbow-roll poses from the existing hand-endpoint kinematic chain."""
+    if arm_joints.shape[-2:] != (2, 3):
+        raise ValueError(f"arm_joints must end with (2, 3), got {tuple(arm_joints.shape)}")
+    dtype = root_pos_w.dtype
+    device = root_pos_w.device
+    batch_shape = root_pos_w.shape[:-1]
+    root_quat_sides = root_quat_w.unsqueeze(-2).expand(*batch_shape, 2, 4)
+    shoulder_pos_root = torch.tensor(
+        [[0.0, 0.093516, 0.13032], [0.0, -0.093516, 0.13032]],
+        device=device,
+        dtype=dtype,
+    ).expand(*batch_shape, 2, 3)
+    shoulder_quat_root = torch.tensor(
+        [
+            [0.9925459137065508, -0.1218712812127138, 0.0, 0.0],
+            [0.9925459137065508, 0.1218712812127138, 0.0, 0.0],
+        ],
+        device=device,
+        dtype=dtype,
+    ).expand(*batch_shape, 2, 4)
+    shoulder_roll_offset = torch.tensor(
+        [[0.0, 0.0499, 0.0], [0.0, -0.0499, 0.0]],
+        device=device,
+        dtype=dtype,
+    ).expand(*batch_shape, 2, 3)
+    elbow_offset = torch.tensor(
+        [[0.0, 0.065, 0.0], [0.0, -0.065, 0.0]],
+        device=device,
+        dtype=dtype,
+    ).expand(*batch_shape, 2, 3)
+
+    shoulder_pos_w = root_pos_w.unsqueeze(-2) + quat_rotate(
+        root_quat_sides, shoulder_pos_root
+    )
+    shoulder_quat_w = quat_mul(root_quat_sides, shoulder_quat_root)
+    shoulder_quat_w = quat_mul(
+        shoulder_quat_w, _axis_quaternion(arm_joints[..., 0], axis=1)
+    )
+    shoulder_roll_pos_w = shoulder_pos_w + quat_rotate(
+        shoulder_quat_w, shoulder_roll_offset
+    )
+    shoulder_roll_quat_w = quat_mul(
+        shoulder_quat_w, _axis_quaternion(arm_joints[..., 1], axis=0)
+    )
+    elbow_pos_w = shoulder_roll_pos_w + quat_rotate(
+        shoulder_roll_quat_w, elbow_offset
+    )
+    elbow_quat_w = quat_mul(
+        shoulder_roll_quat_w, _axis_quaternion(arm_joints[..., 2], axis=0)
+    )
+    return elbow_pos_w, elbow_quat_w
+
+
+def fk_l0_neck_roll_pose(
+    root_pos_w: torch.Tensor,
+    root_quat_w: torch.Tensor,
+    neck_joints: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Neck-roll pose from the existing head-orientation yaw/pitch/roll chain."""
+    if neck_joints.shape[-1] != 3:
+        raise ValueError(f"neck_joints must end with 3, got {tuple(neck_joints.shape)}")
+    dtype = root_pos_w.dtype
+    device = root_pos_w.device
+    yaw = _axis_quaternion(neck_joints[..., 0], axis=2)
+    pitch = _axis_quaternion(neck_joints[..., 1], axis=1)
+    roll = _axis_quaternion(neck_joints[..., 2], axis=0)
+    yaw_quat = quat_mul(root_quat_w, yaw)
+    pitch_quat = quat_mul(yaw_quat, pitch)
+    neck_quat_w = quat_mul(pitch_quat, roll)
+    yaw_offset = torch.tensor([0.0, 0.0, 0.17767], device=device, dtype=dtype)
+    pitch_offset = torch.tensor([0.0, 0.0, 0.025], device=device, dtype=dtype)
+    roll_offset = torch.tensor([0.0, 0.0, 0.048], device=device, dtype=dtype)
+    neck_pos_w = root_pos_w + quat_rotate(root_quat_w, yaw_offset.expand_as(root_pos_w))
+    neck_pos_w = neck_pos_w + quat_rotate(yaw_quat, pitch_offset.expand_as(root_pos_w))
+    neck_pos_w = neck_pos_w + quat_rotate(pitch_quat, roll_offset.expand_as(root_pos_w))
+    return neck_pos_w, neck_quat_w
+
+
+def fk_l0_hybrid_priv_bodies(
+    root_pos_w: torch.Tensor,
+    root_quat_w: torch.Tensor,
+    arm_joints: torch.Tensor,
+    neck_joints: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """World poses for left elbow, right elbow, and neck roll."""
+    elbow_pos_w, elbow_quat_w = fk_l0_elbow_roll_pose(
+        root_pos_w, root_quat_w, arm_joints
+    )
+    neck_pos_w, neck_quat_w = fk_l0_neck_roll_pose(
+        root_pos_w, root_quat_w, neck_joints
+    )
+    pos_w = torch.cat((elbow_pos_w, neck_pos_w.unsqueeze(-2)), dim=-2)
+    quat_w = torch.cat((elbow_quat_w, neck_quat_w.unsqueeze(-2)), dim=-2)
+    return pos_w, quat_w
+
+
 def _select_tracking_body_names(
     command_manager: RobotTracking,
     body_names: List[str] | str,
@@ -251,15 +374,11 @@ class l0_head_ori_exp(TrackReward, namespace="mimic_lite"):
         neck_joint_pos = self.command_manager.ref_joint_pos[
             :, self.neck_joint_indices_tracking
         ]
-        yaw = _axis_quaternion(neck_joint_pos[:, 0], axis=2)
-        pitch = _axis_quaternion(neck_joint_pos[:, 1], axis=1)
-        roll = _axis_quaternion(neck_joint_pos[:, 2], axis=0)
-        head_quat_root = quat_mul(quat_mul(yaw, pitch), roll)
-        ref_root_quat_w = self.command_manager.ref_root_quat_future_w[
-            :, self.command_manager.reward_current_step_index
-        ]
-        target_head_quat_w = quat_mul(
-            ref_root_quat_w, head_quat_root
+        ref_step = self.command_manager.reward_current_step_index
+        _, target_head_quat_w = fk_l0_neck_roll_pose(
+            self.command_manager.ref_root_pos_future_w[:, ref_step],
+            self.command_manager.ref_root_quat_future_w[:, ref_step],
+            neck_joint_pos,
         )
         robot_head_quat_w = self.command_manager.asset.data.body_link_quat_w[
             :, self.body_index_asset
@@ -349,43 +468,14 @@ class _l0_hand_endpoint_tracking(TrackReward, namespace="mimic_lite"):
             :, self.arm_joint_indices_tracking
         ].reshape(-1, 2, 3)
         ref_step = self.command_manager.reward_current_step_index
-        root_pos_w = self.command_manager.ref_root_pos_future_w[:, ref_step]
-        root_quat_w = self.command_manager.ref_root_quat_future_w[:, ref_step]
-        num_envs = root_pos_w.shape[0]
-        root_quat_w_sides = root_quat_w[:, None].expand(-1, 2, -1)
-        shoulder_pos_root = self.shoulder_pos_root[None].expand(num_envs, -1, -1)
-        shoulder_quat_root = self.shoulder_quat_root[None].expand(
-            num_envs, -1, -1
-        )
-        shoulder_roll_offset = self.shoulder_roll_offset[None].expand(
-            num_envs, -1, -1
-        )
-        elbow_offset = self.elbow_offset[None].expand(num_envs, -1, -1)
-        endpoint_offset = self.endpoint_offset[None].expand(num_envs, -1, -1)
-
-        shoulder_pos_w = root_pos_w[:, None] + quat_rotate(
-            root_quat_w_sides, shoulder_pos_root
-        )
-        shoulder_quat_w = quat_mul(root_quat_w_sides, shoulder_quat_root)
-        shoulder_quat_w = quat_mul(
-            shoulder_quat_w, _axis_quaternion(arm_pos[..., 0], axis=1)
-        )
-
-        shoulder_roll_pos_w = shoulder_pos_w + quat_rotate(
-            shoulder_quat_w, shoulder_roll_offset
-        )
-        shoulder_roll_quat_w = quat_mul(
-            shoulder_quat_w, _axis_quaternion(arm_pos[..., 1], axis=0)
-        )
-
-        elbow_pos_w = shoulder_roll_pos_w + quat_rotate(
-            shoulder_roll_quat_w, elbow_offset
-        )
-        elbow_quat_w = quat_mul(
-            shoulder_roll_quat_w, _axis_quaternion(arm_pos[..., 2], axis=0)
+        elbow_pos_w, elbow_quat_w = fk_l0_elbow_roll_pose(
+            self.command_manager.ref_root_pos_future_w[:, ref_step],
+            self.command_manager.ref_root_quat_future_w[:, ref_step],
+            arm_pos,
         )
         endpoint_pos_w = elbow_pos_w + quat_rotate(
-            elbow_quat_w, endpoint_offset
+            elbow_quat_w,
+            self.endpoint_offset[None].expand(elbow_quat_w.shape[0], -1, -1),
         )
         return endpoint_pos_w, elbow_quat_w
 

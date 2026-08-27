@@ -5,6 +5,7 @@ import time
 import os
 import datetime
 import imageio.v2 as imageio
+from collections import OrderedDict
 
 from termcolor import colored
 from omegaconf import OmegaConf, DictConfig
@@ -13,6 +14,35 @@ from active_adaptation.utils.wandb import parse_checkpoint, CheckpointBase
 from active_adaptation.utils.profiling import ScopedTimer
 
 import active_adaptation
+
+
+_CHECKPOINT_LOAD_MODES = {"transfer", "resume", "eval"}
+_TRAINING_STATE_KEYS = {"last_iter", "optimizer_state", "pace_state"}
+
+
+def prepare_policy_checkpoint(
+    checkpoint_state: dict,
+    load_mode: str,
+) -> dict:
+    """Validate and filter a policy checkpoint for the requested load mode."""
+    if load_mode not in _CHECKPOINT_LOAD_MODES:
+        choices = ", ".join(sorted(_CHECKPOINT_LOAD_MODES))
+        raise ValueError(
+            f"checkpoint_load_mode must be one of {choices}; got {load_mode!r}"
+        )
+    if "policy" not in checkpoint_state:
+        raise KeyError("Checkpoint is missing required 'policy' state")
+
+    policy_state = checkpoint_state["policy"]
+    if not isinstance(policy_state, dict):
+        raise TypeError("Checkpoint 'policy' state must be a mapping")
+    if load_mode == "resume":
+        return policy_state
+    return OrderedDict(
+        (key, value)
+        for key, value in policy_state.items()
+        if key not in _TRAINING_STATE_KEYS
+    )
 
 class Every:
     def __init__(self, func, steps):
@@ -89,9 +119,12 @@ def make_env_policy(cfg: DictConfig, checkpoint: CheckpointBase | None = None):
         env=env
     )
     
-    if "policy" in state_dict.keys():
+    if checkpoint_path is not None:
+        load_mode = str(cfg.get("checkpoint_load_mode", "resume"))
+        policy_state = prepare_policy_checkpoint(state_dict, load_mode)
         print(colored("[Info]: Load policy from checkpoint.", "green"))
-        policy.load_state_dict(state_dict["policy"])
+        print(colored(f"[Info]: Checkpoint load mode: {load_mode}.", "green"))
+        policy.load_state_dict(policy_state)
     
     if hasattr(policy, "make_tensordict_primer"):
         primer = policy.make_tensordict_primer()

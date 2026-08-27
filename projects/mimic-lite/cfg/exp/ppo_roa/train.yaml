@@ -4,12 +4,13 @@ defaults:
   - /algo/ppo_roa/module: axell_unified
   - override /algo: ppo_roa_train
 
-total_iters: 4000
+total_iters: 8500
 checkpoint_interval: 1000
 upload_interval: 1000
 
 algo:
   freeze_vecnorm: false
+  # Additive: teacher encoder is policy + command + priv, not priv alone.
   teacher_use_priv: true
   opt: muon
   grad_sync_mode: ddp

@@ -307,6 +307,46 @@ def _compute_body_diff_obs(
     )
 
 
+def _finite_diff_lin_vel(
+    pos: torch.Tensor, future_steps: torch.Tensor, dt: float
+) -> torch.Tensor:
+    vel = torch.zeros_like(pos)
+    steps = [int(step) for step in future_steps.tolist()]
+    index_by_step = {step: i for i, step in enumerate(steps)}
+    for i, step in enumerate(steps):
+        if step + 1 in index_by_step:
+            j = index_by_step[step + 1]
+            vel[:, i] = (pos[:, j] - pos[:, i]) / dt
+        elif step - 1 in index_by_step:
+            j = index_by_step[step - 1]
+            vel[:, i] = (pos[:, i] - pos[:, j]) / dt
+    return vel
+
+
+def _finite_diff_ang_vel(
+    quat: torch.Tensor, future_steps: torch.Tensor, dt: float
+) -> torch.Tensor:
+    ang_vel = torch.zeros(*quat.shape[:-1], 3, device=quat.device, dtype=quat.dtype)
+    steps = [int(step) for step in future_steps.tolist()]
+    index_by_step = {step: i for i, step in enumerate(steps)}
+    for i, step in enumerate(steps):
+        if step + 1 in index_by_step:
+            j = index_by_step[step + 1]
+            q0, q1 = quat[:, i], quat[:, j]
+        elif step - 1 in index_by_step:
+            j = index_by_step[step - 1]
+            q0, q1 = quat[:, j], quat[:, i]
+        else:
+            continue
+        q_rel = quat_mul(quat_conjugate(q0), q1)
+        q_rel = torch.where(q_rel[..., :1] < 0.0, -q_rel, q_rel)
+        xyz = q_rel[..., 1:]
+        xyz_norm = xyz.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+        angle = 2.0 * torch.atan2(xyz_norm, q_rel[..., :1].clamp(-1.0, 1.0))
+        ang_vel[:, i] = (xyz / xyz_norm) * (angle / dt)
+    return ang_vel
+
+
 @dataclass
 class VizCfg:
     mode: Literal["ghost", "frames"] = "ghost"
@@ -1146,7 +1186,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         upper_position_sigma: float = 0.35,
         lower_tracking_score_threshold: float = 0.75,
         lower_position_sigma: float = 0.25,
-        root_position_score_threshold: float = 0.75,
+        root_position_score_threshold: float | None = 0.75,
         root_position_sigma: float = 0.30,
         root_orientation_score_threshold: float = 0.75,
         root_orientation_sigma: float = 0.40,
@@ -1292,6 +1332,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         # Upper/lower/root-pos/root-ori score sums, sample count, and
         # non-timeout failures/episodes.
         self._curriculum_window = torch.zeros(7, device=self.device, dtype=torch.float64)
+        self._setup_hybrid_upper_bodies()
 
         num_random = len(self.random_joint_names)
         self._random_prev_goal = torch.zeros(self.num_envs, num_random, device=self.device)
@@ -1481,11 +1522,136 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
 
     def _refresh_future_buffers(self):
         super()._refresh_future_buffers()
-        if self.use_motion_upper_body:
+        if not self.use_motion_upper_body:
+            random_pos, random_vel = self._evaluate_random_trajectory()
+            self.ref_joint_pos_future_[..., self.random_joint_indices_tracking] = random_pos
+            self.ref_joint_vel_future_[..., self.random_joint_indices_tracking] = random_vel
+        self._refresh_hybrid_upper_body_obs()
+
+    def _setup_hybrid_upper_bodies(self) -> None:
+        from mimic_lite.tasks.rewards.track import (
+            L0_HYBRID_ARM_JOINT_NAMES,
+            L0_HYBRID_NECK_JOINT_NAMES,
+            L0_HYBRID_PRIV_BODY_NAMES,
+        )
+
+        missing_joints = [
+            name
+            for name in (*L0_HYBRID_ARM_JOINT_NAMES, *L0_HYBRID_NECK_JOINT_NAMES)
+            if name not in self.tracking_joint_names
+        ]
+        if missing_joints:
+            raise ValueError(
+                "Hybrid upper-body FK requires tracking joints "
+                f"{missing_joints}"
+            )
+        body_indices, matched_body_names = find_bodies(
+            self.asset, list(L0_HYBRID_PRIV_BODY_NAMES)
+        )
+        name_to_index = dict(zip(matched_body_names, body_indices))
+        missing_bodies = [
+            name for name in L0_HYBRID_PRIV_BODY_NAMES if name not in name_to_index
+        ]
+        if missing_bodies:
+            raise ValueError(
+                "Hybrid upper-body FK expected "
+                f"{L0_HYBRID_PRIV_BODY_NAMES}, missing {missing_bodies}"
+            )
+        self.hybrid_upper_body_names = list(L0_HYBRID_PRIV_BODY_NAMES)
+        self.hybrid_upper_body_indices_asset = [
+            name_to_index[name] for name in L0_HYBRID_PRIV_BODY_NAMES
+        ]
+        self.hybrid_arm_joint_indices_tracking = torch.tensor(
+            [self.tracking_joint_names.index(name) for name in L0_HYBRID_ARM_JOINT_NAMES],
+            dtype=torch.long,
+            device=self.device,
+        )
+        self.hybrid_neck_joint_indices_tracking = torch.tensor(
+            [self.tracking_joint_names.index(name) for name in L0_HYBRID_NECK_JOINT_NAMES],
+            dtype=torch.long,
+            device=self.device,
+        )
+        if self.env.backend == "mjlab":
+            indexing = self.asset.data.indexing
+            hybrid_idx = torch.as_tensor(
+                self.hybrid_upper_body_indices_asset,
+                dtype=torch.long,
+                device=indexing.body_ids.device,
+            )
+            self._mjlab_hybrid_body_ids = torch.index_select(
+                indexing.body_ids, 0, hybrid_idx
+            )
+
+    def _read_hybrid_upper_robot_state(self) -> None:
+        if self.env.backend == "mjlab":
+            sim_data = self.asset.data.data
+            body_ids = self._mjlab_hybrid_body_ids
+            body_cvel = sim_data.cvel[:, body_ids]
+            self.robot_hybrid_upper_body_pos_w = sim_data.xpos[:, body_ids]
+            self.robot_hybrid_upper_body_quat_w = sim_data.xquat[:, body_ids]
+            self.robot_hybrid_upper_body_lin_vel_w = body_cvel[..., 3:6]
+            self.robot_hybrid_upper_body_ang_vel_w = body_cvel[..., 0:3]
             return
-        random_pos, random_vel = self._evaluate_random_trajectory()
-        self.ref_joint_pos_future_[..., self.random_joint_indices_tracking] = random_pos
-        self.ref_joint_vel_future_[..., self.random_joint_indices_tracking] = random_vel
+        indices = self.hybrid_upper_body_indices_asset
+        self.robot_hybrid_upper_body_pos_w = self.asset.data.body_link_pos_w[:, indices]
+        self.robot_hybrid_upper_body_quat_w = self.asset.data.body_link_quat_w[:, indices]
+        self.robot_hybrid_upper_body_lin_vel_w = self.asset.data.body_com_lin_vel_w[
+            :, indices
+        ]
+        self.robot_hybrid_upper_body_ang_vel_w = self.asset.data.body_com_ang_vel_w[
+            :, indices
+        ]
+
+    def _read_current_robot_state(self):
+        super()._read_current_robot_state()
+        self._read_hybrid_upper_robot_state()
+
+    def _refresh_hybrid_upper_body_obs(self) -> None:
+        from mimic_lite.tasks.rewards.track import fk_l0_hybrid_priv_bodies
+
+        arm_joints = self.ref_joint_pos_future_[
+            ..., self.hybrid_arm_joint_indices_tracking
+        ].reshape(*self.ref_joint_pos_future_.shape[:2], 2, 3)
+        neck_joints = self.ref_joint_pos_future_[
+            ..., self.hybrid_neck_joint_indices_tracking
+        ]
+        (
+            self.ref_hybrid_upper_body_pos_future_w,
+            self.ref_hybrid_upper_body_quat_future_w,
+        ) = fk_l0_hybrid_priv_bodies(
+            self.ref_root_pos_future_w,
+            self.ref_root_quat_future_w,
+            arm_joints,
+            neck_joints,
+        )
+        dt = float(self.env.step_dt)
+        self.ref_hybrid_upper_body_lin_vel_future_w = _finite_diff_lin_vel(
+            self.ref_hybrid_upper_body_pos_future_w, self.future_steps, dt
+        )
+        self.ref_hybrid_upper_body_ang_vel_future_w = _finite_diff_ang_vel(
+            self.ref_hybrid_upper_body_quat_future_w, self.future_steps, dt
+        )
+        (
+            self.diff_hybrid_upper_body_pos_future_local,
+            self.diff_hybrid_upper_body_ori_future_local_matrix,
+        ) = _compute_body_diff_obs(
+            self.ref_anchor_pos_future_w[:, self.obs_current_step_index],
+            self.ref_anchor_quat_future_w[:, self.obs_current_step_index],
+            self.robot_anchor_pos_w,
+            self.robot_anchor_quat_w,
+            self.ref_hybrid_upper_body_pos_future_w[:, self.diff_future_step_indices],
+            self.ref_hybrid_upper_body_quat_future_w[:, self.diff_future_step_indices],
+            self.robot_hybrid_upper_body_pos_w,
+            self.robot_hybrid_upper_body_quat_w,
+        )
+        self.diff_hybrid_upper_body_lin_vel_future = (
+            self.ref_hybrid_upper_body_lin_vel_future_w[:, self.diff_future_step_indices]
+            - self.robot_hybrid_upper_body_lin_vel_w.unsqueeze(1)
+        )
+        self.diff_hybrid_upper_body_ang_vel_future = (
+            self.ref_hybrid_upper_body_ang_vel_future_w[:, self.diff_future_step_indices]
+            - self.robot_hybrid_upper_body_ang_vel_w.unsqueeze(1)
+        )
 
     def _advance_random_trajectory(self) -> None:
         self._random_elapsed += 1
@@ -1605,7 +1771,10 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         passed = (
             upper_score >= self.upper_position_score_threshold
             and lower_score >= self.lower_tracking_score_threshold
-            and root_position_score >= self.root_position_score_threshold
+            and (
+                self.root_position_score_threshold is None
+                or root_position_score >= self.root_position_score_threshold
+            )
             and root_orientation_score >= self.root_orientation_score_threshold
             and failure_rate <= self.non_timeout_failure_rate_threshold
         )
@@ -1631,6 +1800,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                 f" alpha_pos={self.position_scale:.2f}"
                 f" upper={upper_score:.3f}"
                 f" lower={lower_score:.3f} root_pos={root_position_score:.3f}"
+                f"{'(ungated)' if self.root_position_score_threshold is None else ''}"
                 f" root_ori={root_orientation_score:.3f} failures={failure_rate:.3f}"
             )
 

@@ -13,6 +13,7 @@ app:
 
 seed: 42
 checkpoint_path: null
+checkpoint_load_mode: eval
 export_policy: false
 export_only: false
 render_seconds: 0

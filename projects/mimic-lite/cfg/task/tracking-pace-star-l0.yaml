@@ -19,7 +19,7 @@ command:
   stage2_upper_position_scale: null
 
 # Stage-II mastery must reject collapsed policies without reintroducing a
-# world-frame XY lock.  Root Z is compared directly to the reference while
+# world-frame XY lock. Root Z is compared directly to the reference while
 # orientation and local-body gates are tightened relative to the base task.
 termination:
   root_z_error:

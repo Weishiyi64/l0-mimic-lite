@@ -1,0 +1,13 @@
+# @package algo
+
+# Deployable twin of the PPO-ROA student (cfg/algo/ppo_roa/module/axell_unified).
+# Used to load the last 3-stage ROA checkpoint into mimic_lite_ppo for
+# stratification and the current PACE/STAR Stage-II recipe.
+encoder_in_keys: [policy, command_short]
+use_actor_encoder: true
+encoder_hidden_dims: [512, 512]
+latent_dim: 256
+actor_in_keys: [policy]
+actor_hidden_dims: [1024, 512, 512]
+critic_hidden_dims: [1024, 512, 512]
+in_keys: [command, command_short, policy, priv]

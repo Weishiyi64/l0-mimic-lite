@@ -44,6 +44,9 @@ algo:
   # The first retention gate is PACE-only. STAR is enabled only after the
   # corrected optimizer retains mastered clips and improves the hard panel.
   star_enabled: false
+  # A direct Stage-I -> Stage-II run may set star_enabled=true and keep STAR
+  # inactive for an initial PACE stabilization window.
+  star_start_update: 0
   star_topk_ratio: 0.10
   star_resample_ratio: 0.10
 
