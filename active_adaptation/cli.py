@@ -116,7 +116,7 @@ def aa_list_tasks():
     """
     List task names from YAML files under cfg/task in active-adaptation and in
     all projects from projects.json. Task names preserve the directory prefix
-    (e.g. "G1/G1LocoFlat" instead of "G1LocoFlat").
+    (e.g. "tracking-base-l0" instead of a nested loco task).
     """
     repo_root = Path(__file__).resolve().parents[1]
     task_dirs: list[tuple[str, Path]] = []
@@ -160,7 +160,7 @@ def aa_recent_commands(n: int = 5):
         action="append",
         default=[],
         metavar="NAME",
-        help="Filter by script name (e.g. train_ppo, eval_run). Can be given multiple times (OR).",
+        help="Filter by script name (e.g. train, play, eval). Can be given multiple times (OR).",
     )
     args = parser.parse_args()
     n = max(1, args.num)

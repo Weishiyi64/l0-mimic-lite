@@ -56,11 +56,6 @@ aa-list-tasks = "active_adaptation.cli:aa_list_tasks"
 aa-pull = "active_adaptation.cli:aa_pull"
 aa-recent-commands = "active_adaptation.cli:aa_recent_commands"
 
-[project.entry-points."active_adaptation.projects"]
-facet = "projects.facet"
-mimic = "projects.mimic"
-metamorph = "projects.metamorph"
-
 [[tool.uv.index]]
 name = "nvidia"
 url = "https://pypi.nvidia.com/"
@@ -76,10 +71,6 @@ isaaclab = { index = "nvidia" }
 [tool.setuptools.packages]
 find = { where = ["."], include = [
     "active_adaptation*",
-    "scripts*",
-    "projects.facet*",
-    "projects.mimic*",
-    "projects.metamorph*"
     ] }
 
 [tool.setuptools.package-data]

@@ -115,9 +115,9 @@ if is_distributed():
     builtins.print = _ranked_print
 
 
-CONFIG_PATH = Path(__file__).parent.parent / "cfg"
+CONFIG_PATH = Path(__file__).parent.parent / "projects" / "mimic-lite" / "cfg"
 ASSET_PATH = Path(__file__).parent / "assets"
-SCRIPT_PATH = Path(__file__).parent.parent / "scripts"
+SCRIPT_PATH = Path(__file__).parent.parent / "projects" / "mimic-lite" / "scripts"
 ROBOT_MODEL_DIR = CACHE_DIR / "aa-robot-models"
 
 
