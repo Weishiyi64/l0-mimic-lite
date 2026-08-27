@@ -10,7 +10,6 @@ upload_interval: 1000
 
 algo:
   freeze_vecnorm: false
-  # Additive: teacher encoder is policy + command + priv, not priv alone.
   teacher_use_priv: true
   opt: muon
   grad_sync_mode: ddp

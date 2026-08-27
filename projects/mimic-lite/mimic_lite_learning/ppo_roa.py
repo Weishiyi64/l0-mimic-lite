@@ -221,12 +221,9 @@ class PPOROA(PPOBase):
         critic_in_keys = [OBS_PRIV_KEY, OBS_KEY, CMD_KEY]
 
         latent_dim = self.cfg.latent_dim
-        # Student already sees proprio + command_short. Priv must be extra
-        # information for the teacher, not a replacement for command: command
-        # carries the future joint targets used by L0 upper-body curriculum.
-        encoder_teacher_in_keys = [OBS_KEY, CMD_KEY]
-        if self.cfg.teacher_use_priv:
-            encoder_teacher_in_keys = [OBS_KEY, CMD_KEY, OBS_PRIV_KEY]
+        encoder_teacher_in_keys = (
+            [OBS_PRIV_KEY] if self.cfg.teacher_use_priv else [OBS_KEY, CMD_KEY]
+        )
         self.encoder_teacher = Seq(
             CatTensors(
                 encoder_teacher_in_keys,
