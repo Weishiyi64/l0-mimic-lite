@@ -15,8 +15,6 @@ def classify_clip_role(
     completion_threshold: float,
     foot_endpoint_error: float,
     foot_endpoint_error_threshold: float,
-    root_xy_error: float | None = None,
-    root_xy_error_threshold: float | None = None,
 ) -> tuple[str, list[str]]:
     """Classify a clip and expose every failed mastery gate."""
     if not math.isfinite(completion_rate) or not 0.0 <= completion_rate <= 1.0:
@@ -33,20 +31,6 @@ def classify_clip_role(
         or foot_endpoint_error_threshold <= 0.0
     ):
         raise ValueError("foot_endpoint_error_threshold must be positive")
-    if (root_xy_error is None) != (root_xy_error_threshold is None):
-        raise ValueError(
-            "root_xy_error and root_xy_error_threshold must be configured together"
-        )
-    if root_xy_error is not None:
-        if not math.isfinite(root_xy_error) or root_xy_error < 0.0:
-            raise ValueError("root_xy_error must be non-negative")
-        assert root_xy_error_threshold is not None
-        if (
-            not math.isfinite(root_xy_error_threshold)
-            or root_xy_error_threshold <= 0.0
-        ):
-            raise ValueError("root_xy_error_threshold must be positive")
-
     rejection_reasons = []
     if completion_rate < completion_threshold:
         rejection_reasons.append("completion_rate")
@@ -54,12 +38,6 @@ def classify_clip_role(
     # on the configured boundary is not considered mastered.
     if foot_endpoint_error >= foot_endpoint_error_threshold:
         rejection_reasons.append("foot_endpoint_error")
-    if (
-        root_xy_error is not None
-        and root_xy_error_threshold is not None
-        and root_xy_error >= root_xy_error_threshold
-    ):
-        rejection_reasons.append("root_xy_error")
     role = "challenging" if rejection_reasons else "mastered"
     return role, rejection_reasons
 

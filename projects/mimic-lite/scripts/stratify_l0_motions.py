@@ -43,7 +43,6 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
     foot_error_threshold = float(
         cfg.mastered_foot_endpoint_error_threshold
     )
-    root_xy_error_threshold = float(cfg.mastered_root_xy_error_threshold)
     clip_seconds = float(cfg.stratify_clip_seconds)
     if trials <= 0:
         raise ValueError("stratify_trials must be positive")
@@ -53,8 +52,6 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
         raise ValueError(
             "mastered_foot_endpoint_error_threshold must be positive"
         )
-    if root_xy_error_threshold <= 0.0:
-        raise ValueError("mastered_root_xy_error_threshold must be positive")
     if clip_seconds <= 0.0:
         raise ValueError("stratify_clip_seconds must be positive")
 
@@ -105,21 +102,11 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
     foot_body_indices = [
         tracking_body_names.index(name) for name in foot_body_names
     ]
-    root_body_name = str(cfg.stratify_root_body_name)
-    if root_body_name not in tracking_body_names:
-        raise ValueError(
-            "stratify_root_body_name is absent from tracking bodies: "
-            f"{root_body_name}"
-        )
-    root_body_index = tracking_body_names.index(root_body_name)
-
     assignments = torch.arange(num_clips).repeat_interleave(trials)
     successes = torch.zeros(num_clips, dtype=torch.long)
     attempts = torch.zeros_like(successes)
     foot_squared_error_sums = torch.zeros(num_clips, dtype=torch.float64)
     foot_error_samples = torch.zeros(num_clips, dtype=torch.long)
-    root_xy_squared_error_sums = torch.zeros(num_clips, dtype=torch.float64)
-    root_xy_error_samples = torch.zeros(num_clips, dtype=torch.long)
     termination_counts: dict[str, torch.Tensor] = {}
     rollout_policy = policy.get_rollout_policy("eval")
     num_envs = int(env.num_envs)
@@ -164,12 +151,6 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
             batch_foot_error_samples = torch.zeros(
                 num_envs, dtype=torch.long, device=env.device
             )
-            batch_root_xy_squared_error_sum = torch.zeros(
-                num_envs, dtype=torch.float64, device=env.device
-            )
-            batch_root_xy_error_samples = torch.zeros(
-                num_envs, dtype=torch.long, device=env.device
-            )
             batch_termination_flags: dict[str, torch.Tensor] = {}
             max_steps = int((batch_ends - batch_starts).max().item()) + 2
 
@@ -182,14 +163,6 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
                     current_foot_error.double().square() * active
                 )
                 batch_foot_error_samples += active.long()
-                current_root_xy_error = (
-                    command.ref_body_pos_w[:, root_body_index, :2]
-                    - command.robot_body_link_pos_w[:, root_body_index, :2]
-                ).norm(dim=-1)
-                batch_root_xy_squared_error_sum += (
-                    current_root_xy_error.double().square() * active
-                )
-                batch_root_xy_error_samples += active.long()
                 carry = rollout_policy(carry)
                 td, carry = env.step_and_maybe_reset(carry)
                 done = td["next", "done"].squeeze(-1)
@@ -229,16 +202,6 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
                 valid_clip_ids,
                 batch_foot_error_samples[:valid_count].cpu(),
             )
-            root_xy_squared_error_sums.scatter_add_(
-                0,
-                valid_clip_ids,
-                batch_root_xy_squared_error_sum[:valid_count].cpu(),
-            )
-            root_xy_error_samples.scatter_add_(
-                0,
-                valid_clip_ids,
-                batch_root_xy_error_samples[:valid_count].cpu(),
-            )
             for name, flags in batch_termination_flags.items():
                 counts = termination_counts.setdefault(
                     name, torch.zeros(num_clips, dtype=torch.long)
@@ -252,22 +215,15 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
     foot_endpoint_error = torch.sqrt(
         foot_squared_error_sums / foot_error_samples.clamp_min(1)
     )
-    root_xy_error = torch.sqrt(
-        root_xy_squared_error_sums / root_xy_error_samples.clamp_min(1)
-    )
     role_results = [
         classify_clip_role(
             float(rate),
             threshold,
             float(error),
             foot_error_threshold,
-            float(root_error),
-            root_xy_error_threshold,
         )
-        for rate, error, root_error in zip(
-            completion.tolist(),
-            foot_endpoint_error.tolist(),
-            root_xy_error.tolist(),
+        for rate, error in zip(
+            completion.tolist(), foot_endpoint_error.tolist()
         )
     ]
     mastered = [
@@ -300,7 +256,6 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
             "foot_endpoint_error_rms": float(
                 foot_endpoint_error[clip_id].item()
             ),
-            "root_xy_error_rms": float(root_xy_error[clip_id].item()),
             "mastery_rejection_reasons": role_results[clip_id][1],
             "termination_counts": {
                 name: int(counts[clip_id].item())
@@ -316,9 +271,7 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
         "trials": trials,
         "mastered_completion_threshold": threshold,
         "mastered_foot_endpoint_error_threshold": foot_error_threshold,
-        "mastered_root_xy_error_threshold": root_xy_error_threshold,
         "foot_endpoint_body_names": foot_body_names,
-        "root_body_name": root_body_name,
         "stage1_upper_position_scale": float(cfg.stage1_upper_position_scale),
         "target_fps": target_fps,
         "clip_seconds": clip_seconds,

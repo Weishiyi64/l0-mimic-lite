@@ -14,8 +14,8 @@ task:
   command:
     # 70% challenging acquisition + 30% mastered-policy consolidation.
     acquisition_fraction: 0.7
-    # Half of hard-clip sampling remains balanced across completion, foot, and
-    # root-XY rejection reasons; half follows online failure difficulty.
+    # Half of hard-clip sampling remains balanced across completion and foot
+    # rejection reasons; half follows online failure difficulty.
     difficulty_uniform_ratio: 0.5
   reward:
     loco:

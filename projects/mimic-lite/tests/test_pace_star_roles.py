@@ -122,15 +122,14 @@ class PaceStarRoleTests(unittest.TestCase):
                 "c", 2, "c", 0, 10, "challenging", ("foot_endpoint_error",)
             ),
             pace_star_roles.MotionClip(
-                "d", 3, "d", 0, 10, "challenging", ("root_xy_error",)
+                "d", 3, "d", 0, 10, "challenging", ("completion_rate",)
             ),
         ]
 
         weights = pace_star_roles.reason_balanced_clip_weights(clips)
 
-        self.assertAlmostEqual(weights[0], 1.0 / 3.0)
-        self.assertAlmostEqual(weights[1] + weights[2], 1.0 / 3.0)
-        self.assertAlmostEqual(weights[3], 1.0 / 3.0)
+        self.assertAlmostEqual(weights[0] + weights[3], 0.5)
+        self.assertAlmostEqual(weights[1] + weights[2], 0.5)
 
 
 if __name__ == "__main__":
