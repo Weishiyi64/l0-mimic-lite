@@ -9,7 +9,11 @@ from any4hdmi.dataset.full import FullMotionDataset
 
 from mimic_lite.tasks.command import HybridRandomJointTracking
 from mimic_lite.tasks.multi_dataset import WeightedMultiMotionDataset
-from mimic_lite.tasks.pace_star_roles import MotionClip, validate_role_payload
+from mimic_lite.tasks.pace_star_roles import (
+    MotionClip,
+    reason_balanced_clip_weights,
+    validate_role_payload,
+)
 
 
 class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
@@ -51,8 +55,8 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             raise ValueError("difficulty_bin_steps must be positive")
         if not 0.0 < difficulty_ema_alpha <= 1.0:
             raise ValueError("difficulty_ema_alpha must be in (0, 1]")
-        if difficulty_uniform_ratio <= 0.0:
-            raise ValueError("difficulty_uniform_ratio must be positive")
+        if not 0.0 < difficulty_uniform_ratio <= 1.0:
+            raise ValueError("difficulty_uniform_ratio must be in (0, 1]")
 
         self.motion_role_path = motion_role_path
         self.acquisition_fraction = float(acquisition_fraction)
@@ -183,7 +187,13 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         challenging = self._clip_tensor(
             [clip for clip in clips if clip.role == "challenging"]
         )
-        self._configure_role_clips(mastered, challenging)
+        self._configure_role_clips(
+            mastered,
+            challenging,
+            reason_balanced_clip_weights(
+                [clip for clip in clips if clip.role == "challenging"]
+            ),
+        )
 
     def _clip_tensor(self, clips: list[MotionClip]) -> torch.Tensor:
         return torch.tensor(
@@ -199,6 +209,7 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         self,
         mastered_clips: torch.Tensor,
         challenging_clips: torch.Tensor,
+        challenging_clip_weights: Sequence[float] | None = None,
     ) -> None:
         self._mastered_clips = mastered_clips
         self._challenging_clips = challenging_clips
@@ -210,9 +221,21 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         bin_ends = []
         clip_starts = []
         clip_ends = []
-        for motion_id, clip_start, clip_end in challenging_clips.tolist():
+        bin_base_weights = []
+        if challenging_clip_weights is None:
+            challenging_clip_weights = [1.0] * len(challenging_clips)
+        if len(challenging_clip_weights) != len(challenging_clips):
+            raise ValueError(
+                "challenging clip weights must match challenging clips"
+            )
+        if any(weight <= 0.0 for weight in challenging_clip_weights):
+            raise ValueError("challenging clip weights must be positive")
+        for (motion_id, clip_start, clip_end), clip_weight in zip(
+            challenging_clips.tolist(), challenging_clip_weights
+        ):
             first_local_bin = clip_start // self.difficulty_bin_steps
             last_local_bin = (clip_end - 1) // self.difficulty_bin_steps
+            clip_bin_count = last_local_bin - first_local_bin + 1
             for local_bin in range(first_local_bin, last_local_bin + 1):
                 bin_ids.append(
                     int(self._motion_bin_offsets[motion_id].item()) + local_bin
@@ -225,6 +248,7 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
                 )
                 clip_starts.append(clip_start)
                 clip_ends.append(clip_end)
+                bin_base_weights.append(float(clip_weight) / clip_bin_count)
         if len(set(bin_ids)) != len(bin_ids):
             raise ValueError(
                 "Challenging clip boundaries reuse a difficulty bin; choose a "
@@ -244,6 +268,12 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         )
         self._challenging_bin_clip_ends = torch.tensor(
             clip_ends, dtype=torch.long, device=self.device
+        )
+        self._challenging_bin_base_weights = torch.tensor(
+            bin_base_weights, dtype=torch.float32, device=self.device
+        )
+        self._challenging_bin_base_weights /= (
+            self._challenging_bin_base_weights.sum().clamp_min(1e-12)
         )
 
     def force_motion_ids(self, motion_ids: Sequence[int] | torch.Tensor) -> None:
@@ -298,10 +328,13 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
     def _difficulty_probabilities(self) -> torch.Tensor:
         scores = self._difficulty_scores[self._challenging_bin_ids]
         if not torch.any(scores > 0.0):
-            return torch.full_like(scores, 1.0 / len(scores))
-        normalized = scores / scores.max().clamp_min(1e-6)
-        weights = normalized + self.difficulty_uniform_ratio / len(scores)
-        return weights / weights.sum()
+            return self._challenging_bin_base_weights
+        difficulty = scores.clamp_min(0.0)
+        difficulty /= difficulty.sum().clamp_min(1e-12)
+        return (
+            self.difficulty_uniform_ratio * self._challenging_bin_base_weights
+            + (1.0 - self.difficulty_uniform_ratio) * difficulty
+        )
 
     def _motion_bin_ids(
         self, motion_ids: torch.Tensor, motion_t: torch.Tensor

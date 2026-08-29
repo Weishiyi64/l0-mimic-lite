@@ -110,6 +110,28 @@ class PaceStarRoleTests(unittest.TestCase):
                 payload, ["/motions/a.npz"], [10]
             )
 
+    def test_reason_balancing_gives_each_gate_equal_total_mass(self):
+        clips = [
+            pace_star_roles.MotionClip(
+                "a", 0, "a", 0, 10, "challenging", ("completion_rate",)
+            ),
+            pace_star_roles.MotionClip(
+                "b", 1, "b", 0, 10, "challenging", ("foot_endpoint_error",)
+            ),
+            pace_star_roles.MotionClip(
+                "c", 2, "c", 0, 10, "challenging", ("foot_endpoint_error",)
+            ),
+            pace_star_roles.MotionClip(
+                "d", 3, "d", 0, 10, "challenging", ("root_xy_error",)
+            ),
+        ]
+
+        weights = pace_star_roles.reason_balanced_clip_weights(clips)
+
+        self.assertAlmostEqual(weights[0], 1.0 / 3.0)
+        self.assertAlmostEqual(weights[1] + weights[2], 1.0 / 3.0)
+        self.assertAlmostEqual(weights[3], 1.0 / 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

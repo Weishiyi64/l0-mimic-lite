@@ -15,6 +15,8 @@ def classify_clip_role(
     completion_threshold: float,
     foot_endpoint_error: float,
     foot_endpoint_error_threshold: float,
+    root_xy_error: float | None = None,
+    root_xy_error_threshold: float | None = None,
 ) -> tuple[str, list[str]]:
     """Classify a clip and expose every failed mastery gate."""
     if not math.isfinite(completion_rate) or not 0.0 <= completion_rate <= 1.0:
@@ -31,6 +33,19 @@ def classify_clip_role(
         or foot_endpoint_error_threshold <= 0.0
     ):
         raise ValueError("foot_endpoint_error_threshold must be positive")
+    if (root_xy_error is None) != (root_xy_error_threshold is None):
+        raise ValueError(
+            "root_xy_error and root_xy_error_threshold must be configured together"
+        )
+    if root_xy_error is not None:
+        if not math.isfinite(root_xy_error) or root_xy_error < 0.0:
+            raise ValueError("root_xy_error must be non-negative")
+        assert root_xy_error_threshold is not None
+        if (
+            not math.isfinite(root_xy_error_threshold)
+            or root_xy_error_threshold <= 0.0
+        ):
+            raise ValueError("root_xy_error_threshold must be positive")
 
     rejection_reasons = []
     if completion_rate < completion_threshold:
@@ -39,6 +54,12 @@ def classify_clip_role(
     # on the configured boundary is not considered mastered.
     if foot_endpoint_error >= foot_endpoint_error_threshold:
         rejection_reasons.append("foot_endpoint_error")
+    if (
+        root_xy_error is not None
+        and root_xy_error_threshold is not None
+        and root_xy_error >= root_xy_error_threshold
+    ):
+        rejection_reasons.append("root_xy_error")
     role = "challenging" if rejection_reasons else "mastered"
     return role, rejection_reasons
 
@@ -72,6 +93,7 @@ class MotionClip:
     start_step: int
     end_step: int
     role: str | None = None
+    rejection_reasons: tuple[str, ...] = ()
 
     @property
     def length(self) -> int:
@@ -80,6 +102,31 @@ class MotionClip:
 
 def make_clip_id(motion_path: str, start_step: int, end_step: int) -> str:
     return f"{motion_path}::{start_step}:{end_step}"
+
+
+def reason_balanced_clip_weights(clips: Sequence[MotionClip]) -> list[float]:
+    """Give every mastery-rejection reason equal total sampling mass.
+
+    Old role maps do not carry rejection reasons.  They remain valid and fall
+    back to uniform clip sampling through the synthetic ``unspecified`` bucket.
+    A clip rejected by multiple gates contributes to every matching bucket.
+    """
+    if not clips:
+        raise ValueError("reason-balanced sampling requires at least one clip")
+    reasons_by_clip = [
+        tuple(dict.fromkeys(clip.rejection_reasons)) or ("unspecified",)
+        for clip in clips
+    ]
+    counts: dict[str, int] = {}
+    for reasons in reasons_by_clip:
+        for reason in reasons:
+            counts[reason] = counts.get(reason, 0) + 1
+    weights = [
+        sum(1.0 / counts[reason] for reason in reasons)
+        for reasons in reasons_by_clip
+    ]
+    total = sum(weights)
+    return [weight / total for weight in weights]
 
 
 def make_motion_clips(
@@ -189,6 +236,18 @@ def validate_role_payload(
             )
         if clip_id in seen_ids:
             raise ValueError(f"Duplicate clip_id {clip_id!r}")
+        raw_reasons = raw_clip.get("mastery_rejection_reasons", [])
+        if not isinstance(raw_reasons, list) or not all(
+            isinstance(reason, str) and reason for reason in raw_reasons
+        ):
+            raise ValueError(
+                f"clips[{index}] mastery_rejection_reasons must be a string list"
+            )
+        rejection_reasons = tuple(dict.fromkeys(raw_reasons))
+        if role == "mastered" and rejection_reasons:
+            raise ValueError(
+                f"clips[{index}] mastered clip cannot have rejection reasons"
+            )
         seen_ids.add(clip_id)
         roles[str(role)] += 1
         intervals_by_motion[motion_id].append((start_step, end_step))
@@ -200,6 +259,7 @@ def validate_role_payload(
                 start_step=start_step,
                 end_step=end_step,
                 role=str(role),
+                rejection_reasons=rejection_reasons,
             )
         )
 
