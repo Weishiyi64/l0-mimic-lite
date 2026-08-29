@@ -212,6 +212,36 @@ reward:
       body2_names: [left_ankle_roll_link, right_ankle_roll_link]
     feet_slip:
       body_names: .*ankle_roll_link
+    swing_foot_height:
+      _target_: mimic_lite.swing_foot_height_exp
+      body_names: [left_ankle_roll_link, right_ankle_roll_link]
+      weight: 4.0
+      sigma: 0.08
+      min_reference_height: 0.03
+      reference_contact_height: 0.015
+      reference_contact_speed: 0.25
+      tolerance: 0.005
+      use_sole_endpoints: true
+      enabled: true
+    swing_foot_contact:
+      _target_: mimic_lite.swing_foot_contact_penalty
+      body_names: [left_ankle_roll_link, right_ankle_roll_link]
+      weight: 3.0
+      min_reference_height: 0.03
+      reference_contact_height: 0.015
+      reference_contact_speed: 0.25
+      use_sole_endpoints: true
+      enabled: true
+    single_support_com:
+      _target_: mimic_lite.single_support_com_exp
+      body_names: [left_ankle_roll_link, right_ankle_roll_link]
+      weight: 1.0
+      sigma: 0.04
+      tolerance: 0.01
+      reference_contact_height: 0.015
+      reference_contact_speed: 0.25
+      use_sole_endpoints: true
+      enabled: true
 
 randomization:
   perturb_body_materials:

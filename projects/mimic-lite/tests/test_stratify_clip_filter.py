@@ -41,6 +41,50 @@ class StratifyClipFilterTests(unittest.TestCase):
     def test_none_disables_filtering(self):
         self.assertIsNone(pace_star_roles.load_clip_filter(None))
 
+    def test_good_completion_and_foot_tracking_is_mastered(self):
+        role, reasons = pace_star_roles.classify_clip_role(
+            completion_rate=0.8,
+            completion_threshold=0.8,
+            foot_endpoint_error=0.059,
+            foot_endpoint_error_threshold=0.06,
+        )
+
+        self.assertEqual(role, "mastered")
+        self.assertEqual(reasons, [])
+
+    def test_foot_tracking_at_threshold_is_challenging_despite_completion(self):
+        role, reasons = pace_star_roles.classify_clip_role(
+            completion_rate=1.0,
+            completion_threshold=0.8,
+            foot_endpoint_error=0.06,
+            foot_endpoint_error_threshold=0.06,
+        )
+
+        self.assertEqual(role, "challenging")
+        self.assertEqual(reasons, ["foot_endpoint_error"])
+
+    def test_all_failed_mastery_gates_are_reported(self):
+        role, reasons = pace_star_roles.classify_clip_role(
+            completion_rate=0.6,
+            completion_threshold=0.8,
+            foot_endpoint_error=0.06,
+            foot_endpoint_error_threshold=0.06,
+        )
+
+        self.assertEqual(role, "challenging")
+        self.assertEqual(
+            reasons, ["completion_rate", "foot_endpoint_error"]
+        )
+
+    def test_non_finite_foot_error_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "foot_endpoint_error"):
+            pace_star_roles.classify_clip_role(
+                completion_rate=1.0,
+                completion_threshold=0.8,
+                foot_endpoint_error=float("nan"),
+                foot_endpoint_error_threshold=0.06,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

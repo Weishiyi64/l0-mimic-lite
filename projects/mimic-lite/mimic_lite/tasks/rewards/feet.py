@@ -4,6 +4,14 @@ import active_adaptation as aa
 from mimic_lite.tasks.command import RobotTracking
 from active_adaptation.envs.mdp.rewards.base import Reward as BaseReward
 from active_adaptation.envs.utils import find_bodies, find_sensor_bodies
+from mimic_lite.tasks.rewards.foot_endpoints import (
+    foot_sole_points_w,
+    foot_sole_height_w,
+    l0_foot_sole_offsets,
+    l0_foot_support_polygon_offsets,
+    point_to_convex_polygon_distance_2d,
+    reference_foot_contact_mask,
+)
 from typing import TYPE_CHECKING, cast
 import torch
 
@@ -21,7 +29,7 @@ TrackReward = BaseReward[RobotTracking]
 def _select_tracking_body_names(
     command_manager: RobotTracking,
     body_names: str | list[str],
-) -> list[str]:
+) -> tuple[list[int], list[str]]:
     available_body_names = list(command_manager.tracking_body_names)
     _, matched_body_names = find_bodies(command_manager.asset, body_names)
     matched_name_set = set(matched_body_names)
@@ -30,7 +38,54 @@ def _select_tracking_body_names(
     ]
     if not selected_body_names:
         raise RuntimeError("No matched feet in tracking bodies.")
-    return selected_body_names
+    selected_body_indices = [
+        available_body_names.index(body_name) for body_name in selected_body_names
+    ]
+    return selected_body_indices, selected_body_names
+
+
+def _foot_clearance_heights(
+    command_manager: RobotTracking,
+    body_indices: list[int],
+    ground_height: torch.Tensor,
+    *,
+    use_sole_endpoints: bool,
+    sole_offsets: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Reference and robot foot heights. Sole mode uses the lowest capsule point."""
+    indices = body_indices
+    ref_pos = command_manager.ref_body_pos_w[:, indices]
+    robot_pos = command_manager.robot_body_link_pos_w[:, indices]
+    if use_sole_endpoints:
+        if sole_offsets is None:
+            raise ValueError("sole_offsets required when use_sole_endpoints is true")
+        ref_height = foot_sole_height_w(
+            ref_pos,
+            command_manager.ref_body_quat_w[:, indices],
+            sole_offsets,
+        ) - ground_height
+        robot_height = foot_sole_height_w(
+            robot_pos,
+            command_manager.robot_body_link_quat_w[:, indices],
+            sole_offsets,
+        ) - ground_height
+        return ref_height, robot_height
+    return ref_pos[..., 2] - ground_height, robot_pos[..., 2] - ground_height
+
+
+def _reference_foot_contact_mask(
+    ref_foot_pos_w: torch.Tensor,
+    ref_foot_lin_vel_w: torch.Tensor,
+    ground_height: torch.Tensor,
+    height_threshold: float,
+    speed_threshold: float,
+) -> torch.Tensor:
+    """Infer reference contacts from low, nearly stationary foot endpoints."""
+    ref_height = ref_foot_pos_w[..., 2] - ground_height
+    ref_planar_speed = ref_foot_lin_vel_w[..., :2].norm(dim=-1)
+    return (ref_height <= height_threshold) & (
+        ref_planar_speed <= speed_threshold
+    )
 
 
 def _current_in_contact(contact_sensor, body_ids: torch.Tensor) -> torch.Tensor:
@@ -92,6 +147,374 @@ class feet_slip(TrackReward, namespace="mimic_lite"):
         feet_vel = (feet_vel.norm(dim=-1) - self.tolerance).clamp(min=0.0, max=1.0)
         slip = (in_contact_step * feet_vel).sum(dim=1, keepdim=True)
         return -slip
+
+
+class swing_foot_height_exp(TrackReward, namespace="mimic_lite"):
+    """Reward only the missing height of a high reference swing foot.
+
+    The term is active only when the reference has exactly one inferred support
+    foot.  This avoids rewarding arbitrary high stepping during double support
+    or flight phases, and the one-sided error does not penalize a slightly
+    higher-than-reference swing foot.
+
+    On L0 the ankle-roll body origin sits above the toe capsules, so
+    ``use_sole_endpoints=True`` gates on the lowest sole point instead of the
+    body origin.  That is what makes one-leg / toe-off clips visible to the
+    reward.
+    """
+
+    def __init__(
+        self,
+        env,
+        body_names: str | list[str],
+        weight: float,
+        sigma: float = 0.03,
+        min_reference_height: float = 0.10,
+        reference_contact_height: float = 0.07,
+        reference_contact_speed: float = 0.25,
+        tolerance: float = 0.005,
+        use_sole_endpoints: bool = False,
+        **kwargs,
+    ):
+        super().__init__(env, weight=weight, **kwargs)
+        if sigma <= 0.0:
+            raise ValueError("swing_foot_height_exp sigma must be positive")
+        if min_reference_height <= reference_contact_height:
+            raise ValueError(
+                "min_reference_height must exceed reference_contact_height"
+            )
+        self.body_indices_tracking, self.body_names = (
+            _select_tracking_body_names(self.command_manager, body_names)
+        )
+        if len(self.body_indices_tracking) != 2:
+            raise ValueError(
+                "swing_foot_height_exp requires exactly two foot bodies"
+            )
+        self.sigma = float(sigma)
+        self.min_reference_height = float(min_reference_height)
+        self.reference_contact_height = float(reference_contact_height)
+        self.reference_contact_speed = float(reference_contact_speed)
+        self.tolerance = float(tolerance)
+        self.use_sole_endpoints = bool(use_sole_endpoints)
+        self.sole_offsets = (
+            l0_foot_sole_offsets(self.device, torch.float32)
+            if self.use_sole_endpoints
+            else None
+        )
+
+    def _compute(self):
+        indices = self.body_indices_tracking
+        ground_height = self.env.scene.env_origins[:, None, 2]
+        ref_height, robot_height = _foot_clearance_heights(
+            self.command_manager,
+            indices,
+            ground_height,
+            use_sole_endpoints=self.use_sole_endpoints,
+            sole_offsets=self.sole_offsets,
+        )
+        ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
+        ref_contact = reference_foot_contact_mask(
+            ref_height,
+            ref_vel,
+            self.reference_contact_height,
+            self.reference_contact_speed,
+        )
+        single_support = ref_contact.sum(dim=1, keepdim=True) == 1
+        active_foot = (
+            ~ref_contact
+            & (ref_height >= self.min_reference_height)
+            & single_support
+        )
+        shortfall = (ref_height - robot_height - self.tolerance).clamp_min(0.0)
+        per_foot_reward = torch.exp(-shortfall.square() / self.sigma**2)
+        # Dense lift shaping: standing with an 8 cm shortfall used to yield
+        # ~0 under sigma=0.03, so the policy never left the planted local
+        # optimum. Mix a linear clearance term so partial lifts get credit.
+        linear = (1.0 - (shortfall / 0.12).clamp(0.0, 1.0))
+        per_foot_reward = 0.5 * per_foot_reward + 0.5 * linear
+        active_count = active_foot.sum(dim=1, keepdim=True)
+        reward = (per_foot_reward * active_foot).sum(
+            dim=1, keepdim=True
+        ) / active_count.clamp_min(1)
+        return reward, active_count > 0
+
+
+class swing_foot_contact_penalty(TrackReward, namespace="mimic_lite"):
+    """Penalize keeping the swing foot planted when the reference is in swing.
+
+    Height-only terms cannot stop a toe capsule from staying on the ground
+    while the ankle body origin already looks high enough.  This term uses the
+    contact sensor on the foot bodies, so any planted toe/heel capsule counts.
+    """
+
+    def __init__(
+        self,
+        env,
+        body_names: str | list[str],
+        weight: float,
+        reference_contact_height: float = 0.015,
+        reference_contact_speed: float = 0.25,
+        min_reference_height: float = 0.03,
+        use_sole_endpoints: bool = True,
+        **kwargs,
+    ):
+        super().__init__(env, weight=weight, **kwargs)
+        self.asset = self.env.scene.articulations["robot"]
+        self.contact_sensor = self.env.scene.sensors["contact_forces"]
+        self.body_indices_tracking, self.body_names = (
+            _select_tracking_body_names(self.command_manager, body_names)
+        )
+        if len(self.body_indices_tracking) != 2:
+            raise ValueError(
+                "swing_foot_contact_penalty requires exactly two foot bodies"
+            )
+        sensor_ids, sensor_names = find_sensor_bodies(
+            self.asset,
+            self.contact_sensor,
+            self.body_names,
+        )
+        if set(sensor_names) != set(self.body_names):
+            missing = sorted(set(self.body_names) - set(sensor_names))
+            raise RuntimeError(
+                f"swing_foot_contact_penalty: missing feet in contact sensor: {missing}"
+            )
+        self.sensor_body_ids = torch.as_tensor(sensor_ids, device=self.device)
+        self.reference_contact_height = float(reference_contact_height)
+        self.reference_contact_speed = float(reference_contact_speed)
+        self.min_reference_height = float(min_reference_height)
+        self.use_sole_endpoints = bool(use_sole_endpoints)
+        self.sole_offsets = (
+            l0_foot_sole_offsets(self.device, torch.float32)
+            if self.use_sole_endpoints
+            else None
+        )
+
+    def _compute(self):
+        ground_height = self.env.scene.env_origins[:, None, 2]
+        ref_height, _ = _foot_clearance_heights(
+            self.command_manager,
+            self.body_indices_tracking,
+            ground_height,
+            use_sole_endpoints=self.use_sole_endpoints,
+            sole_offsets=self.sole_offsets,
+        )
+        ref_vel = self.command_manager.ref_body_lin_vel_w[:, self.body_indices_tracking]
+        ref_contact = reference_foot_contact_mask(
+            ref_height,
+            ref_vel,
+            self.reference_contact_height,
+            self.reference_contact_speed,
+        )
+        single_support = ref_contact.sum(dim=1, keepdim=True) == 1
+        swing_foot = (
+            ~ref_contact
+            & (ref_height >= self.min_reference_height)
+            & single_support
+        )
+        robot_contact = _current_in_contact(self.contact_sensor, self.sensor_body_ids)
+        planted_swing = swing_foot & robot_contact
+        penalty = planted_swing.float().sum(dim=1, keepdim=True)
+        return -penalty, swing_foot.any(dim=1, keepdim=True)
+
+
+
+class single_support_com_exp(TrackReward, namespace="mimic_lite"):
+    """Keep whole-body CoM near the actual support foot in single support."""
+
+    supported_backends = ("mjlab",)
+
+    def __init__(
+        self,
+        env,
+        body_names: str | list[str],
+        weight: float,
+        sigma: float = 0.04,
+        tolerance: float = 0.01,
+        reference_contact_height: float = 0.07,
+        reference_contact_speed: float = 0.25,
+        use_sole_endpoints: bool = False,
+        **kwargs,
+    ):
+        super().__init__(env, weight=weight, **kwargs)
+        if sigma <= 0.0:
+            raise ValueError("single_support_com_exp sigma must be positive")
+        self.asset = self.env.scene.articulations["robot"]
+        self.body_indices_tracking, self.body_names = (
+            _select_tracking_body_names(self.command_manager, body_names)
+        )
+        if len(self.body_indices_tracking) != 2:
+            raise ValueError(
+                "single_support_com_exp requires exactly two foot bodies"
+            )
+        indexing = self.asset.data.indexing
+        self.global_body_ids = indexing.body_ids
+        self.sigma = float(sigma)
+        self.tolerance = float(tolerance)
+        self.reference_contact_height = float(reference_contact_height)
+        self.reference_contact_speed = float(reference_contact_speed)
+        self.use_sole_endpoints = bool(use_sole_endpoints)
+        self.sole_offsets = (
+            l0_foot_sole_offsets(self.device, torch.float32)
+            if self.use_sole_endpoints
+            else None
+        )
+
+    def _compute(self):
+        indices = self.body_indices_tracking
+        ground_height = self.env.scene.env_origins[:, None, 2]
+        ref_height, _ = _foot_clearance_heights(
+            self.command_manager,
+            indices,
+            ground_height,
+            use_sole_endpoints=self.use_sole_endpoints,
+            sole_offsets=self.sole_offsets,
+        )
+        ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
+        ref_contact = reference_foot_contact_mask(
+            ref_height,
+            ref_vel,
+            self.reference_contact_height,
+            self.reference_contact_speed,
+        )
+        single_support = ref_contact.sum(dim=1, keepdim=True) == 1
+
+        sim_data = self.asset.data.data
+        body_com_pos_w = sim_data.xipos[:, self.global_body_ids]
+        body_mass = self.env.sim.model.body_mass[:, self.global_body_ids]
+        total_mass = body_mass.sum(dim=1, keepdim=True).clamp_min(1e-6)
+        com_xy = (
+            body_com_pos_w[..., :2] * body_mass.unsqueeze(-1)
+        ).sum(dim=1) / total_mass
+
+        robot_foot_xy = self.command_manager.robot_body_link_pos_w[
+            :, indices, :2
+        ]
+        support_foot_xy = (
+            robot_foot_xy * ref_contact.unsqueeze(-1)
+        ).sum(dim=1)
+        support_error = (
+            (com_xy - support_foot_xy).norm(dim=-1, keepdim=True)
+            - self.tolerance
+        ).clamp_min(0.0)
+        reward = torch.exp(-support_error.square() / self.sigma**2)
+        return reward, single_support
+
+
+class single_support_polygon_com_exp(TrackReward, namespace="mimic_lite"):
+    """Keep the CoM projection inside the robot's actual support-foot polygon.
+
+    The term is evaluated during reference single support. If the robot does
+    not have exactly one contacting foot, the active frame receives zero. When
+    it does, the four transformed L0 sole points define the support polygon;
+    CoM positions inside it receive full reward and only outside distance is
+    shaped by the exponential kernel.
+    """
+
+    supported_backends = ("mjlab",)
+
+    def __init__(
+        self,
+        env,
+        body_names: str | list[str],
+        weight: float,
+        sigma: float = 0.08,
+        tolerance: float = 0.0,
+        reference_contact_height: float = 0.015,
+        reference_contact_speed: float = 0.25,
+        use_sole_endpoints: bool = True,
+        **kwargs,
+    ):
+        super().__init__(env, weight=weight, **kwargs)
+        if sigma <= 0.0:
+            raise ValueError("single_support_polygon_com_exp sigma must be positive")
+        if not use_sole_endpoints:
+            raise ValueError("single_support_polygon_com_exp requires sole endpoints")
+
+        self.asset = self.env.scene.articulations["robot"]
+        self.contact_sensor = self.env.scene.sensors["contact_forces"]
+        self.body_indices_tracking, self.body_names = (
+            _select_tracking_body_names(self.command_manager, body_names)
+        )
+        if len(self.body_indices_tracking) != 2:
+            raise ValueError(
+                "single_support_polygon_com_exp requires exactly two foot bodies"
+            )
+        sensor_ids, sensor_names = find_sensor_bodies(
+            self.asset,
+            self.contact_sensor,
+            self.body_names,
+        )
+        if set(sensor_names) != set(self.body_names):
+            missing = sorted(set(self.body_names) - set(sensor_names))
+            raise RuntimeError(
+                "single_support_polygon_com_exp: missing feet in contact sensor: "
+                f"{missing}"
+            )
+
+        self.sensor_body_ids = torch.as_tensor(sensor_ids, device=self.device)
+        self.global_body_ids = self.asset.data.indexing.body_ids
+        self.sigma = float(sigma)
+        self.tolerance = float(tolerance)
+        self.reference_contact_height = float(reference_contact_height)
+        self.reference_contact_speed = float(reference_contact_speed)
+        self.sole_offsets = l0_foot_sole_offsets(self.device, torch.float32)
+        self.support_polygon_offsets = l0_foot_support_polygon_offsets(
+            self.device,
+            torch.float32,
+        )
+
+    def _compute(self):
+        indices = self.body_indices_tracking
+        ground_height = self.env.scene.env_origins[:, None, 2]
+        ref_height, _ = _foot_clearance_heights(
+            self.command_manager,
+            indices,
+            ground_height,
+            use_sole_endpoints=True,
+            sole_offsets=self.sole_offsets,
+        )
+        ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
+        ref_contact = reference_foot_contact_mask(
+            ref_height,
+            ref_vel,
+            self.reference_contact_height,
+            self.reference_contact_speed,
+        )
+        reference_single_support = ref_contact.sum(dim=1, keepdim=True) == 1
+
+        actual_contact = _current_in_contact(
+            self.contact_sensor,
+            self.sensor_body_ids,
+        )
+        actual_single_support = actual_contact.sum(dim=1, keepdim=True) == 1
+
+        sim_data = self.asset.data.data
+        body_com_pos_w = sim_data.xipos[:, self.global_body_ids]
+        body_mass = self.env.sim.model.body_mass[:, self.global_body_ids]
+        total_mass = body_mass.sum(dim=1, keepdim=True).clamp_min(1e-6)
+        com_xy = (
+            body_com_pos_w[..., :2] * body_mass.unsqueeze(-1)
+        ).sum(dim=1) / total_mass
+
+        robot_foot_pos_w = self.command_manager.robot_body_link_pos_w[:, indices]
+        robot_foot_quat_w = self.command_manager.robot_body_link_quat_w[:, indices]
+        sole_points_xy = foot_sole_points_w(
+            robot_foot_pos_w,
+            robot_foot_quat_w,
+            self.support_polygon_offsets,
+        )[..., :2]
+        support_polygon_xy = (
+            sole_points_xy * actual_contact[..., None, None].float()
+        ).sum(dim=1)
+
+        outside_distance = point_to_convex_polygon_distance_2d(
+            com_xy,
+            support_polygon_xy,
+        ).unsqueeze(-1)
+        outside_error = (outside_distance - self.tolerance).clamp_min(0.0)
+        reward = torch.exp(-outside_error.square() / self.sigma**2)
+        reward = reward * actual_single_support.float()
+        return reward, reference_single_support
 
 
 class feet_air_time(TrackReward, namespace="mimic_lite"):

@@ -118,7 +118,7 @@ python projects/mimic-lite/scripts/stratify_l0_motions.py \
   task.num_envs=256
 ```
 
-参考动作按 10 秒一段切开（50 Hz 下 500 步）。完成率不低于 `0.8` 记为 mastered，否则为 challenging。`stage1_upper_position_scale` 必须填 Stage-I 结束时的上肢 scale，不要用配置初值。
+参考动作按 10 秒一段切开（50 Hz 下 500 步）。只有完成率不低于 `0.8` 且每帧较差一侧足端的局部位置误差 RMS 严格小于 `0.06 m` 才记为 mastered；足端 RMS 大于等于 `0.06 m` 或完成率不足时记为 challenging，供 PACE+STAR 后续重点训练。阈值可分别用 `mastered_completion_threshold` 和 `mastered_foot_endpoint_error_threshold` 调整。`stage1_upper_position_scale` 必须填 Stage-I 结束时的上肢 scale，不要用配置初值。
 
 huge / ROA student 分别用：
 

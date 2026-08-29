@@ -1,12 +1,46 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
 
 ROLE_MAP_FORMAT_VERSION = 2
+
+
+def classify_clip_role(
+    completion_rate: float,
+    completion_threshold: float,
+    foot_endpoint_error: float,
+    foot_endpoint_error_threshold: float,
+) -> tuple[str, list[str]]:
+    """Classify a clip and expose every failed mastery gate."""
+    if not math.isfinite(completion_rate) or not 0.0 <= completion_rate <= 1.0:
+        raise ValueError("completion_rate must be in [0, 1]")
+    if (
+        not math.isfinite(completion_threshold)
+        or not 0.0 <= completion_threshold <= 1.0
+    ):
+        raise ValueError("completion_threshold must be in [0, 1]")
+    if not math.isfinite(foot_endpoint_error) or foot_endpoint_error < 0.0:
+        raise ValueError("foot_endpoint_error must be non-negative")
+    if (
+        not math.isfinite(foot_endpoint_error_threshold)
+        or foot_endpoint_error_threshold <= 0.0
+    ):
+        raise ValueError("foot_endpoint_error_threshold must be positive")
+
+    rejection_reasons = []
+    if completion_rate < completion_threshold:
+        rejection_reasons.append("completion_rate")
+    # The threshold is the start of the challenging region: an error exactly
+    # on the configured boundary is not considered mastered.
+    if foot_endpoint_error >= foot_endpoint_error_threshold:
+        rejection_reasons.append("foot_endpoint_error")
+    role = "challenging" if rejection_reasons else "mastered"
+    return role, rejection_reasons
 
 
 def load_clip_filter(path: str | None) -> set[str] | None:

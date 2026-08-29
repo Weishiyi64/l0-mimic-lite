@@ -1,0 +1,42 @@
+hydra:
+  run:
+    dir: ./outputs/stratify/${now:%Y-%m-%d}/${now:%H-%M-%S}-${task.name}
+  job:
+    chdir: true
+
+headless: true
+backend: mjlab
+device: cuda
+seed: 42
+checkpoint_path: ???
+checkpoint_load_mode: eval
+motion_role_output: motion_roles.json
+stratify_trials: 5
+mastered_completion_threshold: 0.8
+mastered_foot_endpoint_error_threshold: 0.06
+stratify_foot_body_names:
+  - left_ankle_roll_link
+  - right_ankle_roll_link
+stratify_clip_seconds: 10.0
+stratify_clip_filter: null
+stratify_require_both_roles: true
+stage1_upper_position_scale: ???
+
+app:
+  headless: true
+  enable_cameras: false
+
+defaults:
+  - task: tracking-pace-star-l0
+  - algo: ppo_roa_finetune
+  - /algo/ppo_roa/module: huge
+  - override /task/motion: l0/filtered_v1
+  - _self_
+
+task:
+  num_envs: 256
+  command:
+    motion_role_path: null
+    start_from_zero: true
+    position_scale_start: ${stage1_upper_position_scale}
+    eval_at_full_curriculum: false

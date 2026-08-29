@@ -13,6 +13,10 @@ checkpoint_load_mode: eval
 motion_role_output: motion_roles.json
 stratify_trials: 5
 mastered_completion_threshold: 0.8
+mastered_foot_endpoint_error_threshold: 0.06
+stratify_foot_body_names:
+  - left_ankle_roll_link
+  - right_ankle_roll_link
 stratify_clip_seconds: 10.0
 stratify_clip_filter: null
 stratify_require_both_roles: true

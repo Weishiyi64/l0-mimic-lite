@@ -26,6 +26,7 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
     # must happen after ``aa.init()`` in ``main`` has selected the backend.
     from mimic_lite.tasks.pace_star_roles import (
         ROLE_MAP_FORMAT_VERSION,
+        classify_clip_role,
         load_clip_filter,
         make_motion_clips,
     )
@@ -39,11 +40,18 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
 
     trials = int(cfg.stratify_trials)
     threshold = float(cfg.mastered_completion_threshold)
+    foot_error_threshold = float(
+        cfg.mastered_foot_endpoint_error_threshold
+    )
     clip_seconds = float(cfg.stratify_clip_seconds)
     if trials <= 0:
         raise ValueError("stratify_trials must be positive")
     if not 0.0 <= threshold <= 1.0:
         raise ValueError("mastered_completion_threshold must be in [0, 1]")
+    if foot_error_threshold <= 0.0:
+        raise ValueError(
+            "mastered_foot_endpoint_error_threshold must be positive"
+        )
     if clip_seconds <= 0.0:
         raise ValueError("stratify_clip_seconds must be positive")
 
@@ -77,9 +85,29 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
             )
     num_clips = len(clips)
 
+    foot_body_names = list(cfg.stratify_foot_body_names)
+    tracking_body_names = list(command.tracking_body_names)
+    missing_foot_names = sorted(
+        set(foot_body_names).difference(tracking_body_names)
+    )
+    if missing_foot_names:
+        raise ValueError(
+            "stratify_foot_body_names are absent from tracking bodies: "
+            f"{missing_foot_names}"
+        )
+    if len(foot_body_names) != 2 or len(set(foot_body_names)) != 2:
+        raise ValueError(
+            "stratify_foot_body_names must contain two distinct feet"
+        )
+    foot_body_indices = [
+        tracking_body_names.index(name) for name in foot_body_names
+    ]
+
     assignments = torch.arange(num_clips).repeat_interleave(trials)
     successes = torch.zeros(num_clips, dtype=torch.long)
     attempts = torch.zeros_like(successes)
+    foot_squared_error_sums = torch.zeros(num_clips, dtype=torch.float64)
+    foot_error_samples = torch.zeros(num_clips, dtype=torch.long)
     termination_counts: dict[str, torch.Tensor] = {}
     rollout_policy = policy.get_rollout_policy("eval")
     num_envs = int(env.num_envs)
@@ -118,10 +146,24 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
             carry = env.reset()
             finished = torch.zeros(num_envs, dtype=torch.bool, device=env.device)
             batch_success = torch.zeros_like(finished)
+            batch_foot_squared_error_sum = torch.zeros(
+                num_envs, dtype=torch.float64, device=env.device
+            )
+            batch_foot_error_samples = torch.zeros(
+                num_envs, dtype=torch.long, device=env.device
+            )
             batch_termination_flags: dict[str, torch.Tensor] = {}
             max_steps = int((batch_ends - batch_starts).max().item()) + 2
 
             for _ in range(max_steps):
+                active = ~finished
+                current_foot_error = command.body_pos_error_local[
+                    :, foot_body_indices
+                ].amax(dim=1)
+                batch_foot_squared_error_sum += (
+                    current_foot_error.double().square() * active
+                )
+                batch_foot_error_samples += active.long()
                 carry = rollout_policy(carry)
                 td, carry = env.step_and_maybe_reset(carry)
                 done = td["next", "done"].squeeze(-1)
@@ -151,6 +193,16 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
             attempts.scatter_add_(
                 0, valid_clip_ids, torch.ones_like(valid_clip_ids)
             )
+            foot_squared_error_sums.scatter_add_(
+                0,
+                valid_clip_ids,
+                batch_foot_squared_error_sum[:valid_count].cpu(),
+            )
+            foot_error_samples.scatter_add_(
+                0,
+                valid_clip_ids,
+                batch_foot_error_samples[:valid_count].cpu(),
+            )
             for name, flags in batch_termination_flags.items():
                 counts = termination_counts.setdefault(
                     name, torch.zeros(num_clips, dtype=torch.long)
@@ -161,13 +213,27 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
     command.clear_forced_motion_ids()
 
     completion = successes.float() / attempts.clamp_min(1).float()
+    foot_endpoint_error = torch.sqrt(
+        foot_squared_error_sums / foot_error_samples.clamp_min(1)
+    )
+    role_results = [
+        classify_clip_role(
+            float(rate),
+            threshold,
+            float(error),
+            foot_error_threshold,
+        )
+        for rate, error in zip(
+            completion.tolist(), foot_endpoint_error.tolist()
+        )
+    ]
     mastered = [
-        clip.clip_id for clip, rate in zip(clips, completion.tolist())
-        if rate >= threshold
+        clip.clip_id for clip, (role, _) in zip(clips, role_results)
+        if role == "mastered"
     ]
     challenging = [
-        clip.clip_id for clip, rate in zip(clips, completion.tolist())
-        if rate < threshold
+        clip.clip_id for clip, (role, _) in zip(clips, role_results)
+        if role == "challenging"
     ]
     if cfg.get("stratify_require_both_roles", True) and (
         not mastered or not challenging
@@ -188,15 +254,15 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
             "successes": int(successes[clip_id].item()),
             "trials": int(attempts[clip_id].item()),
             "completion_rate": float(completion[clip_id].item()),
+            "foot_endpoint_error_rms": float(
+                foot_endpoint_error[clip_id].item()
+            ),
+            "mastery_rejection_reasons": role_results[clip_id][1],
             "termination_counts": {
                 name: int(counts[clip_id].item())
                 for name, counts in sorted(termination_counts.items())
             },
-            "role": (
-                "mastered"
-                if completion[clip_id] >= threshold
-                else "challenging"
-            ),
+            "role": role_results[clip_id][0],
         }
         for clip_id, clip in enumerate(clips)
     ]
@@ -205,6 +271,8 @@ def stratify(cfg: DictConfig, env, policy) -> dict:
         "checkpoint_path": str(cfg.checkpoint_path),
         "trials": trials,
         "mastered_completion_threshold": threshold,
+        "mastered_foot_endpoint_error_threshold": foot_error_threshold,
+        "foot_endpoint_body_names": foot_body_names,
         "stage1_upper_position_scale": float(cfg.stage1_upper_position_scale),
         "target_fps": target_fps,
         "clip_seconds": clip_seconds,
