@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - pace_star_roa
+  - /exp/ppo/pace_star_roa
   - _self_
 
 # Balanced Stage-II: preserve the converted three-stage PPO-ROA student's
