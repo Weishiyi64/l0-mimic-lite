@@ -1665,18 +1665,55 @@ class PPOPolicy(PPOBase):
             state_dict["pace_state"] = pace_state
         return state_dict
 
+    def _load_vecnorms_by_key(
+        self, module: nn.ModuleDict, state: Mapping
+    ) -> tuple[list[str], list[str]]:
+        grouped: dict[str, dict] = {}
+        for key, value in state.items():
+            prefix, sep, rest = key.partition(".")
+            if not sep:
+                continue
+            grouped.setdefault(prefix, {})[rest] = value
+        loaded: list[str] = []
+        skipped: list[str] = []
+        for name, child in module.items():
+            child_state = grouped.get(name)
+            if child_state is None:
+                skipped.append(name)
+                continue
+            try:
+                child.load_state_dict(child_state, strict=True)
+                loaded.append(name)
+            except Exception as exc:
+                warnings.warn(f"Failed to load vecnorm {name}: {exc}")
+                skipped.append(name)
+        return loaded, skipped
+
     def load_state_dict(self, state_dict, strict=True):
         succeed_keys = []
         failed_keys = []
         for name, module in self.named_children():
             if name == "pace_reference_actor" and name not in state_dict:
                 continue
+            if name == "vecnorm":
+                # Same VecNorm objects as vecnorms; avoid a second full load.
+                continue
             _state_dict = state_dict.get(name, {})
             try:
-                if isinstance(module, DDP):
-                    module.module.load_state_dict(_state_dict, strict=strict)
-                else:
-                    module.load_state_dict(_state_dict, strict=strict)
+                target = module.module if isinstance(module, DDP) else module
+                if name == "vecnorms" and isinstance(target, nn.ModuleDict):
+                    loaded, skipped = self._load_vecnorms_by_key(target, _state_dict)
+                    if loaded:
+                        succeed_keys.append(name)
+                    if skipped:
+                        warnings.warn(
+                            "Skipped vecnorm groups with missing or mismatched "
+                            f"shapes: {skipped}"
+                        )
+                    if not loaded:
+                        failed_keys.append(name)
+                    continue
+                target.load_state_dict(_state_dict, strict=strict)
                 succeed_keys.append(name)
             except Exception as exc:
                 warnings.warn(f"Failed to load state dict for {name}: {str(exc)}")
@@ -1686,9 +1723,9 @@ class PPOPolicy(PPOBase):
                 self._unwrap_ddp(self.actor).state_dict()
             )
             print("Initialized PACE reference actor from the loaded base actor.")
-        if self.cfg.pace_enabled and failed_keys:
+        if self.cfg.pace_enabled and "actor" in failed_keys:
             raise RuntimeError(
-                "PACE requires a complete Stage-I policy checkpoint; failed to load "
+                "PACE requires a Stage-I actor checkpoint; failed to load "
                 f"modules: {failed_keys}"
             )
         pace_state = state_dict.get("pace_state", {})

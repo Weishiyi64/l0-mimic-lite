@@ -28,7 +28,6 @@ exec docker run --rm "${tty_args[@]}" \
   -e HF_HUB_DISABLE_TELEMETRY=1 \
   -e MIMIC_LITE_LOCAL_ASSETS_ONLY=1 \
   -v "${REPO}:/workspace/l0_mimic-lite" \
-  -v "${REPO}:/workspace/l0-mimic-lite" \
   -v "${REPO}:${REPO}" \
   -v "${MOTIONS}:${MOTIONS}" \
   -v "${WARP_CACHE}:/root/.cache/warp" \

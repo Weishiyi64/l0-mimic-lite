@@ -135,6 +135,119 @@ python projects/mimic-lite/scripts/convert_roa_student_checkpoint.py \
   output_path=/path/to/roa_student_mimic_lite.pt
 ```
 
+### 复现当前单阶段 ROA + 6 cm 足端分层 + polygon-CoM 配置
+
+当前 `8mpelr4h` 实验从原生单阶段 ROA student 开始，不使用三阶段
+PPO-ROA checkpoint 转换。先训练 Stage-I 10000 updates：
+
+```bash
+python -m torch.distributed.run \
+  --nproc_per_node=2 \
+  --master_port=29771 \
+  projects/mimic-lite/scripts/train.py \
+  task=tracking-base-l0 \
+  task/motion=l0/filtered_v1 \
+  +exp=ppo/train \
+  backend=mjlab \
+  total_iters=10000 \
+  task.num_envs=8192 \
+  checkpoint_interval=1000 \
+  upload_interval=1000 \
+  wandb.mode=offline \
+  wandb.name=l0-roa-single-stage1-10k-current-rewards \
+  'wandb.tags=[roa_student,stage1,single_stage,current_rewards]' \
+  hydra.run.dir=/absolute/path/to/experiment/runs/stage1
+```
+
+取得 `checkpoint_10000.pt` 后，先按当前 6 cm 规则运行固定五次分层：
+
+```bash
+python projects/mimic-lite/scripts/stratify_l0_motions.py \
+  --config-name stratify_l0 \
+  task=tracking-pace-star-l0 \
+  task/motion=l0/filtered_v1 \
+  backend=mjlab \
+  checkpoint_path=/absolute/path/to/checkpoint_10000.pt \
+  stage1_upper_position_scale=1.00 \
+  motion_role_output=/absolute/path/to/motion_roles_roa_student.json \
+  stratify_trials=5 \
+  task.num_envs=256 \
+  hydra.run.dir=/absolute/path/to/experiment/runs/stratify
+```
+
+用原生单阶段 checkpoint 进行 PACE 500：
+
+```bash
+python -m torch.distributed.run \
+  --nproc_per_node=2 \
+  --master_port=29772 \
+  projects/mimic-lite/scripts/train.py \
+  task=tracking-pace-star-l0 \
+  task/motion=l0/filtered_v1 \
+  +exp=ppo/pace_star \
+  backend=mjlab \
+  checkpoint_path=/absolute/path/to/checkpoint_10000.pt \
+  +checkpoint_load_mode=transfer \
+  task.command.motion_role_path=/absolute/path/to/motion_roles_roa_student.json \
+  task.command.stage2_upper_position_scale=1.00 \
+  task.reward.loco.single_support_com._target_=mimic_lite.single_support_polygon_com_exp \
+  task.reward.loco.single_support_com.weight=2.0 \
+  task.reward.loco.single_support_com.sigma=0.08 \
+  task.reward.loco.single_support_com.tolerance=0.0 \
+  task.reward.loco.feet_slip.enabled=false \
+  algo.star_enabled=false \
+  total_iters=500 \
+  task.num_envs=8192 \
+  checkpoint_interval=100 \
+  upload_interval=100 \
+  wandb.mode=offline \
+  wandb.name=l0-roa-student-stage2-pace-polygon-com \
+  'wandb.tags=[roa_student_stage2,pace,polygon_com]' \
+  hydra.run.dir=/absolute/path/to/experiment/runs/pace
+```
+
+最后从 PACE `checkpoint_500.pt` 按 resume 模式运行 STAR 5000：
+
+```bash
+python -m torch.distributed.run \
+  --nproc_per_node=2 \
+  --master_port=29772 \
+  projects/mimic-lite/scripts/train.py \
+  task=tracking-pace-star-l0 \
+  task/motion=l0/filtered_v1 \
+  +exp=ppo/pace_star \
+  backend=mjlab \
+  checkpoint_path=/absolute/path/to/pace/checkpoint_500.pt \
+  +checkpoint_load_mode=resume \
+  task.command.motion_role_path=/absolute/path/to/motion_roles_roa_student.json \
+  task.command.stage2_upper_position_scale=1.00 \
+  task.reward.loco.single_support_com._target_=mimic_lite.single_support_polygon_com_exp \
+  task.reward.loco.single_support_com.weight=2.0 \
+  task.reward.loco.single_support_com.sigma=0.08 \
+  task.reward.loco.single_support_com.tolerance=0.0 \
+  task.reward.loco.feet_slip.enabled=false \
+  algo.star_enabled=true \
+  total_iters=5000 \
+  task.num_envs=8192 \
+  checkpoint_interval=1000 \
+  upload_interval=1000 \
+  wandb.mode=offline \
+  wandb.name=l0-roa-student-stage2-pace-star-5k-polygon-com \
+  'wandb.tags=[roa_student_stage2,pace_star,polygon_com]' \
+  hydra.run.dir=/absolute/path/to/experiment/runs/star_prod
+```
+
+这套命令直接复用原生 Stage-I checkpoint，以 `stratify_l0` 运行
+`stratify_trials=5`，按完成率 `>=0.8` 且足端 RMS `<0.06 m` 判定 mastered，
+然后使用 `+exp=ppo/pace_star` 训练。命令中的 `_target_` override 会把
+`single_support_com` 替换成 `single_support_polygon_com_exp`，设置
+`weight=2.0`、`sigma=0.08`、`tolerance=0.0`，并保持 `feet_slip=false`。
+基础任务配置同时启用足底最低点抬腿奖励和摆动足接触惩罚。
+
+复现训练还要求使用 `task/motion=l0/filtered_v1` 中配置的同一批动作数据，
+并保证这些数据在目标设备上的路径可用。Git 仓库保存训练代码与配置，
+不保存动作数据、训练 checkpoint、W&B 离线目录和生成的 role map。
+
 ### PACE warmup
 
 ```bash
