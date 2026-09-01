@@ -96,12 +96,13 @@ l0_action_scaling:
   .*_knee_joint: 0.7599
   .*_ankle_pitch_joint: 0.2852
   .*_ankle_roll_joint: 0.5506
-  .*_shoulder_pitch_joint: 2.50
-  .*_shoulder_roll_joint: 1.50
-  .*_elbow_roll_joint: 1.50
-  neck_yaw_joint: 1.50
-  neck_pitch_joint: 0.41
-  neck_roll_joint: 0.28
+  # Holosoma torque-headroom rule: action_scale = 0.25 * max_effort / nominal_kp.
+  .*_shoulder_pitch_joint: 1.9902
+  .*_shoulder_roll_joint: 1.9902
+  .*_elbow_roll_joint: 1.9902
+  neck_yaw_joint: 0.5506
+  neck_pitch_joint: 0.5506
+  neck_roll_joint: 0.5506
 
 l0_body_mass_ranges:
   base_link: [0.9, 1.1]
