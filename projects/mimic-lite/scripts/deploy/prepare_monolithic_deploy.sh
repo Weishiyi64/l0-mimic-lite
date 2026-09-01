@@ -8,6 +8,9 @@ Build an unchanged-ROS2-controller deployment bundle from MimicLite ONNX files.
 Usage:
   prepare_monolithic_deploy.sh POLICY.onnx MOTION.onnx OUTPUT_DIR
 
+POLICY.yaml must be beside POLICY.onnx. Its exported policy_joint_names and
+action_scale are validated and copied into the generated rl_config.yaml.
+
 Output:
   OUTPUT_DIR/policy.onnx
   OUTPUT_DIR/motion.onnx
@@ -30,6 +33,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../../../.." && pwd -P)"
 PYTHON_BIN="${MIMIC_LITE_PYTHON:-${REPO_ROOT}/venv/mjlab/.venv/bin/python}"
 POLICY_SOURCE="$(realpath -- "$1")"
+POLICY_CONFIG="${POLICY_SOURCE%.onnx}.yaml"
 MOTION_SOURCE="$(realpath -- "$2")"
 OUTPUT_DIR="$(realpath -m -- "$3")"
 
@@ -39,6 +43,10 @@ if [[ ! -x "${PYTHON_BIN}" ]]; then
 fi
 if [[ ! -f "${POLICY_SOURCE}" ]]; then
   echo "Policy ONNX not found: ${POLICY_SOURCE}" >&2
+  exit 1
+fi
+if [[ ! -f "${POLICY_CONFIG}" ]]; then
+  echo "Policy export config not found: ${POLICY_CONFIG}" >&2
   exit 1
 fi
 if [[ ! -f "${MOTION_SOURCE}" ]]; then
@@ -57,6 +65,7 @@ mkdir -p -- "${OUTPUT_DIR}"
 
 "${PYTHON_BIN}" "${SCRIPT_DIR}/build_monolithic_robot_policy.py" \
   --policy "${OUTPUT_DIR}/native_policy_deploy.onnx" \
+  --policy-config "${POLICY_CONFIG}" \
   --motion "${OUTPUT_DIR}/native_motion_deploy.onnx" \
   --policy-output "${OUTPUT_DIR}/policy.onnx" \
   --motion-output "${OUTPUT_DIR}/motion.onnx" \

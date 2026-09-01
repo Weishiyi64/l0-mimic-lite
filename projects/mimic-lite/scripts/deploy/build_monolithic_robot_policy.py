@@ -13,10 +13,35 @@ import torch
 from onnx import compose
 from torch import nn
 
+from monolithic_policy_config import load_policy_action_scale
+
 
 HISTORY_STEPS = (0, 1, 2, 3, 4, 8, 16)
 FUTURE_STEPS = (-8, -4, -2, 0, 1, 2, 3, 4)
 SINGLE_OBS_DIM = 80
+JOINT_ORDER = (
+    "left_hip_pitch_joint",
+    "left_hip_roll_joint",
+    "left_hip_yaw_joint",
+    "left_knee_joint",
+    "left_ankle_pitch_joint",
+    "left_ankle_roll_joint",
+    "right_hip_pitch_joint",
+    "right_hip_roll_joint",
+    "right_hip_yaw_joint",
+    "right_knee_joint",
+    "right_ankle_pitch_joint",
+    "right_ankle_roll_joint",
+    "left_shoulder_pitch_joint",
+    "left_shoulder_roll_joint",
+    "left_elbow_roll_joint",
+    "right_shoulder_pitch_joint",
+    "right_shoulder_roll_joint",
+    "right_elbow_roll_joint",
+    "neck_yaw_joint",
+    "neck_pitch_joint",
+    "neck_roll_joint",
+)
 
 
 def quat_to_matrix(q: torch.Tensor) -> torch.Tensor:
@@ -219,6 +244,9 @@ def load_motion(
 
 
 def export(args: argparse.Namespace) -> None:
+    action_scale = load_policy_action_scale(args.policy_config, JOINT_ORDER)
+    joint_order_text = repr(list(JOINT_ORDER))
+    action_scale_text = "[" + ", ".join(f"{value:.10g}" for value in action_scale) + "]"
     joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w = load_motion(args.motion)
     adapter = MonolithicInputAdapter(
         joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w
@@ -272,23 +300,24 @@ def export(args: argparse.Namespace) -> None:
         "frame_stack_indices": "0,-1,-2,-3,-4,-8,-16",
         "single_obs_layout": "root_pos:3,root_quat:4,time_step:1,anchor_ori:6,base_ang_vel:3,joint_pos:21,joint_vel:21,actions:21",
         "embedded_motion": args.motion.name,
+        "action_scale_source": args.policy_config.name,
     }.items():
         merged.metadata_props.append(onnx.StringStringEntryProto(key=key, value=value))
     onnx.checker.check_model(merged)
     onnx.save(merged, str(args.policy_output))
 
     args.config_output.write_text(
-        """RobotCfg:
+        f"""RobotCfg:
   policy_type: "rl_imitation"
   policy_name: "policy"
   motion_name: "motion"
   pub_imitationref_joint_states: false
-  joint_order_isaac: ['left_hip_pitch_joint', 'left_hip_roll_joint', 'left_hip_yaw_joint', 'left_knee_joint', 'left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_hip_pitch_joint', 'right_hip_roll_joint', 'right_hip_yaw_joint', 'right_knee_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint', 'left_shoulder_pitch_joint', 'left_shoulder_roll_joint', 'left_elbow_roll_joint', 'right_shoulder_pitch_joint', 'right_shoulder_roll_joint', 'right_elbow_roll_joint', 'neck_yaw_joint', 'neck_pitch_joint', 'neck_roll_joint']
-  joint_order_mj: ['left_hip_pitch_joint', 'left_hip_roll_joint', 'left_hip_yaw_joint', 'left_knee_joint', 'left_ankle_pitch_joint', 'left_ankle_roll_joint', 'right_hip_pitch_joint', 'right_hip_roll_joint', 'right_hip_yaw_joint', 'right_knee_joint', 'right_ankle_pitch_joint', 'right_ankle_roll_joint', 'left_shoulder_pitch_joint', 'left_shoulder_roll_joint', 'left_elbow_roll_joint', 'right_shoulder_pitch_joint', 'right_shoulder_roll_joint', 'right_elbow_roll_joint', 'neck_yaw_joint', 'neck_pitch_joint', 'neck_roll_joint']
+  joint_order_isaac: {joint_order_text}
+  joint_order_mj: {joint_order_text}
   kps: [11.843525, 11.843525, 11.843525, 11.843525, 21.476259, 5.448969, 11.843525, 11.843525, 11.843525, 11.843525, 21.476259, 5.448969, 0.690872, 0.690872, 0.690872, 0.690872, 0.690872, 0.690872, 5.448969, 5.448969, 5.448969]
   kds: [1.884956, 1.884956, 1.884956, 1.884956, 4.101663, 1.040676, 1.884956, 1.884956, 1.884956, 1.884956, 4.101663, 1.040676, 0.109956, 0.109956, 0.109956, 0.109956, 0.109956, 0.109956, 0.867230, 0.867230, 0.867230]
   default_joint_angles: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-  action_scale: [0.7599, 0.5699, 0.2639, 0.7599, 0.2852, 0.5506, 0.7599, 0.5699, 0.2639, 0.7599, 0.2852, 0.5506, 1.9902, 1.9902, 1.9902, 1.9902, 1.9902, 1.9902, 0.5506, 0.5506, 0.5506]
+  action_scale: {action_scale_text}
   policy_frequency: 50
   lowlevel_frequency: 500
   num_actions: 21
@@ -298,17 +327,17 @@ def export(args: argparse.Namespace) -> None:
   clip_actions: 1000000.0
   command_config:
     items:
-      - {type: "root_pos", dim: 3}
-      - {type: "root_quat", dim: 4}
-      - {type: "contact_mask", dim: 1}
+      - {{type: "root_pos", dim: 3}}
+      - {{type: "root_quat", dim: 4}}
+      - {{type: "contact_mask", dim: 1}}
   observation_config:
     items:
-      - {type: "command", dim: 8, scale: 1.0}
-      - {type: "anchor_ori", dim: 6, scale: 1.0}
-      - {type: "base_ang_vel", dim: 3, scale: 1.0}
-      - {type: "joint_pos", dim: 21, scale: 1.0}
-      - {type: "joint_vel", dim: 21, scale: 1.0}
-      - {type: "actions", dim: 21, scale: 1.0}
+      - {{type: "command", dim: 8, scale: 1.0}}
+      - {{type: "anchor_ori", dim: 6, scale: 1.0}}
+      - {{type: "base_ang_vel", dim: 3, scale: 1.0}}
+      - {{type: "joint_pos", dim: 21, scale: 1.0}}
+      - {{type: "joint_vel", dim: 21, scale: 1.0}}
+      - {{type: "actions", dim: 21, scale: 1.0}}
 """
     )
     adapter_path.unlink()
@@ -317,12 +346,25 @@ def export(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--policy", type=Path, required=True)
+    parser.add_argument(
+        "--policy-config",
+        type=Path,
+        required=True,
+        help="YAML emitted beside the source policy ONNX by scripts/play.py",
+    )
     parser.add_argument("--motion", type=Path, required=True)
     parser.add_argument("--policy-output", type=Path, required=True)
     parser.add_argument("--motion-output", type=Path, required=True)
     parser.add_argument("--config-output", type=Path, required=True)
     args = parser.parse_args()
-    for name in ("policy", "motion", "policy_output", "motion_output", "config_output"):
+    for name in (
+        "policy",
+        "policy_config",
+        "motion",
+        "policy_output",
+        "motion_output",
+        "config_output",
+    ):
         setattr(args, name, getattr(args, name).expanduser().resolve())
     args.policy_output.parent.mkdir(parents=True, exist_ok=True)
     args.motion_output.parent.mkdir(parents=True, exist_ok=True)
