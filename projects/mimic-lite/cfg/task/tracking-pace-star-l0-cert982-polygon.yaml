@@ -1,0 +1,31 @@
+# @package task
+defaults:
+  - /task/tracking-pace-star-l0@_here_
+  - _self_
+
+name: L0V2TrackPaceStarCert982Polygon
+
+# Exact Stage-II task settings used by ot6w667c. The checkpoint and motion-role
+# map remain runtime inputs because they are machine- and experiment-specific.
+command:
+  stage2_upper_position_scale: 1.0
+  reference_contact_key: foot_contact
+  reference_contact_body_names:
+    - left_ankle_roll_link
+    - right_ankle_roll_link
+  require_reference_contact_mask: true
+
+reward:
+  loco:
+    feet_slip:
+      enabled: false
+    single_support_com:
+      _target_: mimic_lite.single_support_polygon_com_exp
+      body_names: [left_ankle_roll_link, right_ankle_roll_link]
+      weight: 2.0
+      sigma: 0.08
+      tolerance: 0.0
+      reference_contact_height: 0.015
+      reference_contact_speed: 0.25
+      use_sole_endpoints: true
+      enabled: true

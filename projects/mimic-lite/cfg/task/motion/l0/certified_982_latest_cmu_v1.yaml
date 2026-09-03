@@ -1,0 +1,18 @@
+# @package task.command
+
+# Certified 982-motion package after excluding 330 CMU clips whose contact
+# masks were not refreshed. Three-way mixture remains unchanged:
+#   main 0.50 / LaFAN 0.30 / SOMA 0.20.
+motion_cfgs:
+  l0_cert982_main:
+    path: /data/home/zsj/motions/l0_wbc_training_motion_982_latest_cmu_only_20260902/main
+    weight: 0.50
+    full_motion: true
+  l0_cert982_lafan:
+    path: /data/home/zsj/motions/l0_wbc_training_motion_982_latest_cmu_only_20260902/lafan
+    weight: 0.30
+    full_motion: true
+  l0_cert982_soma:
+    path: /data/home/zsj/motions/l0_wbc_training_motion_982_latest_cmu_only_20260902/soma
+    weight: 0.20
+    full_motion: true

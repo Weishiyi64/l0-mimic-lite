@@ -74,17 +74,31 @@ def _foot_clearance_heights(
 
 
 def _reference_foot_contact_mask(
-    ref_foot_pos_w: torch.Tensor,
+    command_manager: RobotTracking,
+    body_names: list[str],
+    ref_foot_height: torch.Tensor,
     ref_foot_lin_vel_w: torch.Tensor,
-    ground_height: torch.Tensor,
     height_threshold: float,
     speed_threshold: float,
 ) -> torch.Tensor:
-    """Infer reference contacts from low, nearly stationary foot endpoints."""
-    ref_height = ref_foot_pos_w[..., 2] - ground_height
-    ref_planar_speed = ref_foot_lin_vel_w[..., :2].norm(dim=-1)
-    return (ref_height <= height_threshold) & (
-        ref_planar_speed <= speed_threshold
+    """Use motion contact labels when available, otherwise infer from kinematics."""
+    labeled_contact = getattr(command_manager, "ref_foot_contact", None)
+    if labeled_contact is not None:
+        source_names = list(command_manager.reference_contact_body_names)
+        try:
+            source_indices = [source_names.index(name) for name in body_names]
+        except ValueError as error:
+            raise RuntimeError(
+                "reward foot names are not covered by reference_contact_body_names"
+            ) from error
+        return labeled_contact[:, source_indices].bool()
+    if getattr(command_manager, "require_reference_contact_mask", False):
+        raise RuntimeError("required motion reference contact mask is unavailable")
+    return reference_foot_contact_mask(
+        ref_foot_height,
+        ref_foot_lin_vel_w,
+        height_threshold,
+        speed_threshold,
     )
 
 
@@ -213,7 +227,9 @@ class swing_foot_height_exp(TrackReward, namespace="mimic_lite"):
             sole_offsets=self.sole_offsets,
         )
         ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
-        ref_contact = reference_foot_contact_mask(
+        ref_contact = _reference_foot_contact_mask(
+            self.command_manager,
+            self.body_names,
             ref_height,
             ref_vel,
             self.reference_contact_height,
@@ -299,7 +315,9 @@ class swing_foot_contact_penalty(TrackReward, namespace="mimic_lite"):
             sole_offsets=self.sole_offsets,
         )
         ref_vel = self.command_manager.ref_body_lin_vel_w[:, self.body_indices_tracking]
-        ref_contact = reference_foot_contact_mask(
+        ref_contact = _reference_foot_contact_mask(
+            self.command_manager,
+            self.body_names,
             ref_height,
             ref_vel,
             self.reference_contact_height,
@@ -370,7 +388,9 @@ class single_support_com_exp(TrackReward, namespace="mimic_lite"):
             sole_offsets=self.sole_offsets,
         )
         ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
-        ref_contact = reference_foot_contact_mask(
+        ref_contact = _reference_foot_contact_mask(
+            self.command_manager,
+            self.body_names,
             ref_height,
             ref_vel,
             self.reference_contact_height,
@@ -474,7 +494,9 @@ class single_support_polygon_com_exp(TrackReward, namespace="mimic_lite"):
             sole_offsets=self.sole_offsets,
         )
         ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
-        ref_contact = reference_foot_contact_mask(
+        ref_contact = _reference_foot_contact_mask(
+            self.command_manager,
+            self.body_names,
             ref_height,
             ref_vel,
             self.reference_contact_height,

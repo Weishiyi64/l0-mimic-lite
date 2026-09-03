@@ -4,8 +4,10 @@ import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
 import torch
 from any4hdmi import BaseDataset, MotionDatasetRouter, MotionSample
 from any4hdmi.dataset.full import FullMotionDataset
@@ -172,7 +174,13 @@ def load_motion_dataset_collection(
     joint_names: list[str] | None = None,
     windowed_next_window_device: str | None = "current",
     windowed_pin_window_load: bool = True,
+    reference_contact_key: str | None = None,
+    require_reference_contact_mask: bool = False,
 ) -> BaseDataset:
+    if require_reference_contact_mask and reference_contact_key is None:
+        raise ValueError(
+            "reference_contact_key is required when contact masks are mandatory"
+        )
     datasets = [
         create_dataset_fn(
             cfg.path,
@@ -189,13 +197,112 @@ def load_motion_dataset_collection(
         )
         for cfg in motion_cfgs
     ]
-    if len(datasets) == 1:
+    if len(datasets) == 1 and reference_contact_key is None:
         return datasets[0]
     return WeightedMultiMotionDataset(
         motion_cfgs=motion_cfgs,
         datasets=datasets,
         num_envs=num_envs,
+        target_fps=target_fps,
+        reference_contact_key=reference_contact_key,
+        require_reference_contact_mask=require_reference_contact_mask,
     )
+
+
+def _resample_reference_contact_mask(
+    mask: np.ndarray,
+    *,
+    source_fps: float,
+    target_fps: float,
+    target_length: int,
+) -> torch.Tensor:
+    if mask.ndim != 2 or mask.shape[1] != 2:
+        raise ValueError(f"reference contact mask must have shape [T, 2], got {mask.shape}")
+    if mask.shape[0] <= 0 or target_length <= 0:
+        raise ValueError("reference contact mask lengths must be positive")
+    if source_fps <= 0.0 or target_fps <= 0.0:
+        raise ValueError("reference contact mask FPS values must be positive")
+    if not np.isin(mask, (0, 1)).all():
+        raise ValueError("reference contact mask must contain only 0/1 values")
+
+    target_times = np.arange(target_length, dtype=np.float64) / target_fps
+    source_indices = np.floor(target_times * source_fps + 0.5).astype(np.int64)
+    np.clip(source_indices, 0, mask.shape[0] - 1, out=source_indices)
+    return torch.from_numpy(mask[source_indices].astype(np.bool_, copy=False))
+
+
+def _load_reference_contact_masks(
+    datasets: Sequence[BaseDataset],
+    *,
+    key: str | None,
+    target_fps: int,
+    required: bool,
+) -> torch.Tensor | None:
+    if key is None:
+        if required:
+            raise ValueError("reference_contact_key is required when contact masks are mandatory")
+        return None
+
+    packed_masks: list[torch.Tensor] = []
+    for dataset in datasets:
+        motion_paths = list(dataset.motion_paths)
+        lengths = [int(length) for length in dataset.lengths.detach().cpu().tolist()]
+        if len(motion_paths) != len(lengths):
+            raise ValueError("motion paths and resampled lengths do not match")
+        for raw_path, target_length in zip(motion_paths, lengths, strict=True):
+            path = Path(raw_path)
+            with np.load(path, allow_pickle=False) as payload:
+                if key not in payload:
+                    if required:
+                        raise KeyError(f"{path}: required reference contact field {key!r} is missing")
+                    print(
+                        "[mimic_lite][reference_contact]"
+                        f" disabled: {path} has no {key!r} field"
+                    )
+                    return None
+                if "fps" not in payload:
+                    raise KeyError(f"{path}: fps is required to align reference contacts")
+                mask = np.asarray(payload[key])
+                if "joint_pos" not in payload:
+                    raise KeyError(f"{path}: joint_pos is required to validate reference contacts")
+                source_joint_pos = np.asarray(payload["joint_pos"])
+                source_fps_values = np.asarray(payload["fps"], dtype=np.float64).reshape(-1)
+            if source_joint_pos.ndim < 1 or source_joint_pos.shape[0] <= 0:
+                raise ValueError(f"{path}: source motion length must be positive")
+            source_length = int(source_joint_pos.shape[0])
+            if mask.ndim >= 1 and mask.shape[0] != source_length:
+                raise ValueError(
+                    f"{path}: reference contact mask has {mask.shape[0]} frames, "
+                    f"but source motion has {source_length} frames"
+                )
+            if source_fps_values.size != 1 or not np.isfinite(source_fps_values[0]):
+                raise ValueError(f"{path}: invalid fps {source_fps_values}")
+            packed_masks.append(
+                _resample_reference_contact_mask(
+                    mask,
+                    source_fps=float(source_fps_values[0]),
+                    target_fps=float(target_fps),
+                    target_length=target_length,
+                )
+            )
+
+    if not packed_masks:
+        if required:
+            raise RuntimeError("no reference contact masks were loaded")
+        return None
+    packed = torch.cat(packed_masks, dim=0)
+    expected_steps = sum(int(dataset.num_steps) for dataset in datasets)
+    if packed.shape != (expected_steps, 2):
+        raise ValueError(
+            "packed reference contact mask is not aligned with motion storage: "
+            f"expected {(expected_steps, 2)}, got {tuple(packed.shape)}"
+        )
+    print(
+        "[mimic_lite][reference_contact]"
+        f" key={key} motions={sum(dataset.num_motions for dataset in datasets)}"
+        f" frames={packed.shape[0]} target_fps={target_fps}"
+    )
+    return packed
 
 
 class WeightedMultiMotionDataset(BaseDataset):
@@ -207,6 +314,9 @@ class WeightedMultiMotionDataset(BaseDataset):
         motion_cfgs: Sequence[MotionDatasetConfig],
         datasets: Sequence[BaseDataset],
         num_envs: int,
+        target_fps: int,
+        reference_contact_key: str | None = None,
+        require_reference_contact_mask: bool = False,
     ) -> None:
         if len(motion_cfgs) != len(datasets):
             raise ValueError("motion_cfgs and datasets must have identical lengths")
@@ -223,6 +333,12 @@ class WeightedMultiMotionDataset(BaseDataset):
         self.ends = self.router.ends
         self.lengths = self.router.lengths
         self.device = self.router.device
+        self.reference_foot_contact = _load_reference_contact_masks(
+            self.datasets,
+            key=reference_contact_key,
+            target_fps=target_fps,
+            required=require_reference_contact_mask,
+        )
         weights = torch.tensor([cfg.weight for cfg in self.motion_cfgs])
         self._dataset_probs = (weights / weights.sum()).to(self.device)
         self._env_dataset_id = torch.full(
@@ -246,6 +362,8 @@ class WeightedMultiMotionDataset(BaseDataset):
         self.device = self.router.device
         self._dataset_probs = self._dataset_probs.to(self.device)
         self._env_dataset_id = self._env_dataset_id.to(self.device)
+        if self.reference_foot_contact is not None:
+            self.reference_foot_contact = self.reference_foot_contact.to(self.device)
         return self
 
     def get_slice(
@@ -255,6 +373,22 @@ class WeightedMultiMotionDataset(BaseDataset):
         steps: torch.Tensor,
     ):
         return self.router.get_slice(motion_ids, starts, steps)
+
+    def get_reference_foot_contact_slice(
+        self,
+        motion_ids: torch.Tensor,
+        starts: torch.Tensor,
+        steps: torch.Tensor,
+    ) -> torch.Tensor:
+        if self.reference_foot_contact is None:
+            raise RuntimeError("reference foot contact masks are unavailable")
+        motion_ids = motion_ids.to(device=self.device, dtype=torch.long)
+        starts = starts.to(device=self.device, dtype=torch.long)
+        steps = steps.to(device=self.device, dtype=torch.long)
+        idx = (self.starts[motion_ids] + starts).unsqueeze(1) + steps.unsqueeze(0)
+        idx.clamp_max_(self.ends[motion_ids].unsqueeze(1) - 1)
+        idx.clamp_min_(self.starts[motion_ids].unsqueeze(1))
+        return self.reference_foot_contact[idx]
 
     @property
     def supports_forced_motion_state(self) -> bool:

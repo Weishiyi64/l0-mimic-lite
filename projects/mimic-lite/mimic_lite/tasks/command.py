@@ -398,6 +398,9 @@ class RobotTracking(Command, namespace="mimic_lite"):
         anchor_body_name: str = "torso_link",
         windowed_next_window_device: str | None = "current",
         windowed_pin_window_load: bool = True,
+        reference_contact_key: str | None = None,
+        reference_contact_body_names: List[str] | None = None,
+        require_reference_contact_mask: bool = False,
         call_update: bool = True,
         replay_motion: bool = False,
         record_motion: bool = False,
@@ -443,7 +446,20 @@ class RobotTracking(Command, namespace="mimic_lite"):
             joint_names=motion_joint_names,
             windowed_next_window_device=windowed_next_window_device,
             windowed_pin_window_load=windowed_pin_window_load,
+            reference_contact_key=reference_contact_key,
+            require_reference_contact_mask=require_reference_contact_mask,
         ).to(self.device)
+        self.reference_contact_body_names = list(reference_contact_body_names or [])
+        self.require_reference_contact_mask = bool(require_reference_contact_mask)
+        if self.require_reference_contact_mask:
+            if len(self.reference_contact_body_names) != 2:
+                raise ValueError(
+                    "reference_contact_body_names must contain left and right foot names"
+                )
+            if not callable(
+                getattr(self.dataset, "get_reference_foot_contact_slice", None)
+            ):
+                raise RuntimeError("required reference contact masks are unavailable")
         print(
             "[mimic_lite][motion_dataset]"
             f" pruned bodies={len(self.dataset.body_names)}"
@@ -886,6 +902,14 @@ class RobotTracking(Command, namespace="mimic_lite"):
                 self.t,
                 steps=self.future_steps,
             )
+            contact_slice = getattr(
+                self.dataset, "get_reference_foot_contact_slice", None
+            )
+            self.ref_foot_contact_future = (
+                contact_slice(self.motion_ids, self.t, self.future_steps)
+                if callable(contact_slice)
+                else None
+            )
         env_origins = self.env.scene.env_origins
 
         self.ref_body_pos_future_w = (
@@ -1039,6 +1063,11 @@ class RobotTracking(Command, namespace="mimic_lite"):
             self.ref_joint_vel = self.ref_joint_vel_future_[:, self.reward_current_step_index]
             self.ref_anchor_pos_w = self.ref_anchor_pos_future_w[:, self.reward_current_step_index]
             self.ref_anchor_quat_w = self.ref_anchor_quat_future_w[:, self.reward_current_step_index]
+            self.ref_foot_contact = (
+                self.ref_foot_contact_future[:, self.reward_current_step_index]
+                if self.ref_foot_contact_future is not None
+                else None
+            )
         with ScopedTimer(
             "command_update.current_tracking_state", sync=PROFILE_SYNC_TIMERS
         ):
