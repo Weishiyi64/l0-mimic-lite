@@ -5,8 +5,9 @@ defaults:
 
 name: L0V2TrackPaceStarCert982Polygon
 
-# Exact Stage-II task settings used by ot6w667c. The checkpoint and motion-role
-# map remain runtime inputs because they are machine- and experiment-specific.
+# Stage-II settings based on ot6w667c. Global root-position termination is
+# disabled so horizontal drift does not end training. The checkpoint and
+# motion-role map remain runtime inputs because they are machine-specific.
 command:
   stage2_upper_position_scale: 1.0
   reference_contact_key: foot_contact
@@ -29,3 +30,9 @@ reward:
       reference_contact_speed: 0.25
       use_sole_endpoints: true
       enabled: true
+
+termination:
+  # Ignore global root-position drift during Stage-II. The independent root-Z,
+  # root-orientation, and local-body termination gates remain active.
+  root_pos_error:
+    enabled: false
