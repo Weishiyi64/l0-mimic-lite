@@ -228,6 +228,8 @@ def run(args: argparse.Namespace) -> None:
     video_writer = None
     renderer = None
     record_camera = None
+    ghost_option = None
+    ghost_perturb = None
     if args.record:
         video_path = args.record_path
         if video_path is None:
@@ -244,6 +246,11 @@ def run(args: argparse.Namespace) -> None:
         record_camera.distance = 2.5
         record_camera.azimuth = 135.0
         record_camera.elevation = -20.0
+        if args.reference_ghost:
+            ghost_option = mujoco.MjvOption()
+            mujoco.mjv_defaultOption(ghost_option)
+            ghost_perturb = mujoco.MjvPerturb()
+            mujoco.mjv_defaultPerturb(ghost_perturb)
     control_index = 0
     start_wall = time.monotonic()
     while (steps is None or control_index < steps) and (
@@ -428,6 +435,19 @@ def run(args: argparse.Namespace) -> None:
                 time.sleep(max(0.0, deadline - time.monotonic()))
         if video_writer is not None and renderer is not None and record_camera is not None:
             renderer.update_scene(data, camera=record_camera)
+            if args.reference_ghost:
+                first_ghost_geom = renderer.scene.ngeom
+                mujoco.mjv_addGeoms(
+                    model,
+                    reference_data,
+                    ghost_option,
+                    ghost_perturb,
+                    mujoco.mjtCatBit.mjCAT_DYNAMIC,
+                    renderer.scene,
+                )
+                ghost_rgba = np.asarray(args.reference_ghost_color, dtype=np.float32)
+                for geom_index in range(first_ghost_geom, renderer.scene.ngeom):
+                    renderer.scene.geoms[geom_index].rgba[:] = ghost_rgba
             video_writer.append_data(renderer.render())
     if viewer is not None:
         viewer.close()
@@ -560,6 +580,20 @@ def main() -> None:
     parser.add_argument("--record-dir", type=Path, default=root / "sim2sim_save")
     parser.add_argument("--record-width", type=int, default=1280)
     parser.add_argument("--record-height", type=int, default=720)
+    parser.add_argument(
+        "--reference-ghost",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Overlay the reference pose as a translucent second robot in recordings",
+    )
+    parser.add_argument(
+        "--reference-ghost-color",
+        type=float,
+        nargs=4,
+        metavar=("R", "G", "B", "A"),
+        default=(0.15, 0.75, 1.0, 0.35),
+        help="RGBA color for the reference ghost",
+    )
     run(parser.parse_args())
 
 
