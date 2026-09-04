@@ -19,7 +19,11 @@ from mimic_lite.tasks.multi_dataset import (
     _resample_reference_contact_mask,
     load_motion_dataset_collection,
 )
-from mimic_lite.tasks.rewards.feet import _reference_foot_contact_mask
+from mimic_lite.tasks.rewards.feet import (
+    _normalized_airborne_contact_penalty,
+    _reference_airborne_foot_mask,
+    _reference_foot_contact_mask,
+)
 
 
 def _fake_dataset(path: Path, *, target_length: int) -> BaseDataset:
@@ -57,6 +61,76 @@ def _save_motion(
 
 
 class ReferenceContactMaskTest(unittest.TestCase):
+    def test_airborne_foot_mask_covers_single_support_and_flight(self):
+        ref_contact = torch.tensor(
+            [
+                [True, True],
+                [True, False],
+                [False, True],
+                [False, False],
+                [False, False],
+                [False, False],
+            ]
+        )
+        ref_height = torch.tensor(
+            [
+                [0.08, 0.08],
+                [0.08, 0.08],
+                [0.08, 0.08],
+                [0.08, 0.08],
+                [0.01, 0.02],
+                [0.08, 0.01],
+            ]
+        )
+
+        result = _reference_airborne_foot_mask(
+            ref_contact,
+            ref_height,
+            min_reference_height=0.03,
+        )
+
+        self.assertEqual(
+            result.tolist(),
+            [
+                [False, False],
+                [False, True],
+                [True, False],
+                [True, True],
+                [False, False],
+                [True, False],
+            ],
+        )
+
+    def test_airborne_contact_penalty_is_normalized_by_active_feet(self):
+        active_foot = torch.tensor(
+            [
+                [False, False],
+                [False, True],
+                [True, True],
+                [True, True],
+                [True, True],
+            ]
+        )
+        robot_contact = torch.tensor(
+            [
+                [True, True],
+                [True, True],
+                [True, True],
+                [True, False],
+                [False, False],
+            ]
+        )
+
+        result = _normalized_airborne_contact_penalty(
+            active_foot,
+            robot_contact,
+        )
+
+        torch.testing.assert_close(
+            result,
+            torch.tensor([[0.0], [1.0], [1.0], [0.5], [0.0]]),
+        )
+
     def test_nearest_neighbor_resampling_preserves_binary_phases(self):
         source = np.asarray(
             [

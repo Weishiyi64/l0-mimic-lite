@@ -5,9 +5,10 @@ from mimic_lite.tasks.command import RobotTracking
 from active_adaptation.envs.mdp.rewards.base import Reward as BaseReward
 from active_adaptation.envs.utils import find_bodies, find_sensor_bodies
 from mimic_lite.tasks.rewards.foot_endpoints import (
+    L0_FOOT_CAPSULE_RADIUS,
+    foot_capsule_surface_heights_w,
     foot_sole_points_w,
-    foot_sole_height_w,
-    l0_foot_sole_offsets,
+    l0_foot_capsule_segments,
     l0_foot_support_polygon_offsets,
     point_to_convex_polygon_distance_2d,
     reference_foot_contact_mask,
@@ -50,26 +51,30 @@ def _foot_clearance_heights(
     ground_height: torch.Tensor,
     *,
     use_sole_endpoints: bool,
-    sole_offsets: torch.Tensor | None,
+    capsule_segments: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Reference and robot foot heights. Sole mode uses the lowest capsule point."""
+    """Reference and robot heights above ground at the lowest capsule surface."""
     indices = body_indices
     ref_pos = command_manager.ref_body_pos_w[:, indices]
     robot_pos = command_manager.robot_body_link_pos_w[:, indices]
     if use_sole_endpoints:
-        if sole_offsets is None:
-            raise ValueError("sole_offsets required when use_sole_endpoints is true")
-        ref_height = foot_sole_height_w(
+        if capsule_segments is None:
+            raise ValueError(
+                "capsule_segments required when use_sole_endpoints is true"
+            )
+        _, ref_height = foot_capsule_surface_heights_w(
             ref_pos,
             command_manager.ref_body_quat_w[:, indices],
-            sole_offsets,
-        ) - ground_height
-        robot_height = foot_sole_height_w(
+            capsule_segments,
+            L0_FOOT_CAPSULE_RADIUS,
+        )
+        _, robot_height = foot_capsule_surface_heights_w(
             robot_pos,
             command_manager.robot_body_link_quat_w[:, indices],
-            sole_offsets,
-        ) - ground_height
-        return ref_height, robot_height
+            capsule_segments,
+            L0_FOOT_CAPSULE_RADIUS,
+        )
+        return ref_height - ground_height, robot_height - ground_height
     return ref_pos[..., 2] - ground_height, robot_pos[..., 2] - ground_height
 
 
@@ -100,6 +105,28 @@ def _reference_foot_contact_mask(
         height_threshold,
         speed_threshold,
     )
+
+
+def _reference_airborne_foot_mask(
+    ref_contact: torch.Tensor,
+    ref_foot_height: torch.Tensor,
+    min_reference_height: float,
+) -> torch.Tensor:
+    """Select each reference non-contact foot that is clearly above ground."""
+    return ~ref_contact.bool() & ref_foot_height.ge(min_reference_height)
+
+
+def _normalized_airborne_contact_penalty(
+    active_foot: torch.Tensor,
+    robot_contact: torch.Tensor,
+) -> torch.Tensor:
+    """Return a non-negative [0, 1] wrong-contact rate over active feet."""
+    wrong_contact = active_foot & robot_contact.bool()
+    active_count = active_foot.sum(dim=1, keepdim=True)
+    return wrong_contact.float().sum(
+        dim=1,
+        keepdim=True,
+    ) / active_count.clamp_min(1)
 
 
 def _current_in_contact(contact_sensor, body_ids: torch.Tensor) -> torch.Tensor:
@@ -164,17 +191,17 @@ class feet_slip(TrackReward, namespace="mimic_lite"):
 
 
 class swing_foot_height_exp(TrackReward, namespace="mimic_lite"):
-    """Reward only the missing height of a high reference swing foot.
+    """Reward missing height for each reference foot that should be airborne.
 
-    The term is active only when the reference has exactly one inferred support
-    foot.  This avoids rewarding arbitrary high stepping during double support
-    or flight phases, and the one-sided error does not penalize a slightly
-    higher-than-reference swing foot.
+    Reference contact and exact capsule-surface clearance jointly gate each foot. This covers both
+    single-support swing and two-foot flight while filtering near-ground
+    non-contact label noise. The one-sided error does not penalize a slightly
+    higher-than-reference foot, and averaging over active feet keeps the output
+    in [0, 1] for both one- and two-foot activation.
 
-    On L0 the ankle-roll body origin sits above the toe capsules, so
-    ``use_sole_endpoints=True`` gates on the lowest sole point instead of the
-    body origin.  That is what makes one-leg / toe-off clips visible to the
-    reward.
+    On L0 the ankle-roll body origin sits above four foot capsules, so
+    ``use_sole_endpoints=True`` transforms all eight capsule segment endpoints,
+    subtracts the capsule radius, and gates on the lowest collision surface.
     """
 
     def __init__(
@@ -187,12 +214,15 @@ class swing_foot_height_exp(TrackReward, namespace="mimic_lite"):
         reference_contact_height: float = 0.07,
         reference_contact_speed: float = 0.25,
         tolerance: float = 0.005,
+        clearance_margin: float = 0.0,
         use_sole_endpoints: bool = False,
         **kwargs,
     ):
         super().__init__(env, weight=weight, **kwargs)
         if sigma <= 0.0:
             raise ValueError("swing_foot_height_exp sigma must be positive")
+        if clearance_margin < 0.0:
+            raise ValueError("swing_foot_height_exp clearance_margin must be non-negative")
         if min_reference_height <= reference_contact_height:
             raise ValueError(
                 "min_reference_height must exceed reference_contact_height"
@@ -209,9 +239,10 @@ class swing_foot_height_exp(TrackReward, namespace="mimic_lite"):
         self.reference_contact_height = float(reference_contact_height)
         self.reference_contact_speed = float(reference_contact_speed)
         self.tolerance = float(tolerance)
+        self.clearance_margin = float(clearance_margin)
         self.use_sole_endpoints = bool(use_sole_endpoints)
-        self.sole_offsets = (
-            l0_foot_sole_offsets(self.device, torch.float32)
+        self.capsule_segments = (
+            l0_foot_capsule_segments(self.device, torch.float32)
             if self.use_sole_endpoints
             else None
         )
@@ -224,7 +255,7 @@ class swing_foot_height_exp(TrackReward, namespace="mimic_lite"):
             indices,
             ground_height,
             use_sole_endpoints=self.use_sole_endpoints,
-            sole_offsets=self.sole_offsets,
+            capsule_segments=self.capsule_segments,
         )
         ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
         ref_contact = _reference_foot_contact_mask(
@@ -235,13 +266,17 @@ class swing_foot_height_exp(TrackReward, namespace="mimic_lite"):
             self.reference_contact_height,
             self.reference_contact_speed,
         )
-        single_support = ref_contact.sum(dim=1, keepdim=True) == 1
-        active_foot = (
-            ~ref_contact
-            & (ref_height >= self.min_reference_height)
-            & single_support
+        active_foot = _reference_airborne_foot_mask(
+            ref_contact,
+            ref_height,
+            self.min_reference_height,
         )
-        shortfall = (ref_height - robot_height - self.tolerance).clamp_min(0.0)
+        shortfall = (
+            ref_height
+            + self.clearance_margin
+            - robot_height
+            - self.tolerance
+        ).clamp_min(0.0)
         per_foot_reward = torch.exp(-shortfall.square() / self.sigma**2)
         # Dense lift shaping: standing with an 8 cm shortfall used to yield
         # ~0 under sigma=0.03, so the policy never left the planted local
@@ -256,11 +291,13 @@ class swing_foot_height_exp(TrackReward, namespace="mimic_lite"):
 
 
 class swing_foot_contact_penalty(TrackReward, namespace="mimic_lite"):
-    """Penalize keeping the swing foot planted when the reference is in swing.
+    """Penalize contact by each reference foot that should be airborne.
 
     Height-only terms cannot stop a toe capsule from staying on the ground
     while the ankle body origin already looks high enough.  This term uses the
     contact sensor on the foot bodies, so any planted toe/heel capsule counts.
+    It returns a non-positive wrong-contact rate normalized by active-foot
+    count, keeping the output in [-1, 0] during both swing and two-foot flight.
     """
 
     def __init__(
@@ -299,8 +336,8 @@ class swing_foot_contact_penalty(TrackReward, namespace="mimic_lite"):
         self.reference_contact_speed = float(reference_contact_speed)
         self.min_reference_height = float(min_reference_height)
         self.use_sole_endpoints = bool(use_sole_endpoints)
-        self.sole_offsets = (
-            l0_foot_sole_offsets(self.device, torch.float32)
+        self.capsule_segments = (
+            l0_foot_capsule_segments(self.device, torch.float32)
             if self.use_sole_endpoints
             else None
         )
@@ -312,7 +349,7 @@ class swing_foot_contact_penalty(TrackReward, namespace="mimic_lite"):
             self.body_indices_tracking,
             ground_height,
             use_sole_endpoints=self.use_sole_endpoints,
-            sole_offsets=self.sole_offsets,
+            capsule_segments=self.capsule_segments,
         )
         ref_vel = self.command_manager.ref_body_lin_vel_w[:, self.body_indices_tracking]
         ref_contact = _reference_foot_contact_mask(
@@ -323,16 +360,17 @@ class swing_foot_contact_penalty(TrackReward, namespace="mimic_lite"):
             self.reference_contact_height,
             self.reference_contact_speed,
         )
-        single_support = ref_contact.sum(dim=1, keepdim=True) == 1
-        swing_foot = (
-            ~ref_contact
-            & (ref_height >= self.min_reference_height)
-            & single_support
+        active_foot = _reference_airborne_foot_mask(
+            ref_contact,
+            ref_height,
+            self.min_reference_height,
         )
         robot_contact = _current_in_contact(self.contact_sensor, self.sensor_body_ids)
-        planted_swing = swing_foot & robot_contact
-        penalty = planted_swing.float().sum(dim=1, keepdim=True)
-        return -penalty, swing_foot.any(dim=1, keepdim=True)
+        penalty = _normalized_airborne_contact_penalty(
+            active_foot,
+            robot_contact,
+        )
+        return -penalty, active_foot.any(dim=1, keepdim=True)
 
 
 
@@ -371,8 +409,8 @@ class single_support_com_exp(TrackReward, namespace="mimic_lite"):
         self.reference_contact_height = float(reference_contact_height)
         self.reference_contact_speed = float(reference_contact_speed)
         self.use_sole_endpoints = bool(use_sole_endpoints)
-        self.sole_offsets = (
-            l0_foot_sole_offsets(self.device, torch.float32)
+        self.capsule_segments = (
+            l0_foot_capsule_segments(self.device, torch.float32)
             if self.use_sole_endpoints
             else None
         )
@@ -385,7 +423,7 @@ class single_support_com_exp(TrackReward, namespace="mimic_lite"):
             indices,
             ground_height,
             use_sole_endpoints=self.use_sole_endpoints,
-            sole_offsets=self.sole_offsets,
+            capsule_segments=self.capsule_segments,
         )
         ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
         ref_contact = _reference_foot_contact_mask(
@@ -477,7 +515,10 @@ class single_support_polygon_com_exp(TrackReward, namespace="mimic_lite"):
         self.tolerance = float(tolerance)
         self.reference_contact_height = float(reference_contact_height)
         self.reference_contact_speed = float(reference_contact_speed)
-        self.sole_offsets = l0_foot_sole_offsets(self.device, torch.float32)
+        self.capsule_segments = l0_foot_capsule_segments(
+            self.device,
+            torch.float32,
+        )
         self.support_polygon_offsets = l0_foot_support_polygon_offsets(
             self.device,
             torch.float32,
@@ -491,7 +532,7 @@ class single_support_polygon_com_exp(TrackReward, namespace="mimic_lite"):
             indices,
             ground_height,
             use_sole_endpoints=True,
-            sole_offsets=self.sole_offsets,
+            capsule_segments=self.capsule_segments,
         )
         ref_vel = self.command_manager.ref_body_lin_vel_w[:, indices]
         ref_contact = _reference_foot_contact_mask(

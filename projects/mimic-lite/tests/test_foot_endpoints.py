@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import torch
@@ -20,13 +21,82 @@ SPEC.loader.exec_module(foot_endpoints)
 
 
 class FootEndpointTests(unittest.TestCase):
-    def test_identity_quat_uses_lowest_capsule_z(self):
+    def test_identity_quat_uses_lowest_capsule_surface(self):
         pos = torch.tensor([[[0.0, 0.0, 0.034], [0.0, 0.0, 0.12]]])
         quat = torch.tensor([[[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]])
-        offsets = foot_endpoints.l0_foot_sole_offsets("cpu", torch.float32)
-        height = foot_endpoints.foot_sole_height_w(pos, quat, offsets)
-        self.assertAlmostEqual(float(height[0, 0]), 0.034 - 0.026, places=5)
-        self.assertAlmostEqual(float(height[0, 1]), 0.12 - 0.026, places=5)
+        segments = foot_endpoints.l0_foot_capsule_segments("cpu", torch.float32)
+        per_geom, height = foot_endpoints.foot_capsule_surface_heights_w(
+            pos,
+            quat,
+            segments,
+            foot_endpoints.L0_FOOT_CAPSULE_RADIUS,
+        )
+
+        torch.testing.assert_close(per_geom[0, 0], torch.zeros(4))
+        self.assertAlmostEqual(float(height[0, 0]), 0.0, places=5)
+        self.assertAlmostEqual(float(height[0, 1]), 0.12 - 0.034, places=5)
+
+    def test_pitch_uses_lowest_segment_endpoint_not_midpoint(self):
+        pos = torch.tensor([[[0.0, 0.0, 0.1]]])
+        half_sqrt_two = 2.0**-0.5
+        quat = torch.tensor(
+            [[[half_sqrt_two, 0.0, half_sqrt_two, 0.0]]]
+        )
+        segments = foot_endpoints.l0_foot_capsule_segments("cpu", torch.float32)
+
+        per_geom, height = foot_endpoints.foot_capsule_surface_heights_w(
+            pos,
+            quat,
+            segments,
+            foot_endpoints.L0_FOOT_CAPSULE_RADIUS,
+        )
+
+        expected = torch.tensor([[[0.032, 0.032, 0.147, 0.147]]])
+        torch.testing.assert_close(per_geom, expected, atol=1e-6, rtol=0.0)
+        self.assertAlmostEqual(float(height[0, 0]), 0.032, places=5)
+
+    def test_capsule_geometry_matches_training_and_sim2sim_mjcf(self):
+        expected_segments = foot_endpoints.l0_foot_capsule_segments(
+            "cpu",
+            torch.float64,
+        )
+        xml_dir = MIMIC / "mimic_lite" / "assets" / "l0_v2" / "xmls"
+
+        for filename in ("l0_v2.xml", "l0_v2_sim2sim.xml"):
+            with self.subTest(filename=filename):
+                root = ET.parse(xml_dir / filename).getroot()
+                capsule_default = root.find(
+                    ".//default[@class='foot_capsule']/geom"
+                )
+                self.assertIsNotNone(capsule_default)
+                radius = float(capsule_default.attrib["size"].split()[0])
+
+                ankle = root.find(".//body[@name='left_ankle_roll_link']")
+                self.assertIsNotNone(ankle)
+                geoms = sorted(
+                    (
+                        geom
+                        for geom in ankle.findall("geom")
+                        if geom.attrib.get("name", "").startswith(
+                            "left_foot"
+                        )
+                    ),
+                    key=lambda geom: geom.attrib["name"],
+                )
+                self.assertEqual(len(geoms), 4)
+                actual_segments = torch.tensor(
+                    [
+                        [float(value) for value in geom.attrib["fromto"].split()]
+                        for geom in geoms
+                    ],
+                    dtype=torch.float64,
+                ).reshape(4, 2, 3)
+
+                torch.testing.assert_close(actual_segments, expected_segments)
+                self.assertAlmostEqual(
+                    radius,
+                    foot_endpoints.L0_FOOT_CAPSULE_RADIUS,
+                )
 
     def test_contact_mask_keeps_planted_and_swing_separate(self):
         height = torch.tensor([[0.008, 0.087]])

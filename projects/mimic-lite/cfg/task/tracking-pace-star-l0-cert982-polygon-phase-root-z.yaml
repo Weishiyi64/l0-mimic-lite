@@ -1,0 +1,33 @@
+# @package task
+defaults:
+  - /task/tracking-pace-star-l0-cert982-polygon@_here_
+  - _self_
+
+name: L0V2TrackPaceStarCert982PolygonPhaseRootZ
+
+# Stage-II-only swing clearance hardening. Heights are measured at the lowest
+# surface of the four foot collision capsules. The 2 cm activation threshold
+# preserves the old physical gate after removing the 8 mm centerline bias; a
+# 1 cm one-sided margin protects against root-height lag and foot-attitude error.
+reward:
+  loco:
+    swing_foot_height:
+      sigma: 0.06
+      min_reference_height: 0.02
+      clearance_margin: 0.01
+    swing_foot_contact:
+      weight: 6.0
+      min_reference_height: 0.02
+
+# Preserve the strict 8 cm / 10-step support gate.  Only reference two-foot
+# flight gets a 12 cm / 15-step gate, followed by 5 control steps (0.10 s) of
+# touchdown grace.  Global root-XY termination remains disabled by the parent.
+termination:
+  root_z_error:
+    _target_: phase_aware_cum_body_z_error
+    body_names: ${task.shared.termination_root_body_name}
+    min_steps: 10
+    threshold: 0.08
+    flight_min_steps: 15
+    flight_threshold: 0.12
+    landing_grace_steps: 5
