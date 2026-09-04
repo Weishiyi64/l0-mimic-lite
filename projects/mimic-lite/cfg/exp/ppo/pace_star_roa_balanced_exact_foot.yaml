@@ -1,0 +1,26 @@
+# @package _global_
+defaults:
+  - /exp/ppo/pace_star_roa_balanced
+  - _self_
+
+# Stage-I -> Stage-II balanced training with exact L0 foot-capsule clearance.
+# These values live in the experiment layer so they cannot be overwritten by
+# the older swing-foot settings inherited from pace_star_roa_balanced.
+task:
+  reward:
+    loco:
+      swing_foot_height:
+        weight: 4.0
+        sigma: 0.06
+        min_reference_height: 0.02
+        reference_contact_height: 0.015
+        tolerance: 0.005
+        clearance_margin: 0.01
+        use_sole_endpoints: true
+        enabled: true
+      swing_foot_contact:
+        weight: 6.0
+        min_reference_height: 0.02
+        reference_contact_height: 0.015
+        use_sole_endpoints: true
+        enabled: true
