@@ -1,0 +1,41 @@
+# @package _global_
+defaults:
+  - /exp/ppo/pace_star_roa_balanced_exact_foot
+  - _self_
+
+# Stage-II continuation for reference-gated two-foot take-off and flight.
+# Policy observations/actions are unchanged; only reward and PACE sampling
+# change, so Stage-II checkpoints with the 399+240 -> 21 ABI remain loadable.
+task:
+  command:
+    # 70% acquisition * 21.4286% sustained-flight bins = 15% total envs.
+    flight_acquisition_fraction: 0.2142857142857143
+    flight_min_consecutive_steps: 5
+  reward:
+    loco:
+      flight_root_z:
+        _target_: mimic_lite.flight_root_z_tracking_exp
+        root_body_name: ${task.shared.reward_root_body_name}
+        body_names: ["left_ankle_roll_link", "right_ankle_roll_link"]
+        weight: 0.75
+        sigma: 0.06
+        min_reference_clearance: 0.03
+        enabled: true
+      flight_root_vz:
+        _target_: mimic_lite.flight_root_vz_tracking_exp
+        root_body_name: ${task.shared.reward_root_body_name}
+        body_names: ["left_ankle_roll_link", "right_ankle_roll_link"]
+        weight: 0.5
+        sigma: 0.5
+        min_reference_clearance: 0.03
+        lookahead_steps: 3
+        enabled: true
+      flight_common_clearance:
+        _target_: mimic_lite.flight_common_clearance_exp
+        body_names: ["left_ankle_roll_link", "right_ankle_roll_link"]
+        weight: 1.0
+        sigma: 0.06
+        min_reference_clearance: 0.03
+        tolerance: 0.005
+        clearance_margin: 0.005
+        enabled: true

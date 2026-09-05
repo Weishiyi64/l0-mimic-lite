@@ -116,6 +116,47 @@ def _reference_airborne_foot_mask(
     return ~ref_contact.bool() & ref_foot_height.ge(min_reference_height)
 
 
+def _reference_flight_phase_masks(
+    ref_contact_future: torch.Tensor,
+    reward_step_index: int,
+    lookahead_steps: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return labeled flight and high-confidence pre-flight masks.
+
+    Pre-flight is recognized only when every available look-ahead frame is a
+    two-foot non-contact frame.  This makes a short isolated ``[0, 0]`` label
+    unable to activate take-off shaping.
+    """
+    if ref_contact_future.ndim != 3 or ref_contact_future.shape[-1] != 2:
+        raise ValueError(
+            "ref_contact_future must have shape [num_envs, future_steps, 2]"
+        )
+    if lookahead_steps <= 0:
+        raise ValueError("lookahead_steps must be positive")
+    if not 0 <= reward_step_index < ref_contact_future.shape[1]:
+        raise ValueError("reward_step_index is outside ref_contact_future")
+
+    current_flight = ~ref_contact_future[:, reward_step_index].bool().any(dim=1)
+    lookahead_end = min(
+        ref_contact_future.shape[1], reward_step_index + lookahead_steps + 1
+    )
+    future_contact = ref_contact_future[:, reward_step_index + 1 : lookahead_end]
+    if future_contact.shape[1] < lookahead_steps:
+        raise ValueError(
+            "reference buffer does not contain the requested flight look-ahead"
+        )
+    sustained_future_flight = (~future_contact.bool().any(dim=-1)).all(dim=1)
+    return current_flight, ~current_flight & sustained_future_flight
+
+
+def _flight_tracking_reward(
+    error: torch.Tensor,
+    sigma: float,
+) -> torch.Tensor:
+    """Exponential scalar tracking reward used by flight-only terms."""
+    return torch.exp(-error.square() / sigma**2).unsqueeze(1)
+
+
 def _normalized_airborne_contact_penalty(
     active_foot: torch.Tensor,
     robot_contact: torch.Tensor,
@@ -371,6 +412,163 @@ class swing_foot_contact_penalty(TrackReward, namespace="mimic_lite"):
             robot_contact,
         )
         return -penalty, active_foot.any(dim=1, keepdim=True)
+
+
+class _l0_flight_reward(TrackReward, namespace="mimic_lite"):
+    """Shared exact-foot geometry and reference-phase gating for flight."""
+
+    def __init__(
+        self,
+        env,
+        body_names: str | list[str],
+        weight: float,
+        sigma: float,
+        min_reference_clearance: float = 0.03,
+        **kwargs,
+    ):
+        super().__init__(env, weight=weight, **kwargs)
+        if sigma <= 0.0:
+            raise ValueError("flight reward sigma must be positive")
+        if min_reference_clearance <= 0.0:
+            raise ValueError("min_reference_clearance must be positive")
+        self.body_indices_tracking, self.body_names = (
+            _select_tracking_body_names(self.command_manager, body_names)
+        )
+        if len(self.body_indices_tracking) != 2:
+            raise ValueError("flight rewards require exactly two foot bodies")
+        self.sigma = float(sigma)
+        self.min_reference_clearance = float(min_reference_clearance)
+        self.capsule_segments = l0_foot_capsule_segments(
+            self.device, torch.float32
+        )
+
+    def _current_reference_flight(self) -> torch.Tensor:
+        ref_contact = getattr(self.command_manager, "ref_foot_contact", None)
+        if ref_contact is None:
+            raise RuntimeError("flight rewards require reference contact labels")
+        ground_height = self.env.scene.env_origins[:, None, 2]
+        ref_height, _ = _foot_clearance_heights(
+            self.command_manager,
+            self.body_indices_tracking,
+            ground_height,
+            use_sole_endpoints=True,
+            capsule_segments=self.capsule_segments,
+        )
+        labeled_flight = ~ref_contact.bool().any(dim=1)
+        geometric_flight = ref_height.amin(dim=1).ge(
+            self.min_reference_clearance
+        )
+        return labeled_flight & geometric_flight
+
+
+class flight_root_z_tracking_exp(_l0_flight_reward, namespace="mimic_lite"):
+    """Track root height only during verified reference two-foot flight."""
+
+    def __init__(self, env, root_body_name: str, **kwargs):
+        super().__init__(env, **kwargs)
+        root_indices, _ = _select_tracking_body_names(
+            self.command_manager, [root_body_name]
+        )
+        if len(root_indices) != 1:
+            raise ValueError("flight_root_z_tracking_exp requires one root body")
+        self.root_body_index = root_indices[0]
+
+    def _compute(self):
+        error = (
+            self.command_manager.ref_body_pos_w[:, self.root_body_index, 2]
+            - self.command_manager.robot_body_link_pos_w[
+                :, self.root_body_index, 2
+            ]
+        ).abs()
+        active = self._current_reference_flight().unsqueeze(1)
+        return _flight_tracking_reward(error, self.sigma), active
+
+
+class flight_root_vz_tracking_exp(_l0_flight_reward, namespace="mimic_lite"):
+    """Track vertical root velocity through take-off preparation and flight."""
+
+    def __init__(
+        self,
+        env,
+        root_body_name: str,
+        lookahead_steps: int = 3,
+        **kwargs,
+    ):
+        super().__init__(env, **kwargs)
+        if lookahead_steps <= 0:
+            raise ValueError("lookahead_steps must be positive")
+        root_indices, _ = _select_tracking_body_names(
+            self.command_manager, [root_body_name]
+        )
+        if len(root_indices) != 1:
+            raise ValueError("flight_root_vz_tracking_exp requires one root body")
+        self.root_body_index = root_indices[0]
+        self.lookahead_steps = int(lookahead_steps)
+
+    def _compute(self):
+        ref_contact_future = getattr(
+            self.command_manager, "ref_foot_contact_future", None
+        )
+        if ref_contact_future is None:
+            raise RuntimeError("flight rewards require future contact labels")
+        _, preflight = _reference_flight_phase_masks(
+            ref_contact_future,
+            self.command_manager.reward_current_step_index,
+            self.lookahead_steps,
+        )
+        active = self._current_reference_flight() | preflight
+        error = (
+            self.command_manager.ref_body_lin_vel_w[
+                :, self.root_body_index, 2
+            ]
+            - self.command_manager.robot_body_lin_vel_w[
+                :, self.root_body_index, 2
+            ]
+        ).abs()
+        return _flight_tracking_reward(error, self.sigma), active.unsqueeze(1)
+
+
+class flight_common_clearance_exp(_l0_flight_reward, namespace="mimic_lite"):
+    """Reward the lower of the two exact sole clearances during flight.
+
+    Taking the minimum across feet prevents one high foot from hiding a
+    planted or barely lifted contralateral foot.
+    """
+
+    def __init__(
+        self,
+        env,
+        tolerance: float = 0.005,
+        clearance_margin: float = 0.005,
+        **kwargs,
+    ):
+        super().__init__(env, **kwargs)
+        if tolerance < 0.0 or clearance_margin < 0.0:
+            raise ValueError(
+                "flight clearance tolerance and margin must be non-negative"
+            )
+        self.tolerance = float(tolerance)
+        self.clearance_margin = float(clearance_margin)
+
+    def _compute(self):
+        ground_height = self.env.scene.env_origins[:, None, 2]
+        ref_height, robot_height = _foot_clearance_heights(
+            self.command_manager,
+            self.body_indices_tracking,
+            ground_height,
+            use_sole_endpoints=True,
+            capsule_segments=self.capsule_segments,
+        )
+        ref_common = ref_height.amin(dim=1)
+        robot_common = robot_height.amin(dim=1)
+        shortfall = (
+            ref_common
+            + self.clearance_margin
+            - robot_common
+            - self.tolerance
+        ).clamp_min(0.0)
+        active = self._current_reference_flight().unsqueeze(1)
+        return _flight_tracking_reward(shortfall, self.sigma), active
 
 
 

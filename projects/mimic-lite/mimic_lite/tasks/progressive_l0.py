@@ -16,6 +16,43 @@ from mimic_lite.tasks.pace_star_roles import (
 )
 
 
+def _contains_consecutive_true(mask: torch.Tensor, min_steps: int) -> bool:
+    """Whether a one-dimensional mask contains a sustained true run."""
+    if mask.ndim != 1:
+        raise ValueError("mask must be one-dimensional")
+    if min_steps <= 0:
+        raise ValueError("min_steps must be positive")
+    if len(mask) < min_steps:
+        return False
+    return bool(mask.unfold(0, min_steps, 1).all(dim=1).any().item())
+
+
+def _set_group_probability_mass(
+    probabilities: torch.Tensor,
+    group_mask: torch.Tensor,
+    group_fraction: float,
+) -> torch.Tensor:
+    """Normalize probabilities while assigning an exact mass to one group."""
+    if probabilities.ndim != 1 or group_mask.shape != probabilities.shape:
+        raise ValueError("probabilities and group_mask must be matching vectors")
+    if not 0.0 < group_fraction < 1.0:
+        raise ValueError("group_fraction must be in (0, 1)")
+    if not torch.any(group_mask) or not torch.any(~group_mask):
+        raise ValueError("both probability groups must be non-empty")
+    result = torch.empty_like(probabilities)
+    result[group_mask] = (
+        probabilities[group_mask]
+        / probabilities[group_mask].sum().clamp_min(1e-12)
+        * group_fraction
+    )
+    result[~group_mask] = (
+        probabilities[~group_mask]
+        / probabilities[~group_mask].sum().clamp_min(1e-12)
+        * (1.0 - group_fraction)
+    )
+    return result
+
+
 class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
     """L0 hybrid tracking with completion-derived PACE motion roles.
 
@@ -33,6 +70,8 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         difficulty_bin_steps: int = 20,
         difficulty_ema_alpha: float = 0.05,
         difficulty_uniform_ratio: float = 0.1,
+        flight_acquisition_fraction: float = 0.0,
+        flight_min_consecutive_steps: int = 5,
         stage2_upper_position_scale: float | None = None,
         **kwargs,
     ) -> None:
@@ -57,12 +96,18 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             raise ValueError("difficulty_ema_alpha must be in (0, 1]")
         if not 0.0 < difficulty_uniform_ratio <= 1.0:
             raise ValueError("difficulty_uniform_ratio must be in (0, 1]")
+        if not 0.0 <= flight_acquisition_fraction < 1.0:
+            raise ValueError("flight_acquisition_fraction must be in [0, 1)")
+        if flight_min_consecutive_steps <= 0:
+            raise ValueError("flight_min_consecutive_steps must be positive")
 
         self.motion_role_path = motion_role_path
         self.acquisition_fraction = float(acquisition_fraction)
         self.difficulty_bin_steps = int(difficulty_bin_steps)
         self.difficulty_ema_alpha = float(difficulty_ema_alpha)
         self.difficulty_uniform_ratio = float(difficulty_uniform_ratio)
+        self.flight_acquisition_fraction = float(flight_acquisition_fraction)
+        self.flight_min_consecutive_steps = int(flight_min_consecutive_steps)
         self._forced_motion_ids: torch.Tensor | None = None
         self._forced_start_ts: torch.Tensor | None = None
         self._forced_end_ts: torch.Tensor | None = None
@@ -109,8 +154,9 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             ],
             dim=-1,
         )
-        self._configure_role_clips(whole_motion_clips, whole_motion_clips)
-        if motion_role_path is not None:
+        if motion_role_path is None:
+            self._configure_role_clips(whole_motion_clips, whole_motion_clips)
+        else:
             self._load_motion_roles(Path(motion_role_path))
             if stage2_upper_position_scale is None:
                 raise ValueError(
@@ -222,6 +268,7 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         clip_starts = []
         clip_ends = []
         bin_base_weights = []
+        bin_motion_ids = []
         if challenging_clip_weights is None:
             challenging_clip_weights = [1.0] * len(challenging_clips)
         if len(challenging_clip_weights) != len(challenging_clips):
@@ -249,6 +296,7 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
                 clip_starts.append(clip_start)
                 clip_ends.append(clip_end)
                 bin_base_weights.append(float(clip_weight) / clip_bin_count)
+                bin_motion_ids.append(motion_id)
         if len(set(bin_ids)) != len(bin_ids):
             raise ValueError(
                 "Challenging clip boundaries reuse a difficulty bin; choose a "
@@ -275,6 +323,79 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         self._challenging_bin_base_weights /= (
             self._challenging_bin_base_weights.sum().clamp_min(1e-12)
         )
+        self._challenging_bin_is_flight = self._sustained_flight_bin_mask(
+            torch.tensor(bin_motion_ids, dtype=torch.long, device=self.device),
+            self._challenging_bin_starts,
+            self._challenging_bin_ends,
+        )
+        if self.flight_acquisition_fraction > 0.0 and (
+            not torch.any(self._challenging_bin_is_flight)
+            or not torch.any(~self._challenging_bin_is_flight)
+        ):
+            raise ValueError(
+                "flight-targeted sampling requires both sustained-flight and "
+                "non-flight challenging bins"
+            )
+
+    def _sustained_flight_bin_mask(
+        self,
+        motion_ids: torch.Tensor,
+        start_steps: torch.Tensor,
+        end_steps: torch.Tensor,
+    ) -> torch.Tensor:
+        """Classify all bins with one vectorized pass over contact labels."""
+        reference_contact = getattr(
+            self.dataset, "reference_foot_contact", None
+        )
+        starts = getattr(self.dataset, "starts", None)
+        if reference_contact is None or starts is None:
+            if self.flight_acquisition_fraction > 0.0:
+                raise RuntimeError(
+                    "flight-targeted sampling requires reference contact labels"
+                )
+            return torch.zeros_like(start_steps, dtype=torch.bool)
+
+        min_steps = self.flight_min_consecutive_steps
+        # This is a one-time initialization pass.  Keep it on CPU so malformed
+        # role boundaries produce an ordinary diagnostic instead of an
+        # asynchronous CUDA device-side assertion.
+        reference_contact_cpu = reference_contact.detach().cpu()
+        starts_cpu = starts.detach().cpu()
+        motion_ids_cpu = motion_ids.detach().cpu()
+        start_steps_cpu = start_steps.detach().cpu()
+        end_steps_cpu = end_steps.detach().cpu()
+        two_foot_flight = ~reference_contact_cpu.bool().any(dim=1)
+        if len(two_foot_flight) < min_steps:
+            return torch.zeros_like(start_steps, dtype=torch.bool)
+        sustained_start = two_foot_flight.unfold(0, min_steps, 1).all(dim=1)
+        prefix = torch.cat(
+            [
+                torch.zeros(1, dtype=torch.long),
+                sustained_start.long().cumsum(dim=0),
+            ]
+        )
+        global_starts = starts_cpu[motion_ids_cpu] + start_steps_cpu
+        last_valid_starts = (
+            starts_cpu[motion_ids_cpu] + end_steps_cpu - min_steps
+        )
+        valid_length = last_valid_starts.ge(global_starts)
+        global_ends = starts_cpu[motion_ids_cpu] + end_steps_cpu
+        if (
+            torch.any(global_starts < 0)
+            or torch.any(global_ends > len(reference_contact_cpu))
+            or torch.any(last_valid_starts + 1 >= len(prefix))
+        ):
+            raise ValueError(
+                "flight-bin boundaries are outside packed reference contacts"
+            )
+        # A final remainder bin may be shorter than ``min_steps``.  Such a bin
+        # has no valid window start, so clamp its otherwise out-of-range prefix
+        # index and let ``valid_length`` classify it as non-flight.
+        max_prefix_index = len(prefix) - 1
+        safe_first = global_starts.clamp(0, max_prefix_index)
+        safe_after_last = (last_valid_starts + 1).clamp(0, max_prefix_index)
+        window_count = prefix[safe_after_last] - prefix[safe_first]
+        return (valid_length & window_count.gt(0)).to(self.device)
 
     def force_motion_ids(self, motion_ids: Sequence[int] | torch.Tensor) -> None:
         forced = torch.as_tensor(
@@ -328,13 +449,22 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
     def _difficulty_probabilities(self) -> torch.Tensor:
         scores = self._difficulty_scores[self._challenging_bin_ids]
         if not torch.any(scores > 0.0):
-            return self._challenging_bin_base_weights
-        difficulty = scores.clamp_min(0.0)
-        difficulty /= difficulty.sum().clamp_min(1e-12)
-        return (
-            self.difficulty_uniform_ratio * self._challenging_bin_base_weights
-            + (1.0 - self.difficulty_uniform_ratio) * difficulty
-        )
+            probabilities = self._challenging_bin_base_weights
+        else:
+            difficulty = scores.clamp_min(0.0)
+            difficulty /= difficulty.sum().clamp_min(1e-12)
+            probabilities = (
+                self.difficulty_uniform_ratio
+                * self._challenging_bin_base_weights
+                + (1.0 - self.difficulty_uniform_ratio) * difficulty
+            )
+        if self.flight_acquisition_fraction > 0.0:
+            probabilities = _set_group_probability_mass(
+                probabilities,
+                self._challenging_bin_is_flight,
+                self.flight_acquisition_fraction,
+            )
+        return probabilities
 
     def _motion_bin_ids(
         self, motion_ids: torch.Tensor, motion_t: torch.Tensor
