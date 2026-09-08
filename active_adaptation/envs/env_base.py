@@ -1,3 +1,4 @@
+import math
 import os
 import warnings
 from collections import OrderedDict
@@ -299,6 +300,11 @@ class _EnvBase(EnvBase, RegistryMixin):
                 self, group_name, funcs, enabled, compile
             )
 
+        self._reward_weight_schedules = self._parse_reward_weight_schedules(
+            self.cfg.get("reward_weight_schedule", [])
+        )
+        self._apply_reward_weight_schedule(self.current_iter)
+
         # MDP: terminations
         print("Termination functions:")
         for term_name, term_cfg in self.cfg.get("termination", {}).items():
@@ -397,6 +403,77 @@ class _EnvBase(EnvBase, RegistryMixin):
     # ---------------------------------------------------------------------
     def set_progress(self, progress: int):
         self.current_iter = progress
+        self._apply_reward_weight_schedule(progress)
+
+    def _parse_reward_weight_schedules(self, schedule_cfg):
+        """Validate piecewise-linear, optimizer-update reward schedules."""
+        schedules = []
+        targets = set()
+        for index, raw_schedule in enumerate(schedule_cfg):
+            schedule = dict(raw_schedule)
+            group_name = schedule.get("group")
+            term_name = schedule.get("term")
+            target = (group_name, term_name)
+            label = f"reward_weight_schedule[{index}]"
+            if not isinstance(group_name, str) or not isinstance(term_name, str):
+                raise ValueError(f"{label} requires string group and term names")
+            if target in targets:
+                raise ValueError(
+                    f"Duplicate reward weight schedule for {group_name}.{term_name}"
+                )
+            targets.add(target)
+
+            group = self.reward_groups.get(group_name)
+            if group is None or term_name not in group.funcs:
+                raise ValueError(
+                    f"{label} targets unknown reward term "
+                    f"{group_name}.{term_name}"
+                )
+
+            raw_points = schedule.get("points")
+            if not raw_points or len(raw_points) < 2:
+                raise ValueError(f"{label}.points requires at least two entries")
+            points = []
+            previous_update = -1
+            for point_index, raw_point in enumerate(raw_points):
+                if len(raw_point) != 2:
+                    raise ValueError(
+                        f"{label}.points[{point_index}] must be [update, weight]"
+                    )
+                update = int(raw_point[0])
+                weight = float(raw_point[1])
+                if update < 0 or update <= previous_update:
+                    raise ValueError(
+                        f"{label}.points updates must be strictly increasing "
+                        "non-negative integers"
+                    )
+                if not math.isfinite(weight):
+                    raise ValueError(f"{label}.points weights must be finite")
+                points.append((update, weight))
+                previous_update = update
+            schedules.append((group_name, term_name, tuple(points)))
+        return tuple(schedules)
+
+    @staticmethod
+    def _interpolate_reward_weight(progress: int, points) -> float:
+        if progress <= points[0][0]:
+            return points[0][1]
+        for (start_update, start_weight), (end_update, end_weight) in zip(
+            points, points[1:]
+        ):
+            if progress <= end_update:
+                alpha = (progress - start_update) / (end_update - start_update)
+                return start_weight + alpha * (end_weight - start_weight)
+        return points[-1][1]
+
+    def _apply_reward_weight_schedule(self, progress: int) -> None:
+        for group_name, term_name, points in self._reward_weight_schedules:
+            weight = self._interpolate_reward_weight(int(progress), points)
+            self.reward_groups[group_name].funcs[term_name].weight = weight
+            if hasattr(self, "extra"):
+                self.extra[
+                    f"reward_schedule/{group_name}/{term_name}_weight"
+                ] = weight
 
     @staticmethod
     def _callback_label(callback) -> str:
