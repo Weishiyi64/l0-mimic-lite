@@ -9,6 +9,8 @@ Replace the existing experiment argument with:
 ```
 
 This inherits the current jump curriculum and enables paired references.
+Policy symmetry / mirror loss stays off (`algo.sym_loss_coef=0`). Turn it on
+later with an explicit positive coefficient if needed.
 Keep the existing task, motion set, Stage-I transfer checkpoint and role map.
 The original recipe remains available; an explicit `false` override disables
 augmentation even with the new recipe.

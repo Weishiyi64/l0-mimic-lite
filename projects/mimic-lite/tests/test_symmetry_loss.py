@@ -32,6 +32,9 @@ LOWER_PATTERNS = (
     ".*_ankle_.*_joint",
 )
 STAGE2_EXP = MIMIC_LITE_ROOT / "cfg" / "exp" / "ppo" / "pace_star_roa.yaml"
+STAGE2_MIRROR_EXP = (
+    MIMIC_LITE_ROOT / "cfg" / "exp" / "ppo" / "pace_star_roa_jump_dynamics_curriculum_mirror.yaml"
+)
 
 
 def _action_transform() -> SymmetryTransform:
@@ -122,8 +125,11 @@ class SymmetryLossTests(unittest.TestCase):
 
     def test_stage2_yaml_exposes_the_hydra_knobs(self):
         config = yaml.safe_load(STAGE2_EXP.read_text(encoding="utf-8"))
-        self.assertEqual(config["algo"]["sym_loss_coef"], 4.0)
+        self.assertEqual(config["algo"]["sym_loss_coef"], 0.0)
         self.assertEqual(config["algo"]["sym_loss_joint_names"], list(LOWER_PATTERNS))
+        mirror = yaml.safe_load(STAGE2_MIRROR_EXP.read_text(encoding="utf-8"))
+        self.assertTrue(mirror["task"]["command"]["reference_mirror_augmentation"])
+        self.assertEqual(mirror["algo"]["sym_loss_coef"], 0.0)
 
     def test_zero_coef_skips_the_stacked_actor_forward(self):
         policy = PPOPolicy.__new__(PPOPolicy)
