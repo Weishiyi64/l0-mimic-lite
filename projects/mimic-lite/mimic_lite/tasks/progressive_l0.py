@@ -9,6 +9,7 @@ from any4hdmi.dataset.full import FullMotionDataset
 
 from mimic_lite.tasks.command import HybridRandomJointTracking
 from mimic_lite.tasks.multi_dataset import WeightedMultiMotionDataset
+from mimic_lite.tasks.mirrored_dataset import MirroredMotionDataset
 from mimic_lite.tasks.pace_star_roles import (
     MotionClip,
     reason_balanced_clip_weights,
@@ -73,13 +74,24 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
         flight_acquisition_fraction: float = 0.0,
         flight_min_consecutive_steps: int = 5,
         stage2_upper_position_scale: float | None = None,
+        reference_mirror_augmentation: bool = False,
         **kwargs,
     ) -> None:
         super().__init__(env, **kwargs)
+        self.reference_mirror_augmentation = bool(reference_mirror_augmentation)
+        if self.reference_mirror_augmentation:
+            if self.use_motion_upper_body:
+                raise ValueError("Stage-II reference mirroring requires random upper-body targets")
+            self.dataset = MirroredMotionDataset(
+                self.dataset,
+                num_envs=self.num_envs,
+                joint_mapping=self.asset.cfg.joint_symmetry_mapping,
+                body_mapping=self.asset.cfg.spatial_symmetry_mapping,
+            )
         supports_forced_motion_state = isinstance(
             self.dataset, FullMotionDataset
         ) or (
-            isinstance(self.dataset, WeightedMultiMotionDataset)
+            isinstance(self.dataset, (WeightedMultiMotionDataset, MirroredMotionDataset))
             and self.dataset.supports_forced_motion_state
         )
         if not supports_forced_motion_state:
@@ -222,10 +234,14 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
             raise ValueError(
                 "Motion role map clip_steps must align with difficulty_bin_steps"
             )
-        clips = validate_role_payload(
-            payload,
-            self.dataset.motion_paths,
-            self.dataset.lengths.detach().cpu().tolist(),
+        clips = (
+            self.dataset.validate_role_clips(payload)
+            if isinstance(self.dataset, MirroredMotionDataset)
+            else validate_role_payload(
+                payload,
+                self.dataset.motion_paths,
+                self.dataset.lengths.detach().cpu().tolist(),
+            )
         )
         mastered = self._clip_tensor(
             [clip for clip in clips if clip.role == "mastered"]
@@ -564,7 +580,7 @@ class ProgressiveL0Tracking(HybridRandomJointTracking, namespace="mimic_lite"):
                 0, env_ids, full_motion_lengths
             )
         else:
-            assert isinstance(self.dataset, WeightedMultiMotionDataset)
+            assert isinstance(self.dataset, (WeightedMultiMotionDataset, MirroredMotionDataset))
             self.dataset.set_motion_state(
                 env_ids, motion_ids, full_motion_lengths
             )

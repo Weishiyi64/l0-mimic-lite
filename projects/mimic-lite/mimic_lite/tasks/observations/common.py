@@ -6,6 +6,10 @@ import active_adaptation as aa
 from active_adaptation.envs.mdp.observations.base import Observation as BaseObservation
 from active_adaptation.envs.utils import find_bodies, find_joints
 from active_adaptation.utils.math import quat_rotate_inverse
+from active_adaptation.utils.symmetry import (
+    SymmetryTransform,
+    joint_space_symmetry,
+)
 from mimic_lite.tasks.actions import JointPosition
 
 if aa.get_backend() == "isaaclab":
@@ -58,6 +62,12 @@ class root_ang_vel_history(BaseObservation, namespace="mimic_lite"):
         indices = (self.history_offsets + self.head) % self.buffer_size
         return self.buffer[:, indices].reshape(self.num_envs, -1)
 
+    def symmetry_transform(self) -> SymmetryTransform:
+        return SymmetryTransform(
+            torch.arange(3),
+            torch.tensor([-1.0, 1.0, -1.0]),
+        ).repeat(len(self.history_steps))
+
 
 class projected_gravity_history(BaseObservation, namespace="mimic_lite"):
     def __init__(self, env, noise_std: float = 0.0, history_steps: list[int] = [1]):
@@ -90,6 +100,12 @@ class projected_gravity_history(BaseObservation, namespace="mimic_lite"):
     def compute(self):
         indices = (self.history_offsets + self.head) % self.buffer_size
         return self.buffer[:, indices].reshape(self.num_envs, -1)
+
+    def symmetry_transform(self) -> SymmetryTransform:
+        return SymmetryTransform(
+            torch.arange(3),
+            torch.tensor([1.0, -1.0, 1.0]),
+        ).repeat(len(self.history_steps))
 
 
 class joint_pos_history(BaseObservation, namespace="mimic_lite"):
@@ -144,6 +160,12 @@ class joint_pos_history(BaseObservation, namespace="mimic_lite"):
         joint_pos_selected = joint_pos[:, indices]
         return joint_pos_selected.reshape(self.num_envs, -1)
 
+    def symmetry_transform(self) -> SymmetryTransform:
+        return joint_space_symmetry(self.asset, self.joint_names).repeat(
+            len(self.history_steps)
+        )
+
+
 class joint_vel_history(BaseObservation, namespace="mimic_lite"):
     def __init__(
         self,
@@ -189,6 +211,12 @@ class joint_vel_history(BaseObservation, namespace="mimic_lite"):
         joint_vel_selected = joint_vel[:, indices]
         return joint_vel_selected.reshape(self.num_envs, -1)
 
+    def symmetry_transform(self) -> SymmetryTransform:
+        return joint_space_symmetry(self.asset, self.joint_names).repeat(
+            len(self.history_steps)
+        )
+
+
 class applied_action(BaseObservation, namespace="mimic_lite"):
     def __init__(self, env):
         super().__init__(env)
@@ -196,6 +224,9 @@ class applied_action(BaseObservation, namespace="mimic_lite"):
 
     def compute(self):
         return self.action_manager.applied_action
+
+    def symmetry_transform(self) -> SymmetryTransform:
+        return self.action_manager.symmetry_transform()
 
 
 class prev_actions(BaseObservation, namespace="mimic_lite"):
@@ -207,6 +238,9 @@ class prev_actions(BaseObservation, namespace="mimic_lite"):
     def compute(self):
         action_buf = self.action_manager.action_buf[:, : self.steps]
         return action_buf.reshape(self.num_envs, -1)
+
+    def symmetry_transform(self) -> SymmetryTransform:
+        return self.action_manager.symmetry_transform().repeat(self.steps)
 
 
 class body_pos_b(BaseObservation, namespace="mimic_lite"):

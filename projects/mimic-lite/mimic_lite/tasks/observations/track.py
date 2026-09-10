@@ -1,8 +1,13 @@
 from mimic_lite.tasks.command import RobotTracking
 from mimic_lite.tasks.actions import JointPosition
+from mimic_lite.tasks.symmetry_loss import sagittal_6d_row_transform
 
 from active_adaptation.envs.mdp.observations.base import Observation as BaseObservation
 from active_adaptation.envs.utils import find_bodies
+from active_adaptation.utils.symmetry import (
+    cartesian_space_symmetry,
+    joint_space_symmetry,
+)
 
 import torch
 from typing import cast, List
@@ -76,12 +81,24 @@ class ref_joint_pos_future(_tracking_future_step_observation, namespace="mimic_l
             )
         return joint_pos
 
+    def symmetry_transform(self):
+        return joint_space_symmetry(
+            self.command_manager.asset,
+            self.command_manager.tracking_joint_names,
+        ).repeat(len(self.future_step_indices))
+
 
 class ref_joint_vel_future(_tracking_future_step_observation, namespace="mimic_lite"):
     def compute(self):
         return self._select_future_steps(
             self.command_manager.ref_joint_vel_future_
         ).reshape(self.num_envs, -1)
+
+    def symmetry_transform(self):
+        return joint_space_symmetry(
+            self.command_manager.asset,
+            self.command_manager.tracking_joint_names,
+        ).repeat(len(self.future_step_indices))
 
 
 class ref_joint_action(TrackObservation, namespace="mimic_lite"):
@@ -110,6 +127,9 @@ class ref_joint_action(TrackObservation, namespace="mimic_lite"):
         ) / self.action_scaling
         return ref_joint_action
 
+    def symmetry_transform(self):
+        return self.env.action_manager.symmetry_transform()
+
 # root_diff_obs
 
 class ref_root_pos_future_b(TrackObservation, namespace="mimic_lite"):
@@ -119,6 +139,15 @@ class ref_root_pos_future_b(TrackObservation, namespace="mimic_lite"):
 
     def compute(self):
         return self.command_manager.ref_root_pos_future_b.view(self.num_envs, -1)
+
+    def symmetry_transform(self):
+        from active_adaptation.utils.symmetry import SymmetryTransform
+
+        steps = int(self.command_manager.future_steps.numel())
+        return SymmetryTransform(
+            torch.arange(3),
+            torch.tensor([1.0, -1.0, 1.0]),
+        ).repeat(steps)
 
 
 class ref_root_ori_future_b(_tracking_future_step_observation, namespace="mimic_lite"):
@@ -140,6 +169,9 @@ class ref_root_ori_future_b(_tracking_future_step_observation, namespace="mimic_
                 torch.randn_like(ref_root_ori_future_b).clamp(-3.0, 3.0) * self.noise_std
             )
         return ref_root_ori_future_b[:, :, :2, :].reshape(self.num_envs, -1)
+
+    def symmetry_transform(self):
+        return sagittal_6d_row_transform(len(self.future_step_indices))
 
 
 # motion_local_obs
@@ -192,6 +224,7 @@ class _tracking_body_future_observation(TrackObservation):
         self.body_indices_tracking = torch.as_tensor(
             body_indices_tracking, dtype=torch.long, device=self.device
         )
+        self.body_names = matched_body_names
         self.future_step_indices = torch.as_tensor(
             future_step_indices, dtype=torch.long, device=self.device
         )
@@ -225,6 +258,12 @@ class ref_body_pos_future_local(
             )
         return ref_body_pos_future_local
 
+    def symmetry_transform(self):
+        return cartesian_space_symmetry(
+            self.command_manager.asset,
+            self.body_names,
+        ).repeat(len(self.future_step_indices))
+
 
 class ref_body_ori_future_local(
     _motion_local_body_future_observation, namespace="mimic_lite"
@@ -237,6 +276,16 @@ class ref_body_ori_future_local(
         return self._select_body_future(
             self.command_manager.ref_body_ori_future_local_matrix
         )[:, :, :, :2, :].reshape(self.num_envs, -1)
+
+    def symmetry_transform(self):
+        from mimic_lite.tasks.symmetry_loss import sagittal_6d_row_body_transform
+
+        per_step = sagittal_6d_row_body_transform(
+            self.body_names,
+            self.command_manager.asset.cfg.spatial_symmetry_mapping,
+        )
+        return per_step.repeat(len(self.future_step_indices))
+
 
 # body_local_diff_obs
 

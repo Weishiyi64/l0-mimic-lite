@@ -1,0 +1,19 @@
+# @package _global_
+defaults:
+  - /exp/ppo/pace_star_roa_jump_dynamics_curriculum
+  - _self_
+
+# SONIC-style original/mirrored reference pairs (Section 3.1).
+# https://arxiv.org/html/2511.07820v3#S3.SS1
+# L0 retains its hybrid command and PACE sampling implementation.
+# Both Stage-II mirror knobs stay on here: paired references and the
+# lower-body symmetry loss inherited from /exp/ppo/pace_star_roa.
+task:
+  command:
+    reference_mirror_augmentation: true
+algo:
+  sym_loss_coef: 4.0
+  sym_loss_joint_names:
+    - ".*_hip_.*_joint"
+    - ".*_knee_joint"
+    - ".*_ankle_.*_joint"

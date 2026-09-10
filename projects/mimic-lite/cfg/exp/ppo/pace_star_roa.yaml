@@ -39,6 +39,18 @@ algo:
   star_start_update: 0
   star_topk_ratio: 0.10
   star_resample_ratio: 0.10
+  # Lower-body policy symmetry loss L_PPO + w * ||π(s)_J - Ma(π(Ms(s)))_J||^2.
+  # w=0 disables the extra actor forward. Override from the CLI, e.g.
+  #   algo.sym_loss_coef=0
+  #   algo.sym_loss_coef=2.0
+  #   'algo.sym_loss_joint_names=[".*_knee_joint"]'
+  # Keep the patterns literal so this recipe does not interpolate task.shared
+  # before the L0 task is composed.
+  sym_loss_coef: 4.0
+  sym_loss_joint_names:
+    - ".*_hip_.*_joint"
+    - ".*_knee_joint"
+    - ".*_ankle_.*_joint"
 
 task:
   num_envs: 8192

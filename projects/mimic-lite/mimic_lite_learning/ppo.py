@@ -6,7 +6,7 @@ import warnings
 from collections import OrderedDict
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Mapping, Tuple, Union
+from typing import Mapping, Sequence, Tuple, Union
 
 import torch
 import torch.distributions as D
@@ -179,8 +179,14 @@ class PPOConfig:
     in_keys: Tuple[str, ...] = (CMD_KEY, OBS_KEY, OBS_PRIV_KEY)
     actor_in_keys: Tuple[str, ...] = (OBS_KEY, CMD_KEY)
 
-
     vecnorm: bool = True
+
+    # Lower-body symmetry loss L_PPO + w * ||π(s)_J - Ma(π(Ms(s)))_J||^2.
+    # coef=0 disables the extra forward and the loss. Joint patterns are
+    # matched against the action joint order; leave None to use the hybrid
+    # command's lower_joint_names.
+    sym_loss_coef: float = 0.0
+    sym_loss_joint_names: Union[Tuple[str, ...], None] = None
 
     grad_sync_mode: str | None = "ddp"
     ddp_bucket_cap_mb: float = 4.0
@@ -223,6 +229,18 @@ class PPOConfig:
             raise ValueError("policy_lr must be positive when configured")
         if self.critic_lr is not None and self.critic_lr <= 0.0:
             raise ValueError("critic_lr must be positive when configured")
+        self.sym_loss_coef = float(self.sym_loss_coef)
+        if self.sym_loss_coef < 0.0:
+            raise ValueError("sym_loss_coef must be >= 0")
+        if self.sym_loss_joint_names is not None:
+            names = self.sym_loss_joint_names
+            if isinstance(names, str):
+                names = (names,)
+            else:
+                names = tuple(str(name) for name in names)
+            if not names or any(not name for name in names):
+                raise ValueError("sym_loss_joint_names must be non-empty when set")
+            self.sym_loss_joint_names = names
         if (
             self.kl_early_stop_multiplier is not None
             and self.kl_early_stop_multiplier <= 0.0
@@ -396,6 +414,7 @@ class PPOPolicy(PPOBase):
 
         self.action_dim = env.action_manager.action_dim
         self.joint_names = env.action_manager.joint_names
+        self._setup_sym_loss(env)
 
         self._build_vecnorm_modules(observation_spec)
         self._train_amp_dtype = None
@@ -631,6 +650,107 @@ class PPOPolicy(PPOBase):
         ).to(self.device)
         actor.actor_residual_gate = self.actor_residual_gate
         return actor
+
+    def _actor_obs_keys(self) -> list[str]:
+        keys: list[str] = []
+        if self.cfg.use_actor_encoder:
+            keys.extend(self.cfg.encoder_in_keys)
+        keys.extend(self.cfg.actor_in_keys)
+        unique: list[str] = []
+        for key in keys:
+            if str(key).startswith("_"):
+                continue
+            if key not in unique:
+                unique.append(key)
+        return unique
+
+    def _setup_sym_loss(self, env) -> None:
+        self._sym_obs_keys: list[str] = []
+        self._obs_transforms = {}
+        self._act_transform = None
+        self._sym_joint_indices = None
+        self._sym_loss_fn = None
+        if self.cfg.sym_loss_coef <= 0.0:
+            return
+        from mimic_lite.tasks.symmetry_loss import (
+            lower_body_symmetry_loss,
+            observation_group_transforms,
+            select_joint_indices,
+        )
+        self._sym_loss_fn = lower_body_symmetry_loss
+
+        base_env = getattr(env, "base_env", env)
+        command = getattr(base_env, "command_manager", None)
+        patterns: Sequence[str] | None = self.cfg.sym_loss_joint_names
+        if not patterns:
+            patterns = getattr(command, "lower_joint_names", None)
+        if not patterns:
+            raise ValueError(
+                "sym_loss_coef>0 requires algo.sym_loss_joint_names or "
+                "command.lower_joint_names"
+            )
+        indices = select_joint_indices(self.joint_names, patterns)
+        self._sym_joint_indices = torch.tensor(
+            indices, device=self.device, dtype=torch.long
+        )
+        self._sym_obs_keys = self._actor_obs_keys()
+        self._obs_transforms = observation_group_transforms(
+            base_env.observation_funcs,
+            self._sym_obs_keys,
+            self.device,
+        )
+        self._act_transform = env.action_manager.symmetry_transform().to(self.device)
+        print(
+            "[mimic_lite][sym_loss]"
+            f" coef={self.cfg.sym_loss_coef}"
+            f" joints={[self.joint_names[i] for i in indices]}"
+            f" obs_keys={self._sym_obs_keys}"
+        )
+
+    def _actor_dist_and_mirror_loc(
+        self, tensordict: TensorDict
+    ) -> tuple[D.Independent, torch.Tensor | None]:
+        if self.cfg.sym_loss_coef <= 0.0:
+            return self._actor_training_dist(tensordict), None
+        keys = self._sym_obs_keys
+        mirrored = {
+            key: self._obs_transforms[key](tensordict[key]) for key in keys
+        }
+        batch = int(tensordict.batch_size[0])
+        stacked = TensorDict(
+            {
+                key: torch.cat([tensordict[key], mirrored[key]], dim=0)
+                for key in keys
+            },
+            batch_size=[batch * 2],
+            device=tensordict.device,
+        )
+        self._actor_training_dist(stacked)
+        loc, loc_mirrored = stacked["loc"].chunk(2)
+        scale, _ = stacked["scale"].chunk(2)
+        tensordict.set("loc", loc)
+        tensordict.set("scale", scale)
+        return self.dist_cls(loc=loc, scale=scale), loc_mirrored
+
+    def _lower_sym_loss(
+        self,
+        loc: torch.Tensor,
+        loc_mirrored: torch.Tensor | None,
+        mask: torch.Tensor,
+    ) -> torch.Tensor:
+        if (
+            loc_mirrored is None
+            or self._sym_loss_fn is None
+            or self.cfg.sym_loss_coef <= 0.0
+        ):
+            return torch.zeros((), device=loc.device, dtype=torch.float32)
+        return self._sym_loss_fn(
+            loc.float(),
+            loc_mirrored.float(),
+            self._act_transform,
+            self._sym_joint_indices,
+            mask,
+        )
 
     def _build_vecnorm_modules(self, observation_spec: CompositeSpec):
         modules = []
@@ -1337,7 +1457,7 @@ class PPOPolicy(PPOBase):
         logp_old = tensordict.pop(f"{ACTION_KEY}_log_prob")
         with ScopedTimer("training.policy.ppo.actor_dist", sync=PROFILE_SYNC_TIMERS):
             with self._train_autocast():
-                dist_now = self._actor_training_dist(tensordict)
+                dist_now, loc_mirrored = self._actor_dist_and_mirror_loc(tensordict)
 
                 with set_composite_lp_aggregate(True):
                     log_probs = dist_now.log_prob(action_old)
@@ -1375,6 +1495,12 @@ class PPOPolicy(PPOBase):
                 ).square().sum(dim=-1)
                 consolidation_loss = action_error[consolidation_valid].mean()
 
+        with ScopedTimer("training.policy.ppo.sym_loss", sync=PROFILE_SYNC_TIMERS):
+            with self._train_autocast():
+                sym_loss = self._lower_sym_loss(
+                    tensordict["loc"], loc_mirrored, policy_mask
+                )
+
         with ScopedTimer("training.policy.ppo.critic", sync=PROFILE_SYNC_TIMERS):
             b_returns = tensordict["ret"]
             with self._train_autocast():
@@ -1388,6 +1514,7 @@ class PPOPolicy(PPOBase):
             + entropy_loss
             + value_loss.mean()
             + self.pace_consolidation_weight * consolidation_loss
+            + self.cfg.sym_loss_coef * sym_loss
         )
 
         with ScopedTimer("training.policy.ppo.backward", sync=PROFILE_SYNC_TIMERS):
@@ -1436,6 +1563,8 @@ class PPOPolicy(PPOBase):
             "actor/entropy": entropy.detach(),
             "actor/mean_std": tensordict["scale"].detach().mean(),
             "actor/kl": kl.detach(),
+            "actor/sym_loss": sym_loss.detach(),
+            "actor/sym_loss_weighted": (self.cfg.sym_loss_coef * sym_loss).detach(),
             "opt/grad_norm.actor": actor_grad_norm.detach(),
             "opt/grad_norm.encoder_priv": encoder_grad_norm.detach(),
             "opt/grad_norm.critic": critic_grad_norm.detach(),
@@ -1468,6 +1597,7 @@ class PPOPolicy(PPOBase):
         kl_sum = torch.zeros((), device=self.device)
         scale_sum = torch.zeros((), device=self.device)
         scale_count = torch.zeros((), device=self.device)
+        sym_loss_sum = torch.zeros((), device=self.device)
 
         self.opt_policy.zero_grad()
         self.opt_critic.zero_grad()
@@ -1492,7 +1622,9 @@ class PPOPolicy(PPOBase):
                     "training.policy.ppo.actor_dist", sync=PROFILE_SYNC_TIMERS
                 ):
                     with self._train_autocast():
-                        dist_now = self._actor_training_dist(actor_td)
+                        dist_now, loc_mirrored = self._actor_dist_and_mirror_loc(
+                            actor_td
+                        )
 
                         with set_composite_lp_aggregate(True):
                             log_probs = dist_now.log_prob(action_old)
@@ -1515,6 +1647,21 @@ class PPOPolicy(PPOBase):
                     )
                     actor_loss = policy_loss_part + entropy_loss_part
 
+                with ScopedTimer(
+                    "training.policy.ppo.sym_loss", sync=PROFILE_SYNC_TIMERS
+                ):
+                    with self._train_autocast():
+                        sym_loss_part = self._lower_sym_loss(
+                            actor_td["loc"], loc_mirrored, valid
+                        )
+                    valid_micro = valid.sum()
+                    actor_loss = (
+                        actor_loss
+                        + self.cfg.sym_loss_coef
+                        * sym_loss_part
+                        * (valid_micro / valid_count)
+                    )
+
                 actor_loss.backward()
 
             with torch.no_grad():
@@ -1526,6 +1673,7 @@ class PPOPolicy(PPOBase):
                 scale = actor_td["scale"].detach()
                 scale_sum += scale.sum()
                 scale_count += scale.numel()
+                sym_loss_sum += (sym_loss_part.detach() * valid.sum())
 
             del (
                 actor_loss,
@@ -1535,6 +1683,7 @@ class PPOPolicy(PPOBase):
                 dist_kwargs_old,
                 entropy_loss_part,
                 entropy_values,
+                loc_mirrored,
                 log_probs,
                 log_ratio,
                 policy_loss_part,
@@ -1542,6 +1691,8 @@ class PPOPolicy(PPOBase):
                 surr1,
                 surr2,
                 scale,
+                sym_loss_part,
+                valid_micro,
             )
 
             critic_td = micro_td.exclude(
@@ -1611,6 +1762,7 @@ class PPOPolicy(PPOBase):
         clipfrac = clip_sum / ratio_count
         kl = kl_sum / sample_count
         mean_std = scale_sum / scale_count.clamp_min(1)
+        sym_loss = sym_loss_sum / valid_count
 
         with torch.no_grad():
             b_returns_all = tensordict["ret"]
@@ -1624,6 +1776,8 @@ class PPOPolicy(PPOBase):
             "actor/entropy": entropy.detach(),
             "actor/mean_std": mean_std.detach(),
             "actor/kl": kl.detach(),
+            "actor/sym_loss": sym_loss.detach(),
+            "actor/sym_loss_weighted": (self.cfg.sym_loss_coef * sym_loss).detach(),
             "opt/grad_norm.actor": actor_grad_norm.detach(),
             "opt/grad_norm.encoder_priv": encoder_grad_norm.detach(),
             "opt/grad_norm.critic": critic_grad_norm.detach(),
