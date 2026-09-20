@@ -1,0 +1,33 @@
+# @package _global_
+defaults:
+  - /exp/ppo/pace_star_roa_jump_dynamics_curriculum_mirror
+  - _self_
+
+task:
+  reward:
+    loco:
+      swing_foot_height:
+        _target_: mimic_lite.swing_foot_height_tracking_exp
+        weight: 4.0
+        sigma: 0.06
+        tolerance: 0.005
+        clearance_margin: 0.0
+      swing_foot_contact:
+        weight: 2.0
+  # Hydra replaces lists. Preserve all other schedules exactly.
+  reward_weight_schedule:
+    - group: loco
+      term: single_support_com
+      points: [[0, 0.5], [500, 1.0], [3500, 2.0], [10000, 2.0]]
+    - group: loco
+      term: swing_foot_contact
+      points: [[0, 2.0], [10000, 2.0]]
+    - group: loco
+      term: flight_root_z
+      points: [[0, 0.0], [500, 0.15], [3500, 0.45], [7000, 0.75], [10000, 0.75]]
+    - group: loco
+      term: flight_root_vz
+      points: [[0, 0.0], [500, 0.1], [3500, 0.3], [7000, 0.5], [10000, 0.5]]
+    - group: loco
+      term: flight_common_clearance
+      points: [[0, 0.0], [500, 0.25], [3500, 0.6], [7000, 1.0], [10000, 1.0]]

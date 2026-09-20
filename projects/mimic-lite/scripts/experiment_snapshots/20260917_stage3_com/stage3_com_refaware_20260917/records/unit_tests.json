@@ -1,0 +1,8 @@
+{
+  "status": "PASS",
+  "motion_frames": 135,
+  "fk_max_error_m": 2.1479262057866322e-07,
+  "reference_match_full_reward": true,
+  "wrong_support_zero": true,
+  "reference_inside_reduces_to_original": true
+}

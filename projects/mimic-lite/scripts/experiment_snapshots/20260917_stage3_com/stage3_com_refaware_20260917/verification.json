@@ -1,0 +1,135 @@
+{
+  "identical_eval_configs_except_checkpoint_output": true,
+  "models": {
+    "control2": {
+      "label": "com2",
+      "panel": "blender",
+      "checkpoint": "/experiment/runs/train_com2/wandb/offline-run-20260917_061443-owgh5nsc/files/checkpoint_500.pt",
+      "sha256": "bcb3f62c422e9a2fbce8bc653f27b430e6fb74721b8c8b8a8ebcf1d028860701",
+      "seed": 42,
+      "trials": 5,
+      "num_envs": 256,
+      "semantics": "Stage3 all 21 joints track Blender; identical new Stage3 eval config for both policies",
+      "measurement": "pre-step exact sole capsule clearance; first episode only; reference single support; no mirror during evaluation"
+    },
+    "control0": {
+      "label": "com0",
+      "panel": "blender",
+      "checkpoint": "/experiment/runs/train_com0/wandb/offline-run-20260917_061438-oyj5okc9/files/checkpoint_500.pt",
+      "sha256": "efd4f7fee594d38cd5de1f236d2ff830806ee122db56ed642f0645977908d513",
+      "seed": 42,
+      "trials": 5,
+      "num_envs": 256,
+      "semantics": "Stage3 all 21 joints track Blender; identical new Stage3 eval config for both policies",
+      "measurement": "pre-step exact sole capsule clearance; first episode only; reference single support; no mirror during evaluation"
+    },
+    "com05_250": {
+      "label": "com05",
+      "panel": "blender",
+      "checkpoint": "/experiment/runs/train_com05/wandb/offline-run-20260917_160452-hdzoallm/files/checkpoint_250.pt",
+      "sha256": "92769a39f35cddddadb8c6bd68084f2c9fcb245bfe36f646152f6a6c8b3d7944",
+      "seed": 42,
+      "trials": 5,
+      "num_envs": 256,
+      "semantics": "Stage3 all 21 joints track Blender; identical new Stage3 eval config for both policies",
+      "measurement": "pre-step exact sole capsule clearance; first episode only; reference single support; no mirror during evaluation"
+    },
+    "com05_500": {
+      "label": "com05",
+      "panel": "blender",
+      "checkpoint": "/experiment/runs/train_com05/wandb/offline-run-20260917_160452-hdzoallm/files/checkpoint_500.pt",
+      "sha256": "c53d40f917fe58c9953c7e4463fdd056bfdf5a20c027066732360393707c0831",
+      "seed": 42,
+      "trials": 5,
+      "num_envs": 256,
+      "semantics": "Stage3 all 21 joints track Blender; identical new Stage3 eval config for both policies",
+      "measurement": "pre-step exact sole capsule clearance; first episode only; reference single support; no mirror during evaluation"
+    },
+    "matched_250": {
+      "label": "matched",
+      "panel": "blender",
+      "checkpoint": "/experiment/runs/train_matched/wandb/offline-run-20260917_163646-ammep75i/files/checkpoint_250.pt",
+      "sha256": "44be6123f1fe076e5588da1611e759a8d843dbfad3120be2c51c5317d828443a",
+      "seed": 42,
+      "trials": 5,
+      "num_envs": 256,
+      "semantics": "Stage3 all 21 joints track Blender; identical new Stage3 eval config for both policies",
+      "measurement": "pre-step exact sole capsule clearance; first episode only; reference single support; no mirror during evaluation"
+    },
+    "matched_500": {
+      "label": "matched",
+      "panel": "blender",
+      "checkpoint": "/experiment/runs/train_matched/wandb/offline-run-20260917_163646-ammep75i/files/checkpoint_500.pt",
+      "sha256": "d015aafdc2ca1cc90a3c26cac35937de370f24e73bd5b2da9996964e04de2fed",
+      "seed": 42,
+      "trials": 5,
+      "num_envs": 256,
+      "semantics": "Stage3 all 21 joints track Blender; identical new Stage3 eval config for both policies",
+      "measurement": "pre-step exact sole capsule clearance; first episode only; reference single support; no mirror during evaluation"
+    },
+    "refaware_250": {
+      "label": "refaware",
+      "panel": "blender",
+      "checkpoint": "/experiment/runs/train_refaware/wandb/offline-run-20260917_160525-f5rcykk6/files/checkpoint_250.pt",
+      "sha256": "24b34ed1128a2a61a6d86f5cb986f104109321934a7615935c80405be4af5e85",
+      "seed": 42,
+      "trials": 5,
+      "num_envs": 256,
+      "semantics": "Stage3 all 21 joints track Blender; identical new Stage3 eval config for both policies",
+      "measurement": "pre-step exact sole capsule clearance; first episode only; reference single support; no mirror during evaluation"
+    },
+    "refaware_500": {
+      "label": "refaware",
+      "panel": "blender",
+      "checkpoint": "/experiment/runs/train_refaware/wandb/offline-run-20260917_160525-f5rcykk6/files/checkpoint_500.pt",
+      "sha256": "8fa7bba68773366d9c172a78f791e162df4e08ad868af35ac5a12803e023b9a8",
+      "seed": 42,
+      "trials": 5,
+      "num_envs": 256,
+      "semantics": "Stage3 all 21 joints track Blender; identical new Stage3 eval config for both policies",
+      "measurement": "pre-step exact sole capsule clearance; first episode only; reference single support; no mirror during evaluation"
+    }
+  },
+  "reference_and_randomization": {
+    "control2": {
+      "ref_qpos_max_delta": 0.0,
+      "mass_bitwise_equal": true,
+      "local_com_bitwise_equal": true
+    },
+    "control0": {
+      "ref_qpos_max_delta": 0.0,
+      "mass_bitwise_equal": true,
+      "local_com_bitwise_equal": true
+    },
+    "com05_250": {
+      "ref_qpos_max_delta": 0.0,
+      "mass_bitwise_equal": true,
+      "local_com_bitwise_equal": true
+    },
+    "com05_500": {
+      "ref_qpos_max_delta": 0.0,
+      "mass_bitwise_equal": true,
+      "local_com_bitwise_equal": true
+    },
+    "matched_250": {
+      "ref_qpos_max_delta": 0.0,
+      "mass_bitwise_equal": true,
+      "local_com_bitwise_equal": true
+    },
+    "matched_500": {
+      "ref_qpos_max_delta": 0.0,
+      "mass_bitwise_equal": true,
+      "local_com_bitwise_equal": true
+    },
+    "refaware_250": {
+      "ref_qpos_max_delta": 0.0,
+      "mass_bitwise_equal": true,
+      "local_com_bitwise_equal": true
+    },
+    "refaware_500": {
+      "ref_qpos_max_delta": 0.0,
+      "mass_bitwise_equal": true,
+      "local_com_bitwise_equal": true
+    }
+  }
+}
