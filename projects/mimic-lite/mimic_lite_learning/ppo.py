@@ -180,6 +180,8 @@ class PPOConfig:
     actor_in_keys: Tuple[str, ...] = (OBS_KEY, CMD_KEY)
 
     vecnorm: bool = True
+    # Opt-in Stage3 freeze, independent of PACE and legacy ROA flags.
+    freeze_rollout_vecnorm: bool = False
 
     # Lower-body symmetry loss L_PPO + w * ||π(s)_J - Ma(π(Ms(s)))_J||^2.
     # coef=0 disables the extra forward and the loss. Joint patterns are
@@ -913,7 +915,7 @@ class PPOPolicy(PPOBase):
             out_keys = [f"{ACTION_KEY}_log_prob", ACTION_KEY] + self.dist_keys
 
         rollout_policy = Seq(*modules, selected_out_keys=out_keys)
-        if mode == "deploy" or (
+        if mode == "deploy" or self.cfg.freeze_rollout_vecnorm or (
             self.cfg.pace_enabled and self.cfg.pace_freeze_vecnorm
         ):
             rollout_policy.forward = VecNorm.freeze()(rollout_policy.forward)
