@@ -95,3 +95,142 @@ tracking was worse. Therefore, `model_2000.pt` is currently the preferred tracki
 checkpoint, while `model_2998.pt` is retained as the smoother, lower-penalty final
 checkpoint. A larger checkpoint number does not necessarily mean better reference
 tracking because PPO optimizes the weighted sum of all reward terms.
+
+
+## Model 2998 Sim2Sim
+
+### ONNX artifacts
+
+Source checkpoint:
+
+`logs/rsl_rl/l0_v2_tracking/2026-09-20_15-24-07_liedown_continue_2k/model_2998.pt`
+
+Export directory:
+
+`logs/rsl_rl/l0_v2_tracking/2026-09-20_15-24-07_liedown_continue_2k/sim2sim_model2998`
+
+SHA256:
+
+- `policy.onnx`: `1215a498cd65cf58bbf381afde971d7400d8fbafc0b784682cfed46a6d333430`
+- `motion.onnx`: `4f6af18b63b1caee93a4973d63bd8cae28db450cfb17292674b0b80676e438de`
+
+Reference motion:
+
+`src/assets/motions/l0_v2/l0_LieDown_2_tracking.npz`
+
+
+### First no-randomization run
+
+Command settings:
+
+- Checkpoint: `model_2998.pt`
+- Sim2real randomization: disabled
+- Target rate limit: disabled
+- Duration: 5.14 s
+- Reference ghost: enabled
+
+Runtime result:
+
+- The simulation reached the final lying pose.
+- The physical robot and reference ghost did not fully overlap at the final pose.
+- No obvious simulation explosion was observed.
+- The interactive viewer reported `GLXBadContext` while destroying the GLX context after the run.
+- This appears to be a native viewer cleanup issue rather than a policy or ONNX inference failure.
+- A headless video run is required to inspect the complete motion.
+
+
+### No-randomization comparison
+
+Two Model 2998 sim2sim videos were evaluated:
+
+1. Sim2real randomization disabled, target rate limit disabled.
+2. Sim2real randomization disabled, target rate limit enabled.
+
+Results:
+
+- Both sim2sim runs were visually similar to the Model 2998 `play.py` result.
+- The ONNX policy reproduced the original checkpoint behavior successfully.
+- No significant additional tracking degradation was observed in the independent sim2sim execution path.
+- Enabling the target position rate limit did not produce an obvious visual difference for this motion.
+- The remaining mismatch with the reference ghost is therefore mainly inherited from the trained policy, rather than introduced by ONNX export or sim2sim.
+
+
+### Randomized sim2sim evaluation
+
+| Seed | Result | Notes |
+|---:|---|---|
+| 0 | Success | Completed the LieDown motion |
+| 1 | Success | Completed the LieDown motion |
+| 2 | Success | Completed the LieDown motion |
+| 3 | Fail | 直接向前倒下了 |
+| 4 | Fail | 蹲下时向前倒下 |
+
+- Success rate: `3 / 5 = 60%`
+- Failure rate: `2 / 5 = 40%`
+- The policy reproduced the motion reliably without randomization, but was not consistently robust to the sim2real randomization profile.
+
+### Initial analysis of randomized failures
+
+- Seeds 0, 1 and 2 succeeded.
+- Seeds 3 and 4 failed.
+- Success rate: `3 / 5 = 60%`.
+- Seed 3 fell directly forward.
+- Seed 4 fell forward during the crouching phase.
+
+The clearest shared difference was actuator delay:
+
+- Successful seeds: delays 0, 3 and 2.
+- Failed seeds: delays 5 and 4.
+
+Seed 3 also had the lowest foot friction (`0.385`), which may have
+combined with the five-step actuator delay.
+
+Seed 4 had a relatively high positive base COM Z offset (`+0.0476 m`),
+which may have increased instability during crouching.
+
+These observations show correlation rather than causation because each
+seed changes multiple physical parameters simultaneously. The next test
+disables initialization randomization for seeds 3 and 4 while preserving
+their domain-randomization parameters.
+
+
+### Initialization-randomization ablation
+
+Seed 3:
+
+- Original result: failed immediately by falling forward.
+- Initialization randomization disabled: still failed immediately.
+- Conclusion: the failure is primarily caused by the sampled domain
+  parameters rather than the randomized initial state.
+- Main suspects: five-step actuator delay and low foot friction (`0.385`).
+
+Seed 4:
+
+- Original result: fell forward during the crouching phase.
+- Initialization randomization disabled: succeeded.
+- Conclusion: Seed 4's domain parameters were survivable without the
+  randomized initial condition. The original failure was caused by the
+  initial perturbation or its interaction with the four-step delay and
+  elevated base COM.
+
+
+### Seed 3 target-rate-limit ablation
+
+Seed 3 was evaluated with:
+
+- Sim2real domain randomization enabled.
+- Initialization randomization disabled.
+- Target position rate limit disabled.
+
+The robot still fell forward immediately in the same way as the
+previous Seed 3 tests.
+
+This excludes initialization randomization and target position rate
+limiting as necessary causes of the Seed 3 failure. The remaining cause
+is within the sampled dynamics parameters or their interaction.
+
+The leading suspects are:
+
+- Five simulation-step actuator delay, approximately 25 ms.
+- Low foot friction of `0.385`.
+- Their combined effect on forward balance.
