@@ -59,3 +59,39 @@ The policy learned the overall timing and direction of the LieDown motion betwee
 lying-down phase, but the initial transition and final lying pose still need
 improvement. The final policy should therefore be treated as a successful first
 learning run, not as a converged or deployment-ready policy.
+
+## Continuation run
+
+- Source checkpoint: `model_999.pt`
+- Additional iterations: 2000
+- Run: `2026-09-20_15-24-07_liedown_continue_2k`
+- Final checkpoint: `model_2998.pt`
+- Final mean reward: 39.38
+- Final mean episode length: 457.89 steps (approximately 9.16 s)
+- Final root position error: 0.125
+- Final root orientation error: 0.253
+- Final body position error: 0.052
+- Final body orientation error: 0.647
+- Final joint position error: 1.599
+- Final joint velocity error: 11.329
+
+The continuation improved mean reward, episode length, body orientation tracking,
+joint position tracking, and joint velocity tracking relative to `model_999.pt`.
+The root position and orientation errors did not improve, so the final checkpoint
+is not uniformly better across every tracking metric.
+
+## Continuation checkpoint comparison
+
+| Checkpoint | Observation |
+| --- | --- |
+| `model_2000.pt` | The robot follows the green reference more closely than `model_2998.pt`, especially in body orientation and motion timing. |
+| `model_2998.pt` | The motion is good overall, but the robot does not overlap the green reference as closely as `model_2000.pt`. |
+
+The visual comparison agrees with the metrics. At iteration 2000, body orientation,
+joint velocity, body linear velocity, and body angular velocity errors were lower,
+and mean episode length was higher. At iteration 2998, total reward was higher and
+action-rate, joint-limit, and self-collision penalties were smaller, but visual
+tracking was worse. Therefore, `model_2000.pt` is currently the preferred tracking
+checkpoint, while `model_2998.pt` is retained as the smoother, lower-penalty final
+checkpoint. A larger checkpoint number does not necessarily mean better reference
+tracking because PPO optimizes the weighted sum of all reward terms.
