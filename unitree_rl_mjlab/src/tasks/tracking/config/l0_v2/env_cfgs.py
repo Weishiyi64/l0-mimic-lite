@@ -61,7 +61,7 @@ TRACKED_BODY_NAMES = (
   "right_elbow_roll_link",
   "neck_roll_link",
 )
-FOOT_GEOM_REGEX = r"^(left|right)_foot[1-4]_collision$"
+FOOT_GEOM_REGEX = r"^(left|right)_ankle_roll_link_collision$"
 HEAD_GEOM_REGEX = r"^neck_roll_link_collision_[0-4]$"
 HEAD_FRONT_GEOM_REGEX = r"^neck_roll_link_collision_[01]$"
 HEAD_BACK_GEOM_REGEX = r"^neck_roll_link_collision_[23]$"
