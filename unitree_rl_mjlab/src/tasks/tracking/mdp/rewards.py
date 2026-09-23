@@ -1217,11 +1217,11 @@ def penalty_com_to_foot_center_line_distance(
 
   left_local_ids = [
     i for i in candidate_geom_ids
-    if re.fullmatch(r"left_foot\d+_collision", asset.geom_names[i])
+    if asset.geom_names[i].startswith("left_")
   ]
   right_local_ids = [
     i for i in candidate_geom_ids
-    if re.fullmatch(r"right_foot\d+_collision", asset.geom_names[i])
+    if asset.geom_names[i].startswith("right_")
   ]
   if not left_local_ids or not right_local_ids:
     log = getattr(env, "extras", {}).get("log")

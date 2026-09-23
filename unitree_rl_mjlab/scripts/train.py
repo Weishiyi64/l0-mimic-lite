@@ -62,6 +62,22 @@ def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
   cfg.agent.seed = seed
   cfg.env.seed = seed
 
+  # Keep the L0 pure-mimic wo-estimation ablation independent from reward
+  # terms that can be added by other L0 task configurations during import.
+  # This experiment is intentionally the six motion-tracking rewards plus
+  # action-rate, joint-limit, and self-collision penalties only.
+  if task_id == "L0_V2_mimic_wo_estimation":
+    disabled_reward_terms = (
+      "penalty_com_to_foot_center_line_distance",
+      "reference_single_support_com",
+      "reference_swing_foot_clearance",
+    )
+    removed_terms = [
+      name for name in disabled_reward_terms if cfg.env.rewards.pop(name, None) is not None
+    ]
+    if removed_terms:
+      print(f"[INFO] Disabled L0 mimic ablation reward terms: {removed_terms}")
+
   print(f"[INFO] Training with: device={device}, seed={seed}, rank={rank}")
 
   # Check if this is a tracking task by checking for motion command.

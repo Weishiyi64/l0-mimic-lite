@@ -926,10 +926,12 @@ def run(args):
 
     # Ghost robot for reference motion overlay
     ghost_data = ghost_opt = ghost_pert = None
-    if args.show_ghost or args.record:
+    if args.show_ghost:
         ghost_data = mujoco.MjData(mj)
+        ghost_root_pos = np.array(rp0, copy=True)
+        ghost_root_pos[1] += args.ghost_offset_y
         ghost_data.qpos[:] = np.concatenate([
-            rp0, rq0,
+            ghost_root_pos, rq0,
             _isaac_to_mj(m0[0][0], b.joint_names, JOINT_NAMES_MJ),
         ])
         mujoco.mj_forward(mj, ghost_data)
@@ -1066,6 +1068,7 @@ def run(args):
             # Update ghost to reference pose
             if ghost_data is not None:
                 ghost_data.qpos[:3] = rbp[0]
+                ghost_data.qpos[1] += args.ghost_offset_y
                 ghost_data.qpos[3:7] = rbq[0]
                 ghost_data.qpos[7:7 + NUM_ACTIONS] = _isaac_to_mj(
                     rjp, b.joint_names, JOINT_NAMES_MJ)
@@ -1083,13 +1086,14 @@ def run(args):
                         )
                         for i in range(viewer.user_scn.ngeom):
                             viewer.user_scn.geoms[i].rgba[:] = GHOST_RGBA
-                    _draw_balance_overlay(
-                        viewer.user_scn,
-                        mj,
-                        d,
-                        foot_geom_ids_by_side,
-                        floor_geom_id,
-                    )
+                    if args.show_balance_overlay:
+                        _draw_balance_overlay(
+                            viewer.user_scn,
+                            mj,
+                            d,
+                            foot_geom_ids_by_side,
+                            floor_geom_id,
+                        )
                 viewer.sync()
                 if not viewer.is_running():
                     break
@@ -1108,13 +1112,14 @@ def run(args):
                     )
                     for i in range(ghost_start, scene.ngeom):
                         scene.geoms[i].rgba[:] = GHOST_RGBA
-                _draw_balance_overlay(
-                    scene,
-                    mj,
-                    d,
-                    foot_geom_ids_by_side,
-                    floor_geom_id,
-                )
+                if args.show_balance_overlay:
+                    _draw_balance_overlay(
+                        scene,
+                        mj,
+                        d,
+                        foot_geom_ids_by_side,
+                        floor_geom_id,
+                    )
                 writer.append_data(renderer.render())
                 scene.ngeom = ghost_start
 
@@ -1178,6 +1183,17 @@ def _parser() -> argparse.ArgumentParser:
     p.set_defaults(init_randomization=True)
     p.add_argument("--show-ghost", action="store_true",
                    help="Overlay translucent reference-motion ghost")
+    p.add_argument(
+        "--ghost-offset-y",
+        type=float,
+        default=0.0,
+        help="Shift the reference ghost laterally to avoid mesh overlap",
+    )
+    p.add_argument(
+        "--show-balance-overlay",
+        action="store_true",
+        help="Overlay COM and foot-support debug geometry",
+    )
     p.add_argument(
         "--sim2real-randomization",
         dest="sim2real_randomization",

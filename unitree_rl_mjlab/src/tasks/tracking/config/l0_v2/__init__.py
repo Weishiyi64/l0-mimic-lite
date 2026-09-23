@@ -55,7 +55,7 @@ L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG = l0_v2_flat_pure_mimic_env_cfg(
   enable_sim2real_robustness=True,
 )
 # LieDown ablation: the COM-to-feet support penalty conflicts with intentionally
-# moving the center of mass outside the standing support region.
+# moving the center of mass outside the standing support region.关闭com惩罚
 L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG.rewards.pop(
   "penalty_com_to_foot_center_line_distance",
   None,
@@ -147,6 +147,7 @@ L0_V2_MIMIC_WO_ESTIMATION_PLAY_ENV_CFG = l0_v2_flat_pure_mimic_env_cfg(
   play=True,
   enable_sim2real_robustness=True,
 )
+#播放设置关闭com惩罚
 L0_V2_MIMIC_WO_ESTIMATION_PLAY_ENV_CFG.rewards.pop(
   "penalty_com_to_foot_center_line_distance",
   None,

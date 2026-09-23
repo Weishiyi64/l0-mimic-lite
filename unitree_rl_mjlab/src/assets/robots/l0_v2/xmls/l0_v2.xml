@@ -228,24 +228,47 @@
   </actuator>
 
   <contact>
-    <!-- Ignore torso/neck/head assembly overlaps while retaining ground contact. -->
+    <!-- 左腿直接相邻 -->
+    <exclude body1="base_link" body2="left_hip_pitch_link" />
+    <exclude body1="left_hip_pitch_link" body2="left_hip_roll_link" />
+    <exclude body1="left_hip_roll_link" body2="left_hip_yaw_link" />
+    <exclude body1="left_hip_yaw_link" body2="left_knee_link" />
+    <exclude body1="left_knee_link" body2="left_ankle_pitch_link" />
+    <exclude body1="left_ankle_pitch_link" body2="left_ankle_roll_link" />
+
+    <!-- 右腿直接相邻 -->
+    <exclude body1="base_link" body2="right_hip_pitch_link" />
+    <exclude body1="right_hip_pitch_link" body2="right_hip_roll_link" />
+    <exclude body1="right_hip_roll_link" body2="right_hip_yaw_link" />
+    <exclude body1="right_hip_yaw_link" body2="right_knee_link" />
+    <exclude body1="right_knee_link" body2="right_ankle_pitch_link" />
+    <exclude body1="right_ankle_pitch_link" body2="right_ankle_roll_link" />
+
+    <!-- 左臂直接相邻 -->
+    <exclude body1="base_link" body2="left_shoulder_pitch_link" />
+    <exclude body1="left_shoulder_pitch_link" body2="left_shoulder_roll_link" />
+    <exclude body1="left_shoulder_roll_link" body2="left_elbow_roll_link" />
+
+    <!-- 右臂直接相邻 -->
+    <exclude body1="base_link" body2="right_shoulder_pitch_link" />
+    <exclude body1="right_shoulder_pitch_link" body2="right_shoulder_roll_link" />
+    <exclude body1="right_shoulder_roll_link" body2="right_elbow_roll_link" />
+
+    <!-- 头部直接相邻 -->
+    <exclude body1="base_link" body2="neck_yaw_link" />
+    <exclude body1="neck_yaw_link" body2="neck_pitch_link" />
+    <exclude body1="neck_pitch_link" body2="neck_roll_link" />
+
+    <!-- 跨一级但碰撞几何仍会重叠的机械邻近部件 -->
     <exclude body1="base_link" body2="neck_pitch_link" />
     <exclude body1="base_link" body2="neck_roll_link" />
     <exclude body1="neck_yaw_link" body2="neck_roll_link" />
-    <!-- Shoulder pitch is an intermediate body without a collider. The upper
-         arm cylinder overlaps the torso convex hull at this joint assembly. -->
     <exclude body1="base_link" body2="left_shoulder_roll_link" />
     <exclude body1="base_link" body2="right_shoulder_roll_link" />
-    <!-- The ankle joint separates these mechanically neighboring links;
-         exclude overlap between the foot convex hull and lower-leg collider. -->
+    <exclude body1="base_link" body2="left_hip_roll_link" />
+    <exclude body1="base_link" body2="right_hip_roll_link" />
     <exclude body1="left_knee_link" body2="left_ankle_roll_link" />
     <exclude body1="right_knee_link" body2="right_ankle_roll_link" />
-    <exclude body1="left_hip_roll_link" body2="left_hip_yaw_link" />
-    <exclude body1="left_hip_yaw_link" body2="left_knee_link" />
-    <exclude body1="right_hip_roll_link" body2="right_hip_yaw_link" />
-    <exclude body1="right_hip_yaw_link" body2="right_knee_link" />
-    <exclude body1="left_shoulder_roll_link" body2="left_elbow_roll_link" />
-    <exclude body1="right_shoulder_roll_link" body2="right_elbow_roll_link" />
   </contact>
 
   <sensor>
