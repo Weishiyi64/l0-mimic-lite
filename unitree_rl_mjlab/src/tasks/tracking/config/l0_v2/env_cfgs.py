@@ -67,12 +67,14 @@ FOOT_GEOM_REGEX = r"^(left|right)_ankle_roll_link_collision$"
 HEAD_GEOM_REGEX = r"^neck_roll_link_collision_[0-4]$"
 HEAD_FRONT_GEOM_REGEX = r"^neck_roll_link_collision_[01]$"
 HEAD_BACK_GEOM_REGEX = r"^neck_roll_link_collision_[23]$"
+RIGHT_FOOT_COLLISION_GEOM_REGEX = r"^right_ankle_roll_link_collision$"
 INIT_STATE_FILE = "src/assets/motions/l0_v2/robot_init_states_8192.pth"
 L0_V2_SMOOTH_ACTION_RATE_WEIGHT = -1.2e-1
 L0_V2_SOFT_TARGET_RATE_WEIGHT = -5.0e-2
 L0_V2_SOFT_TARGET_JERK_WEIGHT = -8.0e-2
 L0_V2_SOFT_TARGET_EXCESS_CAP = 4.0
 L0_V2_COM_TO_FOOT_CENTER_LINE_WEIGHT = -1.0
+L0_V2_RIGHT_SWING_FOOT_CONTACT_WEIGHT = -0.4
 L0_V2_STAGE_III_PUSH_VELOCITY_RANGE = {
   "x": (-0.75, 0.75),
   "y": (-0.75, 0.75),
@@ -345,6 +347,45 @@ def _add_stage_i_head_ground_contact_penalty(cfg: ManagerBasedRlEnvCfg) -> None:
       "force_deadband": 5.0,
       "force_scale": 50.0,
       "max_scaled_cost": 10.0,
+    },
+  )
+
+
+def _add_l0_v2_right_swing_foot_contact_penalty(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  """Add the labeled early right-swing ground-load penalty."""
+  sensor_name = "right_foot_ground_contact"
+  existing_sensor_names = {
+    sensor.name for sensor in tuple(cfg.scene.sensors or ())
+  }
+  if sensor_name not in existing_sensor_names:
+    cfg.scene.sensors = (
+      *tuple(cfg.scene.sensors or ()),
+      ContactSensorCfg(
+        name=sensor_name,
+        primary=ContactMatch(
+          mode="geom",
+          pattern=RIGHT_FOOT_COLLISION_GEOM_REGEX,
+          entity="robot",
+        ),
+        secondary=ContactMatch(mode="body", pattern="terrain"),
+        fields=("found", "force"),
+        reduce="netforce",
+        num_slots=1,
+        history_length=4,
+      ),
+    )
+
+  cfg.rewards["swing_foot_contact"] = RewardTermCfg(
+    func=mdp.right_swing_foot_contact_cost,
+    weight=L0_V2_RIGHT_SWING_FOOT_CONTACT_WEIGHT,
+    params={
+      "command_name": "motion",
+      "sensor_name": sensor_name,
+      "force_deadband": 2.0,
+      "force_scale": 30.0,
+      "max_cost": 1.0,
     },
   )
 

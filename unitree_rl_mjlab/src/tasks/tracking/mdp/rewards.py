@@ -135,6 +135,61 @@ def self_collision_cost(
   assert data.found is not None
   return data.found.squeeze(-1)
 
+
+def right_swing_foot_contact_cost(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  sensor_name: str,
+  force_deadband: float = 2.0,
+  force_scale: float = 30.0,
+  max_cost: float = 1.0,
+) -> torch.Tensor:
+  """Penalize right-foot ground load only during labeled right-foot swing.
+
+  The reference gate is active when the left foot is labeled in contact and
+  the right foot is labeled out of contact.  This excludes the final lie-down
+  phase, where both feet are labeled out of contact.  A force-based bounded
+  cost provides a gradual unloading signal instead of reacting to tiny mesh
+  contact jitter as a full binary penalty.
+  """
+  if force_deadband < 0.0:
+    raise ValueError("force_deadband must be non-negative")
+  if force_scale <= 0.0:
+    raise ValueError("force_scale must be positive")
+  if max_cost <= 0.0:
+    raise ValueError("max_cost must be positive")
+
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  sensor: ContactSensor = env.scene[sensor_name]
+  force = (
+    sensor.data.force_history
+    if sensor.data.force_history is not None
+    else sensor.data.force
+  )
+  assert force is not None
+
+  force_magnitude = torch.norm(force, dim=-1)
+  peak_force = force_magnitude.reshape(force_magnitude.shape[0], -1).amax(dim=1)
+  swing_gate = command.right_swing_gate.float()
+  cost = torch.clamp(
+    (peak_force - float(force_deadband)) / float(force_scale),
+    min=0.0,
+    max=float(max_cost),
+  )
+  gated_cost = cost * swing_gate
+
+  active_count = swing_gate.sum().clamp_min(1.0)
+  mean_active_force = (peak_force * swing_gate).sum() / active_count
+  active_contact_rate = (
+    (peak_force > float(force_deadband)).float() * swing_gate
+  ).sum() / active_count
+  mean_active_cost = gated_cost.sum() / active_count
+  log = env.extras.setdefault("log", {})
+  log["Metrics/right_swing/contact_force_mean"] = mean_active_force
+  log["Metrics/right_swing/contact_rate"] = active_contact_rate
+  log["Metrics/right_swing/contact_cost_mean"] = mean_active_cost
+  return gated_cost
+
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.entity import Entity
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
