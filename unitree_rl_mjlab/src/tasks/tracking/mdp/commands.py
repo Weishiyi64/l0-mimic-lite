@@ -65,21 +65,59 @@ class MotionLoader:
   def __init__(
     self, motion_file: str, body_indexes: torch.Tensor, device: str = "cpu", compute_kinetic_energy = False
   ) -> None:
-    data = np.load(motion_file)
-    self.joint_pos = torch.tensor(data["joint_pos"], dtype=torch.float32, device=device)
-    self.joint_vel = torch.tensor(data["joint_vel"], dtype=torch.float32, device=device)
-    self._body_pos_w = torch.tensor(
-      data["body_pos_w"], dtype=torch.float32, device=device
-    )
-    self._body_quat_w = torch.tensor(
-      data["body_quat_w"], dtype=torch.float32, device=device
-    )
-    self._body_lin_vel_w = torch.tensor(
-      data["body_lin_vel_w"], dtype=torch.float32, device=device
-    )
-    self._body_ang_vel_w = torch.tensor(
-      data["body_ang_vel_w"], dtype=torch.float32, device=device
-    )
+    with np.load(motion_file, allow_pickle=False) as data:
+      self.joint_pos = torch.tensor(
+        data["joint_pos"], dtype=torch.float32, device=device
+      )
+      self.joint_vel = torch.tensor(
+        data["joint_vel"], dtype=torch.float32, device=device
+      )
+      self._body_pos_w = torch.tensor(
+        data["body_pos_w"], dtype=torch.float32, device=device
+      )
+      self._body_quat_w = torch.tensor(
+        data["body_quat_w"], dtype=torch.float32, device=device
+      )
+      self._body_lin_vel_w = torch.tensor(
+        data["body_lin_vel_w"], dtype=torch.float32, device=device
+      )
+      self._body_ang_vel_w = torch.tensor(
+        data["body_ang_vel_w"], dtype=torch.float32, device=device
+      )
+
+      has_foot_contact = "foot_contact" in data.files
+      has_contact_body_names = "contact_body_names" in data.files
+      if has_foot_contact != has_contact_body_names:
+        raise ValueError(
+          "Motion contact annotations require both 'foot_contact' and "
+          "'contact_body_names'."
+        )
+
+      self.foot_contact: torch.Tensor | None = None
+      self.contact_body_names: tuple[str, ...] = ()
+      if has_foot_contact:
+        foot_contact = np.asarray(data["foot_contact"])
+        contact_body_names = tuple(str(name) for name in data["contact_body_names"])
+        if foot_contact.ndim != 2:
+          raise ValueError(
+            f"foot_contact must have shape [T, N], got {foot_contact.shape}."
+          )
+        if foot_contact.shape[0] != self.joint_pos.shape[0]:
+          raise ValueError(
+            "foot_contact frame count does not match joint_pos: "
+            f"{foot_contact.shape[0]} != {self.joint_pos.shape[0]}."
+          )
+        if foot_contact.shape[1] != len(contact_body_names):
+          raise ValueError(
+            "foot_contact column count does not match contact_body_names: "
+            f"{foot_contact.shape[1]} != {len(contact_body_names)}."
+          )
+        if len(set(contact_body_names)) != len(contact_body_names):
+          raise ValueError("contact_body_names must not contain duplicates.")
+        self.foot_contact = torch.tensor(
+          foot_contact, dtype=torch.bool, device=device
+        )
+        self.contact_body_names = contact_body_names
     self._body_indexes = body_indexes
     self.body_pos_w = self._body_pos_w[:, self._body_indexes]
     self.body_quat_w = self._body_quat_w[:, self._body_indexes]
@@ -112,6 +150,29 @@ class MotionCommand(CommandTerm):
     self.motion = MotionLoader(
       self.cfg.motion_file, self.body_indexes, device=self.device, compute_kinetic_energy = (self.cfg.sampling_mode == "lke")
     )
+    self.left_foot_contact_index: int | None = None
+    self.right_foot_contact_index: int | None = None
+    if self.motion.foot_contact is not None:
+      required_contact_bodies = (
+        "left_ankle_roll_link",
+        "right_ankle_roll_link",
+      )
+      missing_contact_bodies = [
+        name
+        for name in required_contact_bodies
+        if name not in self.motion.contact_body_names
+      ]
+      if missing_contact_bodies:
+        raise ValueError(
+          "Motion foot_contact annotations are missing required bodies: "
+          f"{missing_contact_bodies}."
+        )
+      self.left_foot_contact_index = self.motion.contact_body_names.index(
+        "left_ankle_roll_link"
+      )
+      self.right_foot_contact_index = self.motion.contact_body_names.index(
+        "right_ankle_roll_link"
+      )
     self.time_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
     self.body_pos_relative_w = torch.zeros(
       self.num_envs, len(cfg.body_names), 3, device=self.device
@@ -149,6 +210,15 @@ class MotionCommand(CommandTerm):
     self.metrics["sampling_entropy"] = torch.zeros(self.num_envs, device=self.device)
     self.metrics["sampling_top1_prob"] = torch.zeros(self.num_envs, device=self.device)
     self.metrics["sampling_top1_bin"] = torch.zeros(self.num_envs, device=self.device)
+    self.metrics["reference_left_foot_contact"] = torch.zeros(
+      self.num_envs, device=self.device
+    )
+    self.metrics["reference_right_foot_contact"] = torch.zeros(
+      self.num_envs, device=self.device
+    )
+    self.metrics["reference_right_swing_gate"] = torch.zeros(
+      self.num_envs, device=self.device
+    )
 
     # Ghost model created lazily on first visualization
     self._ghost_model: mujoco.MjModel | None = None
@@ -165,6 +235,24 @@ class MotionCommand(CommandTerm):
   @property
   def joint_vel(self) -> torch.Tensor:
     return self.motion.joint_vel[self.time_steps]
+
+  @property
+  def ref_foot_contact(self) -> torch.Tensor | None:
+    if self.motion.foot_contact is None:
+      return None
+    return self.motion.foot_contact[self.time_steps]
+
+  @property
+  def right_swing_gate(self) -> torch.Tensor:
+    contact = self.ref_foot_contact
+    if contact is None:
+      return torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+    assert self.left_foot_contact_index is not None
+    assert self.right_foot_contact_index is not None
+    return (
+      contact[:, self.left_foot_contact_index]
+      & ~contact[:, self.right_foot_contact_index]
+    )
 
   @property
   def body_pos_w(self) -> torch.Tensor:
@@ -277,6 +365,21 @@ class MotionCommand(CommandTerm):
     self.metrics["error_joint_vel"] = torch.norm(
       self.joint_vel - self.robot_joint_vel, dim=-1
     )
+    contact = self.ref_foot_contact
+    if contact is None:
+      self.metrics["reference_left_foot_contact"].zero_()
+      self.metrics["reference_right_foot_contact"].zero_()
+      self.metrics["reference_right_swing_gate"].zero_()
+    else:
+      assert self.left_foot_contact_index is not None
+      assert self.right_foot_contact_index is not None
+      self.metrics["reference_left_foot_contact"] = contact[
+        :, self.left_foot_contact_index
+      ].float()
+      self.metrics["reference_right_foot_contact"] = contact[
+        :, self.right_foot_contact_index
+      ].float()
+      self.metrics["reference_right_swing_gate"] = self.right_swing_gate.float()
 
   def _adaptive_sampling(self, env_ids: torch.Tensor):
     episode_failed = self._env.termination_manager.terminated[env_ids]

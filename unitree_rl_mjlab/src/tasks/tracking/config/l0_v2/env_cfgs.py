@@ -1,5 +1,7 @@
 """L0_V2 flat tracking and fall-recovery environment configurations."""
 
+from dataclasses import fields
+
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
@@ -8,7 +10,7 @@ from mjlab.managers.observation_manager import ObservationGroupCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
-from mjlab.tasks.tracking.mdp import MotionCommandCfg
+from mjlab.tasks.tracking.mdp import MotionCommandCfg as MjlabMotionCommandCfg
 from mjlab.terrains import TerrainEntityCfg, TerrainGeneratorCfg
 from mjlab.terrains.primitive_terrains import (
   BoxFlatTerrainCfg,
@@ -29,7 +31,7 @@ from src.assets.robots import (
 )
 from src.tasks.tracking import mdp
 from src.tasks.tracking.mdp.actions import RateLimitedJointPositionActionCfg
-from src.tasks.tracking.mdp import MotionStandingCommandCfg
+from src.tasks.tracking.mdp import MotionCommandCfg, MotionStandingCommandCfg
 from src.tasks.tracking.tracking_env_cfg import make_tracking_env_cfg
 from src.tasks.tracking.tracking_standing_env_cfg import (
   make_tracking_standing_env_cfg_1307_stage_II,
@@ -190,8 +192,16 @@ def _set_training_stage_velocity_hard_constraint(
 
 
 def _set_tracking_command(cfg: ManagerBasedRlEnvCfg) -> MotionCommandCfg:
-  motion_cmd = cfg.commands["motion"]
-  assert isinstance(motion_cmd, MotionCommandCfg)
+  base_motion_cmd = cfg.commands["motion"]
+  assert isinstance(base_motion_cmd, MjlabMotionCommandCfg)
+  motion_cmd = MotionCommandCfg(
+    **{
+      field.name: getattr(base_motion_cmd, field.name)
+      for field in fields(MotionCommandCfg)
+      if field.init
+    }
+  )
+  cfg.commands["motion"] = motion_cmd
   motion_cmd.anchor_body_name = ANCHOR_BODY_NAME
   motion_cmd.body_names = TRACKED_BODY_NAMES
   return motion_cmd
