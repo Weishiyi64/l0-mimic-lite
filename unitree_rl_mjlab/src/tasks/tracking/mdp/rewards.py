@@ -190,6 +190,68 @@ def right_swing_foot_contact_cost(
   log["Metrics/right_swing/contact_cost_mean"] = mean_active_cost
   return gated_cost
 
+
+def right_swing_foot_height_reward(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  foot_body_name: str,
+  sigma: float = 0.025,
+  tolerance: float = 0.003,
+  linear_scale: float = 0.06,
+) -> torch.Tensor:
+  """Reward matching the reference right-foot height during labeled swing.
+
+  The one-sided shortfall only asks the robot to lift at least as high as the
+  reference.  The semantic contact gate confines this shaping to the early
+  right step, so it cannot reactivate while the robot lies down.
+  """
+  if sigma <= 0.0:
+    raise ValueError("sigma must be positive")
+  if tolerance < 0.0:
+    raise ValueError("tolerance must be non-negative")
+  if linear_scale <= 0.0:
+    raise ValueError("linear_scale must be positive")
+
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  try:
+    foot_index = command.cfg.body_names.index(foot_body_name)
+  except ValueError as exc:
+    raise ValueError(
+      f"Foot body {foot_body_name!r} is not in the motion command body names"
+    ) from exc
+
+  reference_height = command.body_pos_relative_w[:, foot_index, 2]
+  robot_height = command.robot_body_pos_w[:, foot_index, 2]
+  height_shortfall = torch.relu(
+    reference_height - robot_height - float(tolerance)
+  )
+  exponential_reward = torch.exp(
+    -torch.square(height_shortfall) / float(sigma) ** 2
+  )
+  linear_reward = 1.0 - torch.clamp(
+    height_shortfall / float(linear_scale), min=0.0, max=1.0
+  )
+  height_reward = 0.5 * (exponential_reward + linear_reward)
+  swing_gate = command.right_swing_gate.float()
+  gated_reward = height_reward * swing_gate
+
+  active_count = swing_gate.sum().clamp_min(1.0)
+  log = env.extras.setdefault("log", {})
+  log["Metrics/right_swing/reference_foot_height_mean"] = (
+    reference_height * swing_gate
+  ).sum() / active_count
+  log["Metrics/right_swing/robot_foot_height_mean"] = (
+    robot_height * swing_gate
+  ).sum() / active_count
+  log["Metrics/right_swing/height_shortfall_mean"] = (
+    height_shortfall * swing_gate
+  ).sum() / active_count
+  log["Metrics/right_swing/height_reward_mean"] = (
+    gated_reward.sum() / active_count
+  )
+  return gated_reward
+
+
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.entity import Entity
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")

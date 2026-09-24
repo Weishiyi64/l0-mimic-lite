@@ -75,6 +75,7 @@ L0_V2_SOFT_TARGET_JERK_WEIGHT = -8.0e-2
 L0_V2_SOFT_TARGET_EXCESS_CAP = 4.0
 L0_V2_COM_TO_FOOT_CENTER_LINE_WEIGHT = -1.0
 L0_V2_RIGHT_SWING_FOOT_CONTACT_WEIGHT = -0.4
+L0_V2_RIGHT_SWING_FOOT_HEIGHT_WEIGHT = 0.4
 L0_V2_STAGE_III_PUSH_VELOCITY_RANGE = {
   "x": (-0.75, 0.75),
   "y": (-0.75, 0.75),
@@ -386,6 +387,23 @@ def _add_l0_v2_right_swing_foot_contact_penalty(
       "force_deadband": 2.0,
       "force_scale": 30.0,
       "max_cost": 1.0,
+    },
+  )
+
+
+def _add_l0_v2_right_swing_foot_height_reward(
+  cfg: ManagerBasedRlEnvCfg,
+) -> None:
+  """Add a small labeled early right-swing foot-height reward."""
+  cfg.rewards["swing_foot_height"] = RewardTermCfg(
+    func=mdp.right_swing_foot_height_reward,
+    weight=L0_V2_RIGHT_SWING_FOOT_HEIGHT_WEIGHT,
+    params={
+      "command_name": "motion",
+      "foot_body_name": "right_ankle_roll_link",
+      "sigma": 0.025,
+      "tolerance": 0.003,
+      "linear_scale": 0.06,
     },
   )
 

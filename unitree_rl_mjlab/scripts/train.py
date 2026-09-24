@@ -64,8 +64,8 @@ def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
 
   # Keep the L0 pure-mimic wo-estimation ablation independent from reward
   # terms that can be added by other L0 task configurations during import.
-  # This experiment is intentionally the six motion-tracking rewards plus
-  # action-rate, joint-limit, and self-collision penalties only.
+  # Keep legacy support-shaping terms disabled. Explicitly configured labeled
+  # right-swing contact/height shaping remains active for the LieDown2 branch.
   if task_id == "L0_V2_mimic_wo_estimation":
     disabled_reward_terms = (
       "penalty_com_to_foot_center_line_distance",
