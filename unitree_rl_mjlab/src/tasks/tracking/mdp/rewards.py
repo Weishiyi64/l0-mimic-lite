@@ -271,6 +271,51 @@ def right_swing_foot_height_reward(
   return gated_reward
 
 
+def squat_base_height_reward(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  height_std: float = 0.025,
+) -> torch.Tensor:
+  """Reward a manually scheduled low base height during the squat phase.
+
+  The target comes from the explicit ``squat_target_z`` annotation rather
+  than the reference body's position.  Its smooth gate is zero before the
+  squat and after the transition into the lie-down phase.
+  """
+  if height_std <= 0.0:
+    raise ValueError("height_std must be positive")
+
+  command = cast(MotionCommand, env.command_manager.get_term(command_name))
+  robot_base_z = command.robot_anchor_pos_w[:, 2] - env.scene.env_origins[:, 2]
+  target_base_z = command.squat_target_z
+  squat_weight = command.squat_weight
+
+  height_error = robot_base_z - target_base_z
+  # One-sided shaping: being above the scheduled target is penalized, while
+  # reaching or passing below it gives the maximum reward.  Consequently this
+  # auxiliary term can never pull the base back upward during the fall.
+  height_excess = torch.relu(height_error)
+  reward = torch.exp(-torch.square(height_excess) / float(height_std) ** 2)
+  gated_reward = reward * squat_weight
+
+  active_count = squat_weight.sum().clamp_min(1.0)
+  log = env.extras.setdefault("log", {})
+  log["Metrics/squat/base_height_mean"] = (
+    robot_base_z * squat_weight
+  ).sum() / active_count
+  log["Metrics/squat/target_height_mean"] = (
+    target_base_z * squat_weight
+  ).sum() / active_count
+  log["Metrics/squat/height_error_mean"] = (
+    torch.abs(height_error) * squat_weight
+  ).sum() / active_count
+  log["Metrics/squat/height_excess_mean"] = (
+    height_excess * squat_weight
+  ).sum() / active_count
+  log["Metrics/squat/reward_mean"] = gated_reward.sum() / active_count
+  return gated_reward
+
+
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.entity import Entity
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")

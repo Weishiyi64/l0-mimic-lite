@@ -12,6 +12,7 @@ from .env_cfgs import *
 from .env_cfgs import (
   _add_l0_v2_right_swing_foot_contact_penalty,
   _add_l0_v2_right_swing_foot_height_reward,
+  _add_l0_v2_squat_base_height_reward,
 )
 from .rl_cfg import l0_v2_tracking_ppo_runner_cfg
 
@@ -68,6 +69,9 @@ _add_l0_v2_right_swing_foot_contact_penalty(
   L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG
 )
 _add_l0_v2_right_swing_foot_height_reward(
+  L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG
+)
+_add_l0_v2_squat_base_height_reward(
   L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG
 )
 L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG.commands[
@@ -174,6 +178,9 @@ _add_l0_v2_right_swing_foot_contact_penalty(
   L0_V2_MIMIC_WO_ESTIMATION_PLAY_ENV_CFG
 )
 _add_l0_v2_right_swing_foot_height_reward(
+  L0_V2_MIMIC_WO_ESTIMATION_PLAY_ENV_CFG
+)
+_add_l0_v2_squat_base_height_reward(
   L0_V2_MIMIC_WO_ESTIMATION_PLAY_ENV_CFG
 )
 

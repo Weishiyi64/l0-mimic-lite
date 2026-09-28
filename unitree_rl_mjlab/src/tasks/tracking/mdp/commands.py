@@ -118,6 +118,44 @@ class MotionLoader:
           foot_contact, dtype=torch.bool, device=device
         )
         self.contact_body_names = contact_body_names
+
+      has_squat_weight = "squat_weight" in data.files
+      has_squat_target_z = "squat_target_z" in data.files
+      if has_squat_weight != has_squat_target_z:
+        raise ValueError(
+          "Squat annotations require both 'squat_weight' and 'squat_target_z'."
+        )
+
+      self.squat_weight: torch.Tensor | None = None
+      self.squat_target_z: torch.Tensor | None = None
+      if has_squat_weight:
+        squat_weight = np.asarray(data["squat_weight"], dtype=np.float32)
+        squat_target_z = np.asarray(data["squat_target_z"], dtype=np.float32)
+        expected_shape = (self.joint_pos.shape[0],)
+        if squat_weight.shape != expected_shape:
+          raise ValueError(
+            f"squat_weight must have shape {expected_shape}, "
+            f"got {squat_weight.shape}."
+          )
+        if squat_target_z.shape != expected_shape:
+          raise ValueError(
+            f"squat_target_z must have shape {expected_shape}, "
+            f"got {squat_target_z.shape}."
+          )
+        if not np.all(np.isfinite(squat_weight)):
+          raise ValueError("squat_weight contains NaN or Inf.")
+        if not np.all(np.isfinite(squat_target_z)):
+          raise ValueError("squat_target_z contains NaN or Inf.")
+        self.squat_weight = torch.tensor(
+          np.clip(squat_weight, 0.0, 1.0),
+          dtype=torch.float32,
+          device=device,
+        )
+        self.squat_target_z = torch.tensor(
+          squat_target_z,
+          dtype=torch.float32,
+          device=device,
+        )
     self._body_indexes = body_indexes
     self.body_pos_w = self._body_pos_w[:, self._body_indexes]
     self.body_quat_w = self._body_quat_w[:, self._body_indexes]
@@ -290,6 +328,18 @@ class MotionCommand(CommandTerm):
       contact[:, self.left_foot_contact_index]
       & ~contact[:, self.right_foot_contact_index]
     )
+
+  @property
+  def squat_weight(self) -> torch.Tensor:
+    if self.motion.squat_weight is None:
+      return torch.zeros(self.num_envs, dtype=torch.float32, device=self.device)
+    return self.motion.squat_weight[self.time_steps]
+
+  @property
+  def squat_target_z(self) -> torch.Tensor:
+    if self.motion.squat_target_z is None:
+      return torch.zeros(self.num_envs, dtype=torch.float32, device=self.device)
+    return self.motion.squat_target_z[self.time_steps]
 
   def _find_right_swing_frame_indices(self) -> torch.Tensor:
     if self.motion.foot_contact is None:
