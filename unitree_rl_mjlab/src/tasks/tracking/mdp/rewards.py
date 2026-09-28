@@ -274,7 +274,7 @@ def right_swing_foot_height_reward(
 def squat_base_height_reward(
   env: ManagerBasedRlEnv,
   command_name: str,
-  height_std: float = 0.025,
+  linear_scale: float = 0.12,
 ) -> torch.Tensor:
   """Reward a manually scheduled low base height during the squat phase.
 
@@ -282,8 +282,8 @@ def squat_base_height_reward(
   than the reference body's position.  Its smooth gate is zero before the
   squat and after the transition into the lie-down phase.
   """
-  if height_std <= 0.0:
-    raise ValueError("height_std must be positive")
+  if linear_scale <= 0.0:
+    raise ValueError("linear_scale must be positive")
 
   command = cast(MotionCommand, env.command_manager.get_term(command_name))
   robot_base_z = command.robot_anchor_pos_w[:, 2] - env.scene.env_origins[:, 2]
@@ -295,7 +295,9 @@ def squat_base_height_reward(
   # reaching or passing below it gives the maximum reward.  Consequently this
   # auxiliary term can never pull the base back upward during the fall.
   height_excess = torch.relu(height_error)
-  reward = torch.exp(-torch.square(height_excess) / float(height_std) ** 2)
+  reward = 1.0 - torch.clamp(
+    height_excess / float(linear_scale), min=0.0, max=1.0
+  )
   gated_reward = reward * squat_weight
 
   active_count = squat_weight.sum().clamp_min(1.0)

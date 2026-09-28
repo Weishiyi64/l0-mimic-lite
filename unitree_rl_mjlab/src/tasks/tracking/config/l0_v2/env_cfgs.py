@@ -78,7 +78,7 @@ L0_V2_RIGHT_SWING_FOOT_CONTACT_WEIGHT = -0.4
 L0_V2_RIGHT_SWING_FOOT_HEIGHT_WEIGHT = 0.4
 L0_V2_RIGHT_SWING_PHASE_SAMPLING_RATIO = 0.15
 L0_V2_RIGHT_SWING_PHASE_SAMPLING_REDUCED_RATIO = 0.075
-L0_V2_SQUAT_BASE_HEIGHT_WEIGHT = 0.3
+L0_V2_SQUAT_BASE_HEIGHT_WEIGHT = 0.6
 L0_V2_STAGE_III_PUSH_VELOCITY_RANGE = {
   "x": (-0.75, 0.75),
   "y": (-0.75, 0.75),
@@ -420,7 +420,7 @@ def _add_l0_v2_squat_base_height_reward(
     weight=L0_V2_SQUAT_BASE_HEIGHT_WEIGHT,
     params={
       "command_name": "motion",
-      "height_std": 0.025,
+      "linear_scale": 0.12,
     },
   )
 
