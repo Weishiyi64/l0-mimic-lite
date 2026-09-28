@@ -173,6 +173,31 @@ class MotionCommand(CommandTerm):
       self.right_foot_contact_index = self.motion.contact_body_names.index(
         "right_ankle_roll_link"
       )
+    self._right_swing_frame_indices = self._find_right_swing_frame_indices()
+    self._validate_right_swing_phase_sampling_cfg()
+    initial_right_swing_ratio = (
+      self.cfg.right_swing_phase_sampling_ratio
+      if self._right_swing_frame_indices.numel() > 0
+      else 0.0
+    )
+    self._right_swing_phase_sampling_ratio = torch.tensor(
+      initial_right_swing_ratio, dtype=torch.float32, device=self.device
+    )
+    self._right_swing_contact_rate_ema = torch.zeros(
+      (), dtype=torch.float32, device=self.device
+    )
+    self._right_swing_lateral_error_ema = torch.zeros(
+      (), dtype=torch.float32, device=self.device
+    )
+    self._right_swing_performance_initialized = torch.zeros(
+      (), dtype=torch.bool, device=self.device
+    )
+    self._right_swing_successful_updates = torch.zeros(
+      (), dtype=torch.long, device=self.device
+    )
+    self._right_swing_phase_selected = torch.zeros(
+      self.num_envs, dtype=torch.float32, device=self.device
+    )
     self.time_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
     self.body_pos_relative_w = torch.zeros(
       self.num_envs, len(cfg.body_names), 3, device=self.device
@@ -219,6 +244,18 @@ class MotionCommand(CommandTerm):
     self.metrics["reference_right_swing_gate"] = torch.zeros(
       self.num_envs, device=self.device
     )
+    self.metrics["sampling_right_swing_ratio"] = torch.zeros(
+      self.num_envs, device=self.device
+    )
+    self.metrics["sampling_right_swing_selected"] = torch.zeros(
+      self.num_envs, device=self.device
+    )
+    self.metrics["sampling_right_swing_contact_rate_ema"] = torch.zeros(
+      self.num_envs, device=self.device
+    )
+    self.metrics["sampling_right_swing_lateral_error_ema"] = torch.zeros(
+      self.num_envs, device=self.device
+    )
 
     # Ghost model created lazily on first visualization
     self._ghost_model: mujoco.MjModel | None = None
@@ -252,6 +289,115 @@ class MotionCommand(CommandTerm):
     return (
       contact[:, self.left_foot_contact_index]
       & ~contact[:, self.right_foot_contact_index]
+    )
+
+  def _find_right_swing_frame_indices(self) -> torch.Tensor:
+    if self.motion.foot_contact is None:
+      return torch.empty(0, dtype=torch.long, device=self.device)
+    assert self.left_foot_contact_index is not None
+    assert self.right_foot_contact_index is not None
+    contact = self.motion.foot_contact
+    return torch.where(
+      contact[:, self.left_foot_contact_index]
+      & ~contact[:, self.right_foot_contact_index]
+    )[0]
+
+  def _validate_right_swing_phase_sampling_cfg(self) -> None:
+    initial_ratio = self.cfg.right_swing_phase_sampling_ratio
+    reduced_ratio = self.cfg.right_swing_phase_sampling_reduced_ratio
+    max_ratio = self.cfg.right_swing_phase_sampling_max_ratio
+    if not 0.0 <= max_ratio <= 1.0:
+      raise ValueError("right_swing_phase_sampling_max_ratio must be in [0, 1]")
+    if not 0.0 <= initial_ratio <= max_ratio:
+      raise ValueError(
+        "right_swing_phase_sampling_ratio must be non-negative and no greater "
+        "than right_swing_phase_sampling_max_ratio"
+      )
+    if not 0.0 <= reduced_ratio <= initial_ratio:
+      raise ValueError(
+        "right_swing_phase_sampling_reduced_ratio must be in [0, initial ratio]"
+      )
+    if not 0.0 <= self.cfg.right_swing_contact_rate_threshold <= 1.0:
+      raise ValueError("right_swing_contact_rate_threshold must be in [0, 1]")
+    if self.cfg.right_swing_lateral_error_threshold < 0.0:
+      raise ValueError("right_swing_lateral_error_threshold must be non-negative")
+    if not 0.0 < self.cfg.right_swing_performance_ema_alpha <= 1.0:
+      raise ValueError("right_swing_performance_ema_alpha must be in (0, 1]")
+    if self.cfg.right_swing_successful_updates_to_reduce < 1:
+      raise ValueError("right_swing_successful_updates_to_reduce must be positive")
+
+  def update_right_swing_sampling_performance(
+    self,
+    contact_rate: torch.Tensor,
+    lateral_error: torch.Tensor,
+    has_active_samples: torch.Tensor,
+  ) -> None:
+    """Update swing-phase performance and reduce its reset ratio once learned."""
+    has_active_samples = has_active_samples.bool()
+    alpha = float(self.cfg.right_swing_performance_ema_alpha)
+    initialized = self._right_swing_performance_initialized
+    next_contact_rate = torch.where(
+      initialized,
+      (1.0 - alpha) * self._right_swing_contact_rate_ema
+      + alpha * contact_rate.detach(),
+      contact_rate.detach(),
+    )
+    next_lateral_error = torch.where(
+      initialized,
+      (1.0 - alpha) * self._right_swing_lateral_error_ema
+      + alpha * lateral_error.detach(),
+      lateral_error.detach(),
+    )
+    self._right_swing_contact_rate_ema.copy_(
+      torch.where(
+        has_active_samples,
+        next_contact_rate,
+        self._right_swing_contact_rate_ema,
+      )
+    )
+    self._right_swing_lateral_error_ema.copy_(
+      torch.where(
+        has_active_samples,
+        next_lateral_error,
+        self._right_swing_lateral_error_ema,
+      )
+    )
+    self._right_swing_performance_initialized.logical_or_(has_active_samples)
+
+    meets_target = (
+      has_active_samples
+      & self._right_swing_performance_initialized
+      & (
+        self._right_swing_contact_rate_ema
+        <= float(self.cfg.right_swing_contact_rate_threshold)
+      )
+      & (
+        self._right_swing_lateral_error_ema
+        <= float(self.cfg.right_swing_lateral_error_threshold)
+      )
+    )
+    self._right_swing_successful_updates.copy_(
+      torch.where(
+        meets_target,
+        self._right_swing_successful_updates + 1,
+        torch.zeros_like(self._right_swing_successful_updates),
+      )
+    )
+    reduce_ratio = (
+      self._right_swing_successful_updates
+      >= int(self.cfg.right_swing_successful_updates_to_reduce)
+    )
+    reduced_ratio = torch.as_tensor(
+      self.cfg.right_swing_phase_sampling_reduced_ratio,
+      dtype=torch.float32,
+      device=self.device,
+    )
+    self._right_swing_phase_sampling_ratio.copy_(
+      torch.where(
+        reduce_ratio,
+        reduced_ratio,
+        self._right_swing_phase_sampling_ratio,
+      )
     )
 
   @property
@@ -380,6 +526,18 @@ class MotionCommand(CommandTerm):
         :, self.right_foot_contact_index
       ].float()
       self.metrics["reference_right_swing_gate"] = self.right_swing_gate.float()
+    self.metrics["sampling_right_swing_ratio"][:] = (
+      self._right_swing_phase_sampling_ratio
+    )
+    self.metrics["sampling_right_swing_selected"] = (
+      self._right_swing_phase_selected
+    )
+    self.metrics["sampling_right_swing_contact_rate_ema"][:] = (
+      self._right_swing_contact_rate_ema
+    )
+    self.metrics["sampling_right_swing_lateral_error_ema"][:] = (
+      self._right_swing_lateral_error_ema
+    )
 
   def _adaptive_sampling(self, env_ids: torch.Tensor):
     episode_failed = self._env.termination_manager.terminated[env_ids]
@@ -415,6 +573,29 @@ class MotionCommand(CommandTerm):
       / self.bin_count
       * (self.motion.time_step_total - 1)
     ).long()
+
+    # Preserve adaptive sampling for the majority of resets, then replace a
+    # bounded fraction with uniformly sampled semantic right-swing frames.
+    # These environments continue advancing normally after reset; the phase is
+    # never frozen or looped at the end of the annotated window.
+    self._right_swing_phase_selected[env_ids] = 0.0
+    if self._right_swing_frame_indices.numel() > 0:
+      select_swing = (
+        torch.rand(len(env_ids), device=self.device)
+        < self._right_swing_phase_sampling_ratio
+      )
+      swing_env_ids = env_ids[select_swing]
+      if swing_env_ids.numel() > 0:
+        swing_frame_ids = torch.randint(
+          0,
+          self._right_swing_frame_indices.numel(),
+          (swing_env_ids.numel(),),
+          device=self.device,
+        )
+        self.time_steps[swing_env_ids] = self._right_swing_frame_indices[
+          swing_frame_ids
+        ]
+        self._right_swing_phase_selected[swing_env_ids] = 1.0
 
     # Update metrics.
     H = -(sampling_probabilities * (sampling_probabilities + 1e-12).log()).sum()
@@ -629,6 +810,13 @@ class MotionCommandCfg(CommandTermCfg):
   adaptive_lambda: float = 0.8
   adaptive_uniform_ratio: float = 0.1
   adaptive_alpha: float = 0.001
+  right_swing_phase_sampling_ratio: float = 0.0
+  right_swing_phase_sampling_reduced_ratio: float = 0.0
+  right_swing_phase_sampling_max_ratio: float = 0.20
+  right_swing_contact_rate_threshold: float = 0.20
+  right_swing_lateral_error_threshold: float = 0.02
+  right_swing_performance_ema_alpha: float = 0.01
+  right_swing_successful_updates_to_reduce: int = 250
   sampling_mode: Literal["adaptive", "uniform", "start", "lke"] = "adaptive"
 
   @dataclass

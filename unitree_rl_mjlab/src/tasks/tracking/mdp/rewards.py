@@ -184,10 +184,29 @@ def right_swing_foot_contact_cost(
     (peak_force > float(force_deadband)).float() * swing_gate
   ).sum() / active_count
   mean_active_cost = gated_cost.sum() / active_count
+  try:
+    foot_index = command.cfg.body_names.index("right_ankle_roll_link")
+  except ValueError as exc:
+    raise ValueError(
+      "right_ankle_roll_link is required for right-swing phase sampling"
+    ) from exc
+  lateral_error = torch.abs(
+    command.body_pos_relative_w[:, foot_index, 1]
+    - command.robot_body_pos_w[:, foot_index, 1]
+  )
+  mean_active_lateral_error = (
+    lateral_error * swing_gate
+  ).sum() / active_count
+  command.update_right_swing_sampling_performance(
+    contact_rate=active_contact_rate,
+    lateral_error=mean_active_lateral_error,
+    has_active_samples=swing_gate.sum() > 0,
+  )
   log = env.extras.setdefault("log", {})
   log["Metrics/right_swing/contact_force_mean"] = mean_active_force
   log["Metrics/right_swing/contact_rate"] = active_contact_rate
   log["Metrics/right_swing/contact_cost_mean"] = mean_active_cost
+  log["Metrics/right_swing/lateral_error_mean"] = mean_active_lateral_error
   return gated_cost
 
 

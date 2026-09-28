@@ -76,6 +76,8 @@ L0_V2_SOFT_TARGET_EXCESS_CAP = 4.0
 L0_V2_COM_TO_FOOT_CENTER_LINE_WEIGHT = -1.0
 L0_V2_RIGHT_SWING_FOOT_CONTACT_WEIGHT = -0.4
 L0_V2_RIGHT_SWING_FOOT_HEIGHT_WEIGHT = 0.4
+L0_V2_RIGHT_SWING_PHASE_SAMPLING_RATIO = 0.15
+L0_V2_RIGHT_SWING_PHASE_SAMPLING_REDUCED_RATIO = 0.075
 L0_V2_STAGE_III_PUSH_VELOCITY_RANGE = {
   "x": (-0.75, 0.75),
   "y": (-0.75, 0.75),
@@ -200,7 +202,7 @@ def _set_tracking_command(cfg: ManagerBasedRlEnvCfg) -> MotionCommandCfg:
   motion_cmd = MotionCommandCfg(
     **{
       field.name: getattr(base_motion_cmd, field.name)
-      for field in fields(MotionCommandCfg)
+      for field in fields(MjlabMotionCommandCfg)
       if field.init
     }
   )
