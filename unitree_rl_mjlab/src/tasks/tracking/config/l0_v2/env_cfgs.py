@@ -76,8 +76,6 @@ L0_V2_SOFT_TARGET_EXCESS_CAP = 4.0
 L0_V2_COM_TO_FOOT_CENTER_LINE_WEIGHT = -1.0
 L0_V2_RIGHT_SWING_FOOT_CONTACT_WEIGHT = -0.4
 L0_V2_RIGHT_SWING_FOOT_HEIGHT_WEIGHT = 0.4
-L0_V2_RIGHT_SWING_PHASE_SAMPLING_RATIO = 0.15
-L0_V2_RIGHT_SWING_PHASE_SAMPLING_REDUCED_RATIO = 0.075
 L0_V2_SQUAT_BASE_HEIGHT_WEIGHT = 0.6
 L0_V2_STAGE_III_PUSH_VELOCITY_RANGE = {
   "x": (-0.75, 0.75),
@@ -420,7 +418,11 @@ def _add_l0_v2_squat_base_height_reward(
     weight=L0_V2_SQUAT_BASE_HEIGHT_WEIGHT,
     params={
       "command_name": "motion",
-      "linear_scale": 0.12,
+      # Fine-tuning scale: a base roughly 6 cm above the labeled target gets
+      # no squat reward, so the policy cannot settle for a shallow squat while
+      # still collecting most of this term.  Keep the weight modest so the
+      # six motion-tracking rewards continue to govern the full trajectory.
+      "linear_scale": 0.06,
     },
   )
 

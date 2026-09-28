@@ -74,14 +74,6 @@ _add_l0_v2_right_swing_foot_height_reward(
 _add_l0_v2_squat_base_height_reward(
   L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG
 )
-L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG.commands[
-  "motion"
-].right_swing_phase_sampling_ratio = L0_V2_RIGHT_SWING_PHASE_SAMPLING_RATIO
-L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG.commands[
-  "motion"
-].right_swing_phase_sampling_reduced_ratio = (
-  L0_V2_RIGHT_SWING_PHASE_SAMPLING_REDUCED_RATIO
-)
 _apply_l0_v2_mimic_wo_estimation_leg_tn_randomization(
   L0_V2_MIMIC_WO_ESTIMATION_ENV_CFG
 )
