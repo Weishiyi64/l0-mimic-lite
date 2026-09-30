@@ -6,3 +6,4 @@ from .reference_com import (
     matched_polygon_com_exp,
     reference_compatible_polygon_com_exp,
 )
+from .stance import stance_lower_target_rate, stance_lower_velocity

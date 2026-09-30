@@ -1226,6 +1226,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         curriculum_root_body_name: str | None = None,
         eval_at_full_curriculum: bool = True,
         use_motion_upper_body: bool = False,
+        upper_motion_probability: float | None = None,
         call_update: bool = True,
         **kwargs,
     ):
@@ -1233,6 +1234,13 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         if self.replay_motion:
             raise ValueError("HybridRandomJointTracking does not support replay_motion")
         self.use_motion_upper_body = bool(use_motion_upper_body)
+        probability = upper_motion_probability
+        if probability is not None and not 0.0 <= probability <= 1.0:
+            raise ValueError("upper_motion_probability must be in [0, 1]")
+        self.upper_motion_probability = probability
+        self.upper_motion_mask = torch.full((self.num_envs,), self.use_motion_upper_body,
+                                            dtype=torch.bool, device=self.device)
+        self.upper_mode_draws = torch.zeros(2, dtype=torch.long, device=self.device)
 
         random_joint_indices_asset, resolved_random_names = find_joints(
             self.asset, random_joint_names
@@ -1555,10 +1563,14 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
 
     def _refresh_future_buffers(self):
         super()._refresh_future_buffers()
-        if not self.use_motion_upper_body:
+        if self.upper_motion_probability is not None or not self.use_motion_upper_body:
             random_pos, random_vel = self._evaluate_random_trajectory()
-            self.ref_joint_pos_future_[..., self.random_joint_indices_tracking] = random_pos
-            self.ref_joint_vel_future_[..., self.random_joint_indices_tracking] = random_vel
+            idx = self.random_joint_indices_tracking
+            mask = self.upper_motion_mask[:, None, None]
+            self.ref_joint_pos_future_[..., idx] = torch.where(
+                mask, self.ref_joint_pos_future_[..., idx], random_pos)
+            self.ref_joint_vel_future_[..., idx] = torch.where(
+                mask, self.ref_joint_vel_future_[..., idx], random_vel)
         self._refresh_hybrid_upper_body_obs()
 
     def _setup_hybrid_upper_bodies(self) -> None:
@@ -1734,7 +1746,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
 
     def step(self):
         super().step()
-        if not self.use_motion_upper_body:
+        if self.upper_motion_probability is not None or not self.use_motion_upper_body:
             self._advance_random_trajectory()
 
     def sample_init(
@@ -1751,8 +1763,13 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                     terminated = torch.zeros(len(env_ids), device=self.device)
                 self._curriculum_window[5] += terminated.to(self.device).float().sum()
                 self._curriculum_window[6] += len(env_ids)
+        if self.upper_motion_probability is not None:
+            chosen = torch.rand(len(env_ids), device=self.device) < self.upper_motion_probability
+            self.upper_motion_mask[env_ids] = chosen
+            self.upper_mode_draws += torch.stack(((~chosen).sum(), chosen.sum()))
         super().sample_init(env_ids, reset_td)
-        if self.use_motion_upper_body:
+        env_ids = env_ids[~self.upper_motion_mask[env_ids]]
+        if len(env_ids) == 0:
             return
         random_start = self._sample_random_targets(len(env_ids))
         self.asset.write_joint_state_to_sim(
