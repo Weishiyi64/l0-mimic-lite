@@ -135,6 +135,37 @@ python projects/mimic-lite/scripts/train.py \
 
 PACE / STAR 使用 `task=tracking-pace-star-l0`。该任务需要由基础策略生成的动作分层结果，因此不作为独立的零输入示例。
 
+### Blender L0 BVH 转换为 NPZ
+
+已按 L0 机器人骨架导出的 BVH 可以直接转换，无需经过 CSV。脚本使用 CPU，
+依赖 `numpy` 和 `mujoco`，默认读取仓库中的 L0 MJCF 并重采样至 50 fps：
+
+```bash
+python projects/mimic-lite/scripts/convert_l0_bvh_to_npz.py \
+  --input /path/to/motion_luvbot \
+  --output /path/to/motion_luvbot/npz_50fps
+```
+
+`--input` 也可以指定单个 `.bvh` 文件；目录模式只处理该目录下的 BVH。
+`--fps` 可指定目标帧率，转换保留原动作速度，末帧时间与原始时长的差不超过半个目标帧。
+`--model` 可指定 L0 XML 路径。Windows 下如果 MuJoCo 无法读取含中文的模型路径，
+请将同版本的 `l0_v2` 模型目录（包括 `xmls` 和 `meshes`）放到 ASCII 路径，再传入 `--model`。
+已有同名 NPZ 时脚本报错，避免覆盖已转换的动作。
+
+输入必须符合本次 Blender L0 导出约定：单位为米、Z 轴向上、`__0` 为静止单位根节点、
+`base` 为浮动基座，并包含与模型一致的 21 个关节节点。位置通道已经包含 `OFFSET`，
+非基座节点不能带有额外平移动画；旋转按 BVH 列出的通道顺序解释。
+这不是通用人体 BVH 到机器人的重定向工具。
+
+输出包含 `qpos[T,28]`、`qvel[T,27]`、`joint_pos[T,21]`、`joint_vel[T,21]`、
+`joint_names`、`fps`、`time_s`、根节点位置与 `wxyz` 四元数，以及源文件和模型 XML 的哈希。
+关节顺序由 MJCF 的关节名称确定，可直接交给 `scripts/deploy/export_motion_to_onnx.py`。
+每段动作仅施加一个固定的根节点高度偏移，使首帧最低脚底位于地面；后续根节点轨迹保留。
+
+`reports/*.json` 和 `conversion_summary.json` 记录帧率、关节限位超出量、
+旋转投影偏差和脚底高度。转换保留超限关节角度，不自动裁剪；多轴旋转投影到机器人单轴关节。
+转换成功仅表示运动学数据生成完成，接触可行性及策略跟踪效果仍需通过后续 sim2sim 检查。
+
 ## 常用入口
 
 | 用途 | 入口 |
@@ -143,6 +174,7 @@ PACE / STAR 使用 `task=tracking-pace-star-l0`。该任务需要由基础策略
 | 回放 | `projects/mimic-lite/scripts/play.py` |
 | 评测 | `projects/mimic-lite/scripts/eval.py` |
 | 动作分层 | `projects/mimic-lite/scripts/stratify_l0_motions.py` |
+| Blender L0 BVH → NPZ | `projects/mimic-lite/scripts/convert_l0_bvh_to_npz.py` |
 | ROA checkpoint 转换 | `projects/mimic-lite/scripts/convert_roa_student_checkpoint.py` |
 
 配置位于 `projects/mimic-lite/cfg/`。训练数据、checkpoint、W&B 日志和其他实验产物不保存在 Git 仓库中。
