@@ -17,7 +17,10 @@ sim-to-sim behavior are both acceptance criteria.
   `hydra.run.dir`. Keep this fork's runs out of `projects/hdmi/`.
 - Before a GPU-backed train, play, eval, export, or sim2sim launch, inspect
   `nvidia-smi`. Use a GPU with no active compute job; if none is available,
-  report the conflict instead of overlapping jobs.
+  report the conflict instead of overlapping jobs. The validation workflow in
+  `projects/mimic-lite/scripts/validate_pretrained_finetune.sh` may share a GPU
+  when its free-memory check passes before each stage; the minimum is 4096 MiB
+  by default and can be set with `--min-free-gpu-mb` / `MIN_FREE_GPU_MB`.
 - The MJLab container sets `HF_HUB_OFFLINE=1`,
   `HF_HUB_DISABLE_TELEMETRY=1`, and `MIMIC_LITE_LOCAL_ASSETS_ONLY=1`. Preserve
   those values for direct host launches; local assets must not acquire a

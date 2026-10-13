@@ -1,0 +1,15 @@
+# @package task
+defaults:
+  - /task/tracking-motion-l0@_here_
+  - _self_
+
+# ACT-0004 contains two distinct motions; do not sample the squat/stand clip here.
+name: L0V2TrackACT0004Respect
+
+command:
+  motion_cfgs:
+    act_0004_respect:
+      path: ${oc.env:L0_DATASET_ROOT}/ACT-0004
+      weight: 1.0
+      full_motion: true
+      filenames: [L0_RespectHolle.npz]

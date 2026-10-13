@@ -1,0 +1,704 @@
+# ACT 0002 基础模型动作微调完整流程
+
+本例使用根目录 `dataset/ACT-0002/L0_hello1.npz`、任务 `tracking-act-0002-l0` 和 `checkpoints/base_o47xcbco/checkpoint_10000.pt`，在 `active_adaption` conda 环境中构建挥手动作的微调流程。已有 NPZ 不必重新转换，已有 PT 可以作为训练初始化来源；其内部算法和接口仍需在准备阶段核对。
+
+**ACT-0002、ACT-0003 已完成训练验证。** 下文保留可重复执行的完整流程；两个自动化脚本及默认参数见文末第 12 节。新实验的配置检查通过不等于训练验证通过。
+
+其他动作见[动作 Task 映射](action-tasks.md)。ACT-0004 的敬礼与起立使用不同任务。每个动作应新建实验目录，并独立从基础模型初始化。
+
+## 1 已有文件与本次构建
+
+下面的 `dataset/`、`checkpoints/` 是本机外部资产，已被 `.gitignore` 和 `.dockerignore` 排除，克隆 `delvel-sc` 分支不会获得这些文件。先拷贝自己的数据与基础模型，或按转换指南生成 NPZ 和 manifest，再执行准备和训练脚本。
+
+```text
+l0_mimic-lite/
+├── dataset/ACT-0002/
+│   ├── L0_hello1.bvh          已有原始动作
+│   ├── L0_hello1.npz          已有转换后的动作
+│   └── manifest.json         新增训练数据描述，读取当前目录 NPZ
+├── checkpoints/base_o47xcbco/
+│   ├── checkpoint_10000.pt    已有训练模型
+│   ├── checkpoint_10000.onnx  已有推理模型
+│   └── checkpoint_10000.yaml  已有导出参数
+└── projects/mimic-lite/
+    ├── cfg/task/tracking-act-0002-l0.yaml
+    ├── scripts/prepare_l0_motion_finetune.py
+    └── experiments/<日期>_ACT-0002_finetune/   实际执行后产生
+```
+
+Task YAML 定义动作选择和环境语义，不包含基础模型的完整网络结构。准备脚本读取 `.pt` 内的 `cfg`，保留源模型的网络、观测、控制接口和奖励组，合入 ACT-0002 的动作选择。这样可以避免直接用默认 PPO 网络加载现有模型导致维度不匹配。ONNX 和导出 YAML 不能替代这份训练配置。
+
+本次明确改变上肢目标：从基础任务的随机上肢目标改为动作中的手臂和颈部参考。`tracking-base-l0.yaml` 本身不变。任务的下肢、上肢和颈部仍按名称分区，21 维动作顺序、缩放和 50 Hz 接口保持不变。
+
+## 2 激活环境与设置路径
+
+在 Bash 中从仓库根目录运行。每次新开终端都需要重新设置变量。`set -euo pipefail` 会在失败或变量未定义时停止；多行命令的反斜杠后不要加空格。
+
+```bash
+source /home/luvbot/miniconda3/etc/profile.d/conda.sh
+conda activate active_adaption
+cd /home/luvbot/SC/l0_mimic-lite
+set -euo pipefail
+
+export ROOT="$PWD"
+export ACTION_ID=ACT-0003
+export ACTION=L0_hello2
+export TASK=tracking-act-0003-l0
+export L0_DATASET_ROOT="$ROOT/dataset"
+export L0_TRAIN_DATASET="$L0_DATASET_ROOT/$ACTION_ID"
+export MOTION_NPZ="$L0_TRAIN_DATASET/$ACTION.npz"
+export BVH="$L0_TRAIN_DATASET/$ACTION.bvh"
+export BASE_PT="$ROOT/checkpoints/base_o47xcbco/checkpoint_10000.pt"
+export EXP="$ROOT/projects/mimic-lite/experiments/$(date +%Y%m%d)_${ACTION_ID}_finetune"
+export CFG="$EXP/configs"
+export MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
+export SIM_MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml"
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
+export MUJOCO_GL=egl
+
+# 确认解释器有内容、输出版本，再检查依赖。
+test -s "$(readlink -f "$(command -v python)")"
+python --version
+python - <<'PY'
+import sys, torch, mujoco, mjlab, warp, hydra, tensorboard, onnx, onnxruntime
+print('Python:', sys.executable)
+print('PyTorch:', torch.__version__, 'CUDA:', torch.cuda.is_available())
+print('MuJoCo:', mujoco.__version__)
+assert torch.cuda.is_available(), 'MJLab GPU 训练需要可用 CUDA'
+PY
+
+aa-discover-projects
+aa-project enable mimic_lite
+```
+
+检查注册输出指向当前仓库，不应指向同级备份。如果解释器为空、依赖 import 失败或项目未发现，先修复环境/安装与注册。仓库依赖基线见根 README 第 2 节；不要混用另一环境的 pip。
+
+```bash
+test -s "$BASE_PT"
+test -s "$MOTION_NPZ"
+test -s "$L0_TRAIN_DATASET/manifest.json"
+test -s "$MODEL"
+mkdir -p "$EXP/records" "$EXP/videos" "$EXP/onnx"
+git rev-parse HEAD > "$EXP/records/source_commit.txt"
+git status --short > "$EXP/records/source_status.txt"
+python -m pip freeze > "$EXP/records/python_packages.txt"
+sha256sum "$BASE_PT" "$MOTION_NPZ" "$L0_TRAIN_DATASET/manifest.json" \
+  > "$EXP/records/source_sha256.txt"
+```
+
+这只是本地记录，不需要 commit 或 push。准备脚本拒绝覆盖已经生成的配置；重复实验使用新的目录，如 `<日期>_ACT-0002_finetune_v2`。
+
+## 3 数据与任务配置检查
+
+ACT-0002 的 manifest 使用 `motions_subdir: "."`，直接读取已有 NPZ；训练不会读取 BVH。Task 中 `filenames: [L0_hello1.npz]` 保证只采样此动作。无需调用 BVH 转换器，也无需打包和复制数据。以后新增 BVH 时仍使用根 README 第 3 节的标准转换流程，不要覆盖当前已正确转换的文件。
+
+CPU 配置检查只核对 Task 继承、单文件选择、manifest 和关节顺序，不运行仿真：
+
+```bash
+python -m unittest discover -s projects/mimic-lite/tests \
+  -p test_l0_local_motion_tasks.py
+```
+
+可以先查看 ACT-0002 的默认继承结果：
+
+```bash
+python projects/mimic-lite/scripts/train.py \
+  task="$TASK" backend=mjlab --cfg job --resolve \
+  > "$EXP/records/task_preview.yaml"
+```
+
+`--cfg job --resolve` 只打印配置，不训练。这份默认合成配置还没有源 checkpoint 的网络结构，不能直接据此启动微调。叶任务已经选择 `l0/single_motion`；不要再传 `task/motion=l0/filtered_v1`，否则会把动作选择换回历史数据。
+
+## 4 准备 ACT 0002 微调配置
+
+```bash
+python projects/mimic-lite/scripts/prepare_l0_motion_finetune.py \
+  --task "$TASK" --checkpoint "$BASE_PT" \
+  --dataset-root "$L0_DATASET_ROOT" --output-dir "$EXP" \
+  --num-envs 256 --total-iters 500
+```
+
+这一步在 CPU 上读取文件和合成配置，不创建仿真、不训练、不导出。它检查实际 NPZ 的 `qpos[T,28]`、50 fps、有限值、根四元数，以及存在时的 `joint_names`；要求 PT 含 `cfg` 和 `policy`，算法为当前普通 PPO、机器人为 L0 V2、命令为兼容的 L0 command。
+
+若源模型是 PPO-ROA，应先按根 README 第 4.5 节用标准 student 转换入口得到普通 PPO PT，再准备微调。准备脚本不会伪造网络配置或关闭严格权重加载。文件存在、名称匹配和 ONNX 可以推理，都不能证明 `.pt` 内部兼容。
+
+输出如下：
+
+| 文件 | 内容 |
+| --- | --- |
+| `configs/base_resolved.yaml` | 源 PT 中的实际训练配置 |
+| `configs/task_resolved.yaml` | `tracking-act-0002-l0` 的完整继承结果 |
+| `configs/finetune.yaml` | 源网络和接口加 ACT-0002 数据/目标语义，用于微调 |
+| `configs/evaluation.yaml` | 同一动作从第 0 帧开始，覆盖整段动作的评价配置 |
+| `configs/preparation.json` | 动作路径、帧数、时长、哈希和源算法；标记尚未验证环境加载 |
+
+准备脚本保留源观测、网络、PD、action scale、随机化、其余奖励和终止条件。数据换为 ACT-0002，上肢 motion 概率为 1，训练起点随机，关闭失败回绕。它关闭旧 PACE/STAR、旧 motion role 和镜像，冻结 rollout normalization，并保留源 action noise。若源配置含需要接触标签的飞行 reward，会移除这些项及其 schedule；分相位 root-Z 终止会替换为普通 root-Z 误差终止。这些属于无标签数据适配，不代表跳跃专项配方。
+
+学习率、网络结构和其余优化设置沿用源模型。256 环境、500 次更新是起步预算，未证明收敛；先测显存和行为，再决定调整。独立的 Task 只控制动作选择，源模型的实际环境细节以 `finetune.yaml` 为准。
+
+打印实际训练配置供检查：
+
+```bash
+python projects/mimic-lite/scripts/train.py \
+  --config-path "$CFG" --config-name finetune --cfg job --resolve \
+  > "$EXP/records/finetune_resolved.yaml"
+```
+
+这时不要再附加 `task=...` 或 `task/motion=...`，因为使用的是已经生成的完整配置。应确认 `checkpoint_load_mode=transfer`、数据仅含 `ACT-0002/L0_hello1.npz`、上身参考概率为 1；观测历史偏移和输入维度必须与源模型一致。
+
+## 5 先做 smoke 与容量检查
+
+每次 GPU 作业前查看 `nvidia-smi`，选择没有活跃计算任务的卡。以下假定 GPU 0 空闲；没有空闲卡就停止 launch。
+
+```bash
+nvidia-smi
+export CUDA_VISIBLE_DEVICES=0
+python projects/mimic-lite/scripts/train.py \
+  --config-path "$CFG" --config-name finetune \
+  task.num_envs=16 total_iters=2 checkpoint_interval=2 upload_interval=2 \
+  wandb.mode=disabled hydra.run.dir="$EXP/smoke" \
+  2>&1 | tee "$EXP/records/smoke.log"
+
+export CHECK_PT="$EXP/smoke/checkpoint_latest.pt"
+python - <<'PY'
+import os, torch
+from collections.abc import Mapping
+state = torch.load(os.environ['CHECK_PT'], map_location='cpu', weights_only=False)
+assert 'policy' in state and 'cfg' in state
+count = 0
+def check(value):
+    global count
+    if isinstance(value, torch.Tensor):
+        count += 1
+        assert torch.isfinite(value).all(), 'checkpoint 出现 NaN/Inf'
+    elif isinstance(value, Mapping):
+        for v in value.values(): check(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value: check(v)
+check(state['policy'])
+assert count > 0
+print('FINITE_CHECKPOINT_PASS', count, '个张量')
+PY
+```
+
+必须完成初始化、rollout、优化和有限 checkpoint 保存，只打印配置不算通过。再检查正式环境数能否运行：
+
+```bash
+nvidia-smi
+python projects/mimic-lite/scripts/train.py \
+  --config-path "$CFG" --config-name finetune \
+  task.num_envs=256 total_iters=2 checkpoint_interval=2 upload_interval=2 \
+  wandb.mode=disabled hydra.run.dir="$EXP/capacity" \
+  2>&1 | tee "$EXP/records/capacity.log"
+```
+
+容量检查后同样检查 `capacity/checkpoint_latest.pt` 的有限性。显存不足则减少环境数，另建容量检查目录重试。正式训练仍从基础模型初始化，不加载 smoke/capacity 模型。
+
+## 6 正式微调与过程可视化
+
+```bash
+nvidia-smi
+python projects/mimic-lite/scripts/train.py \
+  --config-path "$CFG" --config-name finetune \
+  task.num_envs=4096 total_iters=500 wandb.mode=offline \
+  hydra.run.dir="$EXP/train" \
+  2>&1 | tee "$EXP/records/train.log"
+
+export TUNED_PT="$EXP/train/checkpoint_latest.pt"
+test -s "$TUNED_PT"
+readlink -f "$TUNED_PT"
+```
+
+训练过程中在另一个终端激活同一环境，设置本次 `EXP` 的绝对路径，再启动 TensorBoard：
+
+```bash
+tensorboard --logdir "$EXP/train/tensorboard" --host 127.0.0.1 --port 6006
+```
+
+本机浏览器访问 `http://127.0.0.1:6006`；远程训练时在本机执行 `ssh -L 6006:127.0.0.1:6006 用户名@服务器` 后访问同一地址。看曲线不需要另起 GPU play/eval 作业。
+
+关注 tracking、arm/hand/neck/head、episode 长度、termination、policy/critic loss、entropy、KL 和性能。不同源配置的 tag 可能不同，可以搜索关键词。总 return 上涨不能证明挥手更准确；NaN/Inf、提前结束和跌倒先查数据、模型配置和实际视频。
+
+`train/metrics.jsonl` 保存离线数字记录，`tensorboard/` 保存事件，`.hydra/` 和 `cfg.yaml` 保存配置。`checkpoint_latest.pt` 可能是指向本地 W&B run 文件的链接，应保留其实际目标。offline 不上传，不需要 W&B 登录。
+
+如果继续同一任务，用自己的 `TUNED_PT` 和 `checkpoint_load_mode=resume`，另设 run 目录；本次 `total_iters` 是追加执行的更新预算。针对另一个动作独立微调时继续使用原 `BASE_PT`，不要把 resume 与新动作 transfer 混淆。可执行的续训步骤见第 13 节。
+
+## 7 统一评价与结果展示
+
+准备阶段已生成 `evaluation.yaml`：从动作第 0 帧开始，`eval_steps` 和最大 episode 长度覆盖整段动作。基础和微调模型使用同一配置、seed 和参考语义，正式训练退出后依次评价和录像。
+
+```bash
+mkdir -p "$EXP/evaluation"
+SECONDS_TO_RENDER=$(python - <<'PY'
+import os, numpy as np
+with np.load(os.environ['MOTION_NPZ'], allow_pickle=False) as z:
+    print(len(z['qpos']) / 50.0)
+PY
+)
+for TAG in base tuned; do
+  if [ "$TAG" = base ]; then PT="$BASE_PT"; else PT="$TUNED_PT"; fi
+  nvidia-smi
+  python projects/mimic-lite/scripts/eval.py \
+    --config-path "$CFG" --config-name evaluation \
+    checkpoint_path="$PT" seed=42 \
+    eval_output="$EXP/evaluation/${TAG}_rollout.pt" \
+    eval_summary_output="$EXP/evaluation/${TAG}_summary.json" \
+    hydra.run.dir="$EXP/evaluation/${TAG}_run" \
+    2>&1 | tee "$EXP/records/${TAG}_eval.log"
+
+  nvidia-smi
+  python projects/mimic-lite/scripts/play.py \
+    --config-path "$CFG" --config-name evaluation \
+    checkpoint_path="$PT" task.num_envs=1 seed=42 \
+    app.enable_cameras=true task.enable_cameras=true \
+    render_seconds="$SECONDS_TO_RENDER" ++render_path="$EXP/videos/${TAG}_play.mp4" \
+    hydra.run.dir="$EXP/play_${TAG}" \
+    2>&1 | tee "$EXP/records/${TAG}_play.log"
+done
+```
+
+打开 `base_play.mp4` 和 `tuned_play.mp4`，比较整段挥手、手和头朝向、身体稳定、脚底接触、跌倒及提前重置。有 ffmpeg 时可拼接：
+
+```bash
+ffmpeg -i "$EXP/videos/base_play.mp4" -i "$EXP/videos/tuned_play.mp4" \
+  -filter_complex '[0:v][1:v]hstack=inputs=2[v]' -map '[v]' \
+  -an -shortest "$EXP/videos/base_vs_tuned.mp4"
+```
+
+录像结束后的 `Renderer.__del__` / `GLContext.__del__` 中出现 `EGL_NOT_INITIALIZED` 表示图形资源在 EGL display 终止后才被析构。环境成功初始化后必须标记为打开，play 通过 `finally` 显式关闭环境，包括导出提前返回、异常和 `Ctrl+C` 路径，避免依赖进程退出时清理。它与 checkpoint 权重是否有限无关；视频保存成功也不能替代资源释放检查。
+
+JSON 包含 `summary`、`episode_summary` 和 `reward_stats`。`lafan_progress` 使用动作长度与评测 horizon 的较小值作分母，短评测可能产生误导；本例覆盖全动作。当前 `success_rate` 会把 `root_pos_error` 也计入，因此必须结合结束原因和视频，不能直接当严格完成率。汇总只列五类终止，不单列 root-Z；未出现的原因不等于没有发生。
+
+已有误差项即使组 `_enabled_=false` 仍会计算统计；组开关决定是否计入优化奖励，不能为了看指标增加 reward group 导致 critic 维度变化。统计还受 weight 影响；缺失键可能被汇总填 0，不能当作完美跟踪。手端、头部、接触没有对应误差测量时注明缺失，并结合视频与日志。
+
+ACT-0002 单动作结果不证明其他动作保留能力。需要保留基础模型能力时，补充原动作集、不同 seed 和代表性失败视频的评测。
+
+### 7.1 交互查看 PT 模型行为（MJLab / Viser）
+
+要查看实际训练环境中的 PT 策略，使用 `scripts/play.py`，沿用该实验的 `configs/evaluation.yaml`。当前 `backend=mjlab` 的交互视图是 **Viser 浏览器页面**；MuJoCo 原生桌面窗口的 ONNX sim2sim 入口见第 10.1 节。
+
+新开终端时先按第 2 节激活 `active_adaption`、进入仓库并保留三个离线环境变量，然后指定已有实验。下面以续训实验为例；将 `EXP` 换成自己的实际目录：
+
+```bash
+export EXP="$PWD/projects/mimic-lite/experiments/20261013_motion_resume_01"
+export CFG="$EXP/configs"
+export TUNED_PT="$EXP/train/checkpoint_latest.pt"
+export CUDA_VISIBLE_DEVICES=0
+
+nvidia-smi
+MUJOCO_GL=egl python projects/mimic-lite/scripts/play.py \
+  --config-path "$CFG" --config-name evaluation \
+  backend=mjlab checkpoint_path="$TUNED_PT" checkpoint_load_mode=eval \
+  task.num_envs=1 seed=42 \
+  headless=false app.headless=false \
+  app.enable_cameras=false task.enable_cameras=false \
+  export_policy=false export_only=false render_seconds=0 \
+  hydra.run.dir="$EXP/interactive_play/$(date +%Y%m%d_%H%M%S)"
+```
+
+打开终端打印的 Viser 地址，通常为 `http://localhost:8080`，可以旋转、平移、缩放视角并切换场景显示选项。远程运行时按实际端口建立 SSH 转发，例如 `ssh -L 8080:127.0.0.1:8080 用户名@服务器`，再访问本机对应地址。
+
+这里必须覆盖 `evaluation.yaml` 中的 `headless=true`；仅设置摄像头开关不会开启交互视图。`render_seconds=0` 表示不录像且持续 play，环境仍会按原有终止和重置逻辑运行。关闭浏览器页面不会停止策略进程，结束时在启动终端按 `Ctrl+C`。要观察基础模型，把 `checkpoint_path` 换成该实验 `configs/finetune.yaml` 中的 `checkpoint_path`；要看某个固定训练快照，则直接指定 `train/checkpoint_*.pt` 的实际路径。
+
+## 8 导出策略与动作参考
+
+```bash
+nvidia-smi
+python projects/mimic-lite/scripts/play.py \
+  --config-path "$CFG" --config-name evaluation \
+  checkpoint_path="$TUNED_PT" task.num_envs=1 \
+  export_policy=true export_only=true ++export_name_suffix="$ACTION_ID" \
+  hydra.run.dir="$EXP/export" \
+  2>&1 | tee "$EXP/records/export.log"
+```
+
+导出在 `projects/mimic-lite/scripts/exports/<task.name>/`，不在 Hydra run 目录。将下面路径换成终端打印的实际文件，策略同名 YAML 必须一起保留：
+
+```bash
+export POLICY_SOURCE=projects/mimic-lite/scripts/exports/L0V2TrackACT0002/policy-j6i2embw-unknown-ACT-0002.onnx
+test -s "$POLICY_SOURCE"
+test -s "${POLICY_SOURCE%.onnx}.yaml"
+```
+
+如果导出输入为 `command_short`，在副本适配为打包器要求的 `command`，并检查数值一致性：
+
+```bash
+python - <<'PY'
+import os, shutil
+from pathlib import Path
+import numpy as np, onnx, onnxruntime as ort
+src = Path(os.environ['POLICY_SOURCE'])
+dst = Path(os.environ['EXP']) / 'onnx/policy.onnx'
+model = onnx.load(str(src))
+assert {v.name for v in model.graph.input} in (
+    {'policy', 'command'}, {'policy', 'command_short'}
+), '只接受标准双输入 actor'
+for v in list(model.graph.input) + list(model.graph.value_info):
+    if v.name == 'command_short': v.name = 'command'
+for node in model.graph.node:
+    for i, name in enumerate(node.input):
+        if name == 'command_short': node.input[i] = 'command'
+onnx.checker.check_model(model)
+onnx.save(model, str(dst))
+shutil.copy2(src.with_suffix('.yaml'), dst.with_suffix('.yaml'))
+a = ort.InferenceSession(str(src), providers=['CPUExecutionProvider'])
+b = ort.InferenceSession(str(dst), providers=['CPUExecutionProvider'])
+shapes = {v.name: v.shape for v in b.get_inputs()}
+assert shapes == {'policy': [399], 'command': [240]}, shapes
+assert [(v.name, v.shape) for v in b.get_outputs()] == [('action', [21])]
+rng = np.random.default_rng(42)
+for _ in range(32):
+    feed = {v.name: rng.standard_normal(v.shape).astype(np.float32) for v in a.get_inputs()}
+    adapted = {('command' if k == 'command_short' else k): v for k, v in feed.items()}
+    old, new = a.run(None, feed)[0], b.run(None, adapted)[0]
+    assert new.shape == (21,) and np.isfinite(new).all()
+    np.testing.assert_array_equal(old, new)
+print('POLICY_INPUT_ALIAS_PARITY_PASS')
+PY
+
+python projects/mimic-lite/scripts/deploy/export_motion_to_onnx.py \
+  --motion-file "$MOTION_NPZ" --model "$MODEL" --target-fps 50 \
+  --output-path "$EXP/onnx/reference_motion.onnx"
+```
+
+原生导出使用单环境向量 `policy[399] + command[240] -> action[21]`，此处只适配输入名称。第 9 节打包器先增加固定 batch 维度，再构建 `obs[1,560] -> actions[1,21]` 的部署策略。不能在原生检查处要求 `[1,399]` / `[1,240]`，也不能仅修改 ONNX shape 元数据来添加 batch。其他 shape 不符时检查源模型与导出配置，不能填零或裁剪输入绕过。换动作需重新导出参考和重新打包。
+
+## 9 打包并核对控制参数
+
+```bash
+export MIMIC_LITE_PYTHON="$(command -v python)"
+export BUNDLE="$EXP/bundle"
+bash projects/mimic-lite/scripts/deploy/prepare_monolithic_deploy.sh \
+  "$EXP/onnx/policy.onnx" "$EXP/onnx/reference_motion.onnx" "$BUNDLE"
+
+python - "$EXP/onnx/policy.yaml" "$BUNDLE/rl_config.yaml" <<'PY'
+import re, sys, yaml
+import numpy as np
+with open(sys.argv[1]) as f: source = yaml.safe_load(f)
+with open(sys.argv[2]) as f: deployed = yaml.safe_load(f)['RobotCfg']
+names = deployed['joint_order_isaac']
+assert names == source['joint_names_simulation']
+policy_names = source['policy_joint_names']
+np.testing.assert_allclose(deployed['action_scale'],
+    [source['action_scale'][policy_names.index(n)] for n in names], atol=1e-6)
+for src_key, dst_key in [('joint_kp', 'kps'), ('joint_kd', 'kds')]:
+    expected = []
+    for name in names:
+        matches = [v for pattern, v in source[src_key].items() if re.fullmatch(pattern, name)]
+        assert len(matches) == 1, (name, matches)
+        expected.append(matches[0])
+    np.testing.assert_allclose(deployed[dst_key], expected, atol=1e-6, rtol=1e-6)
+print('PD_AND_ACTION_SCALE_PASS')
+PY
+```
+
+当前打包器使用固定旧 PD，核对失败时先查资产与部署差异，不继续声称接口一致。bundle 含 `policy.onnx`、`motion.onnx`、`rl_config.yaml` 和两个 native 中间文件；本地 sim2sim 不需要 TensorRT engine。
+
+## 10 独立 sim2sim 与参考影子
+
+使用动作真实时长做确定性对照。关闭随机扰动和随机延迟/平滑，保持 TN 电机、0.02 秒控制周期及 0.005 秒物理步长：
+
+```bash
+DURATION=$(python - "$BUNDLE/native_motion_deploy.onnx" <<'PY'
+import onnx, sys
+metadata = {p.key: p.value for p in onnx.load(sys.argv[1]).metadata_props}
+print(metadata['duration_s'])
+PY
+)
+nvidia-smi
+bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
+  --policy "$BUNDLE/policy.onnx" --config "$BUNDLE/rl_config.yaml" \
+  --reference-motion "$BUNDLE/native_motion_deploy.onnx" \
+  --model "$SIM_MODEL" --duration "$DURATION" \
+  --physics-dt 0.005 --action-delay 0 --action-alpha 1 \
+  --tn-motor --seed 42 --no-randomization --headless --no-realtime \
+  --record --record-path "$EXP/videos/${ACTION_ID}_sim2sim_ghost.mp4" \
+  --record-width 1280 --record-height 720 \
+  --reference-ghost --reference-ghost-color 0.15 0.75 1.0 0.35 \
+  2>&1 | tee "$EXP/records/sim2sim.log"
+```
+
+白色为实际机器人，青色为参考。检查挥手轨迹、手端、头部、脚底滑动、倾角和跌倒。`SIM2SIM_PASS` 表示程序完成，不代表跟踪质量达标。当前原始误差存在一个控制周期的参考/实际时间差，比较使用同一口径。
+
+确定性结果通过后，再另做训练延迟、平滑和扰动对照；不要让随机化结果替代确定性结果。
+
+### 10.1 MuJoCo 原生窗口交互式 sim2sim
+
+完成第 8、9 节的导出和打包后，可以在具有桌面显示服务的终端打开 MuJoCo 原生 viewer。入口为 `sim2sim.sh deploy`，使用同一 bundle 的策略、配置和参考动作。`--no-headless` 开窗口，`--realtime` 按真实时间播放；桌面显示使用 `MUJOCO_GL=glfw`，覆盖第 2 节用于离屏录像的 `egl`。
+
+```bash
+export BUNDLE="$EXP/bundle"
+export SIM_MODEL="$PWD/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml"
+export MIMIC_LITE_PYTHON="$(command -v python)"
+
+test -s "$BUNDLE/policy.onnx"
+test -s "$BUNDLE/rl_config.yaml"
+test -s "$BUNDLE/native_motion_deploy.onnx"
+nvidia-smi
+MUJOCO_GL=glfw bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
+  --policy "$BUNDLE/policy.onnx" --config "$BUNDLE/rl_config.yaml" \
+  --reference-motion "$BUNDLE/native_motion_deploy.onnx" \
+  --model "$SIM_MODEL" --duration 0 \
+  --physics-dt 0.005 --action-delay 0 --action-alpha 1 \
+  --tn-motor --seed 42 --no-randomization \
+  --no-headless --realtime --no-record
+```
+
+在窗口中用鼠标调整视角，关闭窗口即可结束。`--duration 0` 使仿真持续到窗口关闭；动作参考到末帧后保持末帧，**不会自动循环重播**。要从第 0 帧重播，结束后重新执行命令。若只想看一遍完整动作，将 `--duration 0` 换成第 10 节读取的 `--duration "$DURATION"`，时长到达后窗口自动关闭；也可用 `--duration 30` 观察 30 秒，其中动作结束后的部分用于观察末帧保持行为。
+
+需要边看边录像时，把 `--no-record` 替换为以下参数，并为每次录像使用新文件名：
+
+```bash
+--record --record-path "$EXP/videos/interactive_sim2sim_$(date +%Y%m%d_%H%M%S).mp4" \
+--record-width 1280 --record-height 720 \
+--reference-ghost --reference-ghost-color 0.15 0.75 1.0 0.35
+```
+
+上述参数接在同一条 sim2sim 命令后使用。当前 `--reference-ghost` 只叠加到录制视频，原生 viewer 窗口中只显示实际机器人。无桌面的 SSH 会话可以使用第 10 节的 `--headless --no-realtime --record`；原生窗口需要有效的桌面 `DISPLAY` 和 OpenGL 上下文，浏览器远程查看训练环境则使用第 7.1 节。
+
+该 deploy 入口的 ONNX 推理使用 CPUExecutionProvider，仿真使用独立 MuJoCo，PT play 则使用 MJLab/CUDA。两者分别用于检查训练环境行为和导出后的部署行为，观察时继续核对关节顺序、缩放、控制周期及动作跟踪证据。
+
+## 11 产物与完成条件
+
+| 产物 | 用途 |
+| --- | --- |
+| `configs/*.yaml`、`preparation.json` | 源配置、任务配置、实际微调配置及数据检查记录 |
+| `records/` | 输入哈希、版本、执行日志 |
+| `smoke/`、`capacity/` | 流程和显存容量验证，不作为最终模型 |
+| `train/checkpoint_latest.pt`、`tensorboard/`、`metrics.jsonl` | 微调模型和训练过程 |
+| `evaluation/base_*`、`tuned_*` | 同动作前后指标 |
+| `videos/` | 基础/微调 play、并排视频和 sim2sim 参考影子 |
+| `onnx/`、`bundle/` | 导出的策略、参考与部署配置 |
+
+实际完成条件是 CPU 检查通过，smoke 完成优化并保存有限模型，正式训练无数值异常，前后对照有完整动作质量证据，部署关节/PD/缩放/时序核对通过，独立仿真输出有限且行为合理。未执行的 gate 注明原因，不能以文件可加载或总奖励增加替代行为验收。
+
+七个动作的 CPU 配置检查已通过，ACT-0002、ACT-0003 已完成训练验证；其余动作仍需独立完成相应 gate。全过程保留本地，无需远端提交。
+
+## 12 Bash 脚本执行训练与验证
+
+ACT-0002、ACT-0003 是已经完成训练验证的案例，不是脚本支持范围。训练脚本接受已有的 `tracking-act-*` 单动作 Task，数据目录和 NPZ 文件名由该 Task YAML 决定，不再按 ACT-0002/0003 建立固定映射。新增动作需先建立符合第 3、4 节约定的 Task、manifest 和 NPZ，准备脚本会检查真实数据与基础模型的兼容性。
+
+两个入口分别为：
+
+- `projects/mimic-lite/scripts/train_pretrained_finetune.sh`：依赖检查、输入版本记录、Task 配置预览、CPU 配置与数据准备、smoke、容量检查、正式微调。三个训练阶段独立从基础 PT 初始化，均检查输出 policy 张量有限性。
+- `projects/mimic-lite/scripts/validate_pretrained_finetune.sh`：读取实验的 `configs/evaluation.yaml`、`preparation.json` 和 `finetune.yaml`，使用该实验实际 NPZ 与初始化模型进行前后评测、整段录像、导出、ONNX 输入别名一致性检查、PD/动作缩放核对、打包与确定性 sim2sim。有 ffmpeg 时生成并排视频。
+
+### 配置方式与默认参数
+
+可以修改脚本开头标有 `Edit these defaults` 的默认配置，也可以设置环境变量或传入命令行选项。优先级为：**命令行 > 环境变量 > 脚本默认值**。两个脚本支持 `--help` 和 `--print-config`；后者只打印选定设置，不激活环境、不创建实验、不启动 GPU 作业。
+
+不指定训练参数时，沿用第 2 节的实际默认数据：`tracking-act-0003-l0`，读取 `dataset/ACT-0003/L0_hello2.npz`。文档标题中的 ACT-0002 和实际默认变量不同，因此这里明确以实际命令为准。
+
+| 命令行选项 | 环境变量 | 默认值 / 含义 |
+| --- | --- | --- |
+| `--task` | `TASK` | `tracking-act-0003-l0`，训练时选择已有 `tracking-act-*` Task，不带 `.yaml` |
+| `--dataset-root` | `L0_DATASET_ROOT` | 仓库内 `dataset`，Task 从此根目录解析数据 |
+| `--base-pt` | `BASE_PT` | 训练默认 `checkpoints/base_o47xcbco/checkpoint_10000.pt`；验证默认从实验 `finetune.yaml` 读取初始化模型 |
+| `--exp` | `EXP` | 仓库内 `projects/mimic-lite/experiments/<当天日期>_<任务标签>_finetune`，默认任务标签为 `ACT-0003` |
+| `--gpu` | `GPU_ID` | `0`，单张物理 GPU 编号或 UUID |
+| `--min-free-gpu-mb` | `MIN_FREE_GPU_MB` | 验证专用，默认 `4096` MiB；每个 GPU 阶段启动前要求的可用显存 |
+| `--seed` | `SEED` | `42`，训练和验证运行时使用的随机种子 |
+| `--total-iters` | `TOTAL_ITERS` | `500`，训练优化更新次数，不是数据集 epoch 数 |
+| `--num-envs` | `TRAIN_NUM_ENVS` | `4096`，正式训练并行环境数 |
+| `--prep-num-envs` | `PREP_NUM_ENVS` | `256`，准备配置中的环境数 |
+| `--capacity-num-envs` | `CAPACITY_NUM_ENVS` | `256`，容量检查环境数 |
+| `--checkpoint-interval` | `CHECKPOINT_INTERVAL` | `100`，正式训练保存/上传周期，单位为更新次数；offline 不联网上传 |
+| `--tuned-pt` | `TUNED_PT` | 验证专用，默认 `$EXP/train/checkpoint_latest.pt` |
+| `--conda-sh` | `CONDA_SH` | `/home/luvbot/miniconda3/etc/profile.d/conda.sh` |
+| `--conda-env` | `CONDA_ENV` | `active_adaption` |
+
+训练轮数、环境数、保存周期选项仅用于训练脚本。`EXP`、数据根目录、基础 PT 路径需为绝对路径。验证选择以准备产物为准，指定已有 `--exp` 即可验证其他动作，不必再提供该动作的 `--task`。验证的 `--task` / `TASK` 只影响未指定 `EXP` 时的默认目录选择；实际任务标签、导出后缀和录像文件名使用 `preparation.json` 中的任务，避免残留环境变量造成 ACT 标签错配。如显式指定验证 `--base-pt`，将使用该 PT 作为对照，需自行确认其与评测配置兼容。
+
+smoke 固定为 16 环境、2 次更新；容量检查固定 2 次更新，两者关闭 W&B；正式训练使用 `wandb.mode=offline`。容量检查默认 256、正式训练默认 4096，沿用原文参数；256 的容量检查不能证明 4096 可运行，可设置 `--capacity-num-envs 4096` 提前检查正式规模。学习率、网络和其余优化设置仍保留基础 PT 的配置。
+
+验证默认 seed 42，play 使用单环境，录像时长为实际 NPZ 帧数 / 50。确定性 sim2sim 使用参考真实时长、0.005 秒物理步长、0.02 秒控制周期、TN 电机、零延迟、alpha=1、无随机化以及 1280×720 参考影子录像。修改 seed 时建议训练、验证显式使用相同值。
+
+`validate_pretrained_finetune.sh` 执行批量评测、录像和无窗口 sim2sim，没有交互窗口选项。需要交互查看时，单独执行第 7.1 节的 PT play 或第 10.1 节的 MuJoCo 原生窗口命令。
+
+### 使用示例
+
+从仓库根目录运行默认数据的流程，显式共用一个实验目录：
+
+```bash
+EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT-0003_finetune_v2"
+bash projects/mimic-lite/scripts/train_pretrained_finetune.sh --exp "$EXP"
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh --exp "$EXP"
+```
+
+选择其他已有动作，配置 800 次更新、1024 环境，并先检查最终参数：
+
+```bash
+EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT-0010_finetune"
+bash projects/mimic-lite/scripts/train_pretrained_finetune.sh \
+  --task tracking-act-0010-l0 --exp "$EXP" \
+  --total-iters 100 --num-envs 1024 --capacity-num-envs 1024 \
+  --checkpoint-interval 50 --gpu 0 --seed 42 --print-config
+
+# 去掉 --print-config 后执行训练。
+bash projects/mimic-lite/scripts/train_pretrained_finetune.sh \
+  --task tracking-act-0015-l0 --exp "$EXP" \
+  --total-iters 1200 --num-envs 1024 --capacity-num-envs 1024 \
+  --checkpoint-interval 50 --gpu 0 --seed 42
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$EXP" --gpu 0 --seed 42
+```
+
+ACT-0004 两条动作分别选择 `tracking-act-0004-respect-l0`、`tracking-act-0004-standup-l0`，无需额外配置动作编号或文件名。环境变量方式也支持相同设置，例如：
+
+```bash
+TASK=tracking-act-0002-l0 TOTAL_ITERS=600 TRAIN_NUM_ENVS=2048 \
+EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT-0002_finetune_v2" \
+bash projects/mimic-lite/scripts/train_pretrained_finetune.sh
+```
+
+仅验证已有训练结果时，不需要再次训练：
+
+```bash
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$PWD/projects/mimic-lite/experiments/<实际训练目录>" --gpu 0
+```
+
+脚本从自身位置定位仓库，自动激活环境、注册项目，并保持资产离线设置。训练脚本每次 GPU 作业前打印 `nvidia-smi` 并检查所选卡的活跃计算进程；发现计算占用就停止。验证脚本允许共享 GPU，每个评测、录像、导出和 sim2sim 阶段前检查可用显存，默认至少 `4096 MiB`，不足或查询失败就停止。可用 `--min-free-gpu-mb 6144` 或 `MIN_FREE_GPU_MB=6144` 调整门槛；它是启动检查，不会预留显存，也不保证所有配置都能运行，共享作业还会影响运行速度。
+
+训练拒绝覆盖已有 `configs/`、`smoke/`、`capacity/` 或 `train/`；验证拒绝覆盖已有评测、play、export、策略副本或 bundle，但允许复用上次启动检查失败留下的空 `evaluation/`。已有验证产物时，重跑应使用新的实验目录；仅重新验证时可复制原实验的整个 `configs/` 到新 `EXP`，并通过 `--tuned-pt` 指向原训练模型。脚本失败后立即停止，不自动跳过必需步骤或恢复训练。
+
+产物见第 11 节。验证自动识别本次唯一后缀导出的 ONNX/YAML，实际源路径记录在 `records/policy_source.txt`。TensorBoard 按第 6 节在另一终端启动。脚本结束表示流程与数值/接口检查完成；动作质量仍需结合 `evaluation/*_summary.json`、日志、前后视频及 sim2sim 视频验收，缺失指标不能视为零误差。
+
+## 13 Resume 已有实验继续训练
+
+继续同一动作时使用该实验的训练 PT 和 `checkpoint_load_mode=resume`，不重新运行 `prepare_l0_motion_finetune.py`，也不使用第 12 节训练 Bash 脚本：该脚本面向新动作微调，三个阶段使用的是 `transfer`。把已有训练结果传给它的 `--base-pt` 仍是重新初始化微调，不等于 resume。
+
+普通 PPO 的 resume 会加载权重、归一化状态，以及 checkpoint 中存在的优化器状态、学习率、更新计数和 `last_iter`。`total_iters=300` 表示再执行 300 次更新，不是训练到累计第 300 次；新目录内 checkpoint 文件名和部分日志步数按本次运行编号，不能单凭文件名判断累计训练进度。环境会重新 reset，当前入口不恢复原 rollout 或完整随机数状态，因此不保证逐步复现中断前的轨迹。旧 PT 若缺少优化器状态，则不能称为完整优化器续训。
+
+### 13.1 选择实验与实际 checkpoint
+
+以下命令在仓库根目录的同一个 Bash 终端中依次执行。将 `<原实验目录>` 替换为真实目录；默认选择该实验的 `train/checkpoint_latest.pt`，也可以改为某个已保存的 `checkpoint_*.pt`。必须保留符号链接指向的实际文件。
+
+```bash
+source /home/luvbot/miniconda3/etc/profile.d/conda.sh
+conda activate active_adaption
+set -euo pipefail
+export ROOT="$PWD"
+export SOURCE_EXP="$ROOT/projects/mimic-lite/experiments/<原实验目录>"
+export RESUME_PT="$SOURCE_EXP/train/checkpoint_latest.pt"
+export EXP="$ROOT/projects/mimic-lite/experiments/$(date +%Y%m%d)_motion_resume_01"
+export EXTRA_ITERS=300
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
+export MUJOCO_GL=egl
+
+test -s "$RESUME_PT"
+export RESUME_PT="$(readlink -f "$RESUME_PT")"
+# 保留原实验，新实验目录不得已存在。
+test ! -e "$EXP"
+mkdir -p "$EXP/configs" "$EXP/records"
+aa-discover-projects
+aa-project enable mimic_lite
+```
+
+### 13.2 从选中的 PT 提取实际续训配置
+
+不要用当前默认 Task 网络替代该 checkpoint 的配置。下面在 CPU 上检查 policy 数值及普通 PPO 的续训状态，并将 PT 内的实际 `cfg` 保存为新实验的 `configs/resume.yaml`。任务、动作路径、观测、网络、奖励、随机化、环境数和 seed 均沿用实际 checkpoint；资产或数据搬迁时先修复路径并核对同一份数据，不要无意换动作。
+
+```bash
+python - <<'PY'
+import json, os, shutil
+from collections.abc import Mapping
+from pathlib import Path
+import torch
+from omegaconf import OmegaConf
+
+pt = Path(os.environ['RESUME_PT'])
+exp = Path(os.environ['EXP'])
+source = Path(os.environ['SOURCE_EXP'])
+state = torch.load(pt, map_location='cpu', weights_only=False)
+assert 'cfg' in state and 'policy' in state
+policy = state['policy']
+assert 'optimizer_state' in policy and 'last_iter' in policy, \
+    '缺少普通 PPO 完整续训状态，请先核对 checkpoint 来源'
+count = 0
+def check(value):
+    global count
+    if isinstance(value, torch.Tensor):
+        count += 1
+        assert torch.isfinite(value).all(), 'checkpoint 出现 NaN/Inf'
+    elif isinstance(value, Mapping):
+        for v in value.values(): check(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value: check(v)
+check(policy)
+assert count > 0
+cfg = OmegaConf.create(state['cfg'])
+assert cfg.algo._target_ == 'mimic_lite_learning.ppo.PPOPolicy'
+cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
+OmegaConf.set_struct(cfg, False)
+cfg.pop('defaults', None)
+cfg.checkpoint_path = str(pt)
+cfg.checkpoint_load_mode = 'resume'
+cfg.total_iters = int(os.environ['EXTRA_ITERS'])
+assert cfg.total_iters > 0
+cfg.backend, cfg.device = 'mjlab', 'cuda'
+cfg.wandb.mode, cfg.wandb.id = 'offline', None
+# 新日志写入新 run，避免沿用源配置中的显式 TensorBoard 路径。
+if cfg.get('tensorboard') is not None:
+    cfg.tensorboard.log_dir = None
+cfg.hydra = {'job': {'chdir': True}, 'run': {'dir': str(exp / 'train')}}
+OmegaConf.save(cfg, exp / 'configs/resume.yaml')
+# 保留原实验评价配置和数据来源，供第 12 节验证脚本使用。
+for name in ('evaluation.yaml', 'finetune.yaml', 'preparation.json'):
+    shutil.copy2(source / 'configs' / name, exp / 'configs' / name)
+(exp / 'records/resume_source.json').write_text(json.dumps({
+    'source_experiment': str(source), 'checkpoint': str(pt),
+    'saved_last_iter': int(policy['last_iter']),
+    'additional_iters': int(cfg.total_iters),
+}, indent=2) + '\n')
+print('RESUME_PREPARATION_PASS', 'last_iter=', policy['last_iter'])
+PY
+
+git rev-parse HEAD > "$EXP/records/source_commit.txt"
+git status --short > "$EXP/records/source_status.txt"
+sha256sum "$RESUME_PT" > "$EXP/records/resume_sha256.txt"
+python projects/mimic-lite/scripts/train.py \
+  --config-path "$EXP/configs" --config-name resume --cfg job --resolve \
+  > "$EXP/records/resume_resolved.yaml"
+```
+
+核对 `resume_resolved.yaml` 中 `checkpoint_path`、`checkpoint_load_mode=resume`、动作路径和环境数。这里复制的 `finetune.yaml` 保留原始基础 PT 路径，验证时仍以原基础模型作为对照；`resume.yaml` 单独记录本次续训来源。这个示例适用于按本文流程生成 `configs/` 的实验，缺少评价配置时应先补齐与实际训练接口一致的评价配置。
+
+### 13.3 检查空闲 GPU 并启动续训
+
+以下默认使用物理 GPU 0。发现活跃计算进程时停止，改选空闲卡；不要与原训练或评测重叠运行。
+
+```bash
+export CUDA_VISIBLE_DEVICES=0
+nvidia-smi
+GPU_UUID=$(nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-gpu=uuid --format=csv,noheader)
+[[ "$GPU_UUID" == GPU-* && "$GPU_UUID" != *$'\n'* ]]
+GPU_JOBS=$(nvidia-smi --query-compute-apps=gpu_uuid --format=csv,noheader)
+if [[ "$GPU_JOBS" == *"$GPU_UUID"* ]]; then
+  echo "GPU $CUDA_VISIBLE_DEVICES 已有计算任务，停止续训" >&2
+  exit 1
+fi
+python projects/mimic-lite/scripts/train.py \
+  --config-path "$EXP/configs" --config-name resume \
+  hydra.run.dir="$EXP/train" \
+  2>&1 | tee "$EXP/records/resume_train.log"
+
+export TUNED_PT="$EXP/train/checkpoint_latest.pt"
+test -s "$TUNED_PT"
+readlink -f "$TUNED_PT"
+```
+
+日志中应出现 `Checkpoint load mode: resume`，并完成 rollout、优化及 checkpoint 保存。环境数默认沿用实际 PT，如需调整可在训练命令中附加 `task.num_envs=1024`；调整会改变每次更新的采样规模，应记录并先做容量检查。不要附加 `task=...` 或 `task/motion=...`。优化器恢复时也会恢复已保存的学习率，不能假定只覆盖 YAML 学习率就已生效。
+
+如需先验证续训加载，运行相同命令并覆盖 `task.num_envs=16 total_iters=2 checkpoint_interval=2 upload_interval=2 wandb.mode=disabled hydra.run.dir="$EXP/resume_smoke"`，按第 5 节检查有限 checkpoint；随后正式续训仍读取 `RESUME_PT`，不读取 smoke 输出，并再次检查 GPU 占用。
+
+### 13.4 续训后验证
+
+训练结束后执行第 12 节验证入口，自动使用新实验的 `train/checkpoint_latest.pt` 和保留的同动作评价配置：
+
+```bash
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$EXP" --gpu 0
+```
+
+TensorBoard 使用 `$EXP/train/tensorboard`。默认验证比较原基础 PT 与续训后 PT；若希望直接比较“续训前 / 续训后”，可向验证命令额外传入 `--base-pt "$RESUME_PT"`，输出中的 `base_*` 此时代表续训前模型。两者使用同一动作、评价配置和 seed。仍需完成数值、跟踪指标、终止原因、视频与确定性 sim2sim 检查，不能以续训保存成功代替动作质量验收。

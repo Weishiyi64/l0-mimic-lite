@@ -1,0 +1,8 @@
+# @package task.command
+# Local Conda: export L0_TRAIN_DATASET=/abs/path/to/dataset_with_manifest
+# Docker: maps /workspace/data/train_dataset by default; overridable via CONTAINER_DATASET
+motion_cfgs:
+  local_dataset:
+    path: ${oc.env:L0_TRAIN_DATASET}
+    weight: 1.0
+    full_motion: true

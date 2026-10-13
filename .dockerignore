@@ -17,4 +17,7 @@ docker/mjlab/vendor/**/.git
 scripts/exports
 scripts/outputs*
 projects/mimic-lite/deploy_bundles
+projects/mimic-lite/experiments
+checkpoints
+dataset
 active_adaptation/assets/motions

@@ -1,0 +1,16 @@
+# @package task
+defaults:
+  - /task/tracking-motion-l0@_here_
+  - _self_
+
+# Jump motion: baseline full-body tracking, without labeled flight objectives.
+# Evaluate takeoff, landing and reference contact before adopting this policy.
+name: L0V2TrackACT0010
+
+command:
+  motion_cfgs:
+    act_0010:
+      path: ${oc.env:L0_DATASET_ROOT}/ACT-0010
+      weight: 1.0
+      full_motion: true
+      filenames: [L0_jump_holle.npz]

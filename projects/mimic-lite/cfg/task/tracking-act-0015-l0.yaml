@@ -1,0 +1,14 @@
+# @package task
+defaults:
+  - /task/tracking-motion-l0@_here_
+  - _self_
+
+name: L0V2TrackACT0015
+
+command:
+  motion_cfgs:
+    act_0015:
+      path: ${oc.env:L0_DATASET_ROOT}/ACT-0015
+      weight: 1.0
+      full_motion: true
+      filenames: [L0_BowHolle.npz]

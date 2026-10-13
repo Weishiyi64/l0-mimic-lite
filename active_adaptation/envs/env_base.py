@@ -167,6 +167,8 @@ class _EnvBase(EnvBase, RegistryMixin):
         self.input_tensordict = None
         self.extra = {}
         self._startup_done = False
+        # TorchRL starts EnvBase closed; mark our successfully built simulation open.
+        self.is_closed = False
 
     @property
     def max_episode_length(self) -> torch.Tensor:

@@ -185,73 +185,74 @@ def main(cfg: DictConfig):
 
     env, policy = make_env_policy(cfg)
 
-    if cfg.get("export_policy", False):
-        export_policy(cfg, env, policy)
-        if cfg.get("export_only", False):
-            return
+    try:
+        if cfg.get("export_policy", False):
+            export_policy(cfg, env, policy)
+            if cfg.get("export_only", False):
+                return
 
-    stats_keys = [
-        k
-        for k in env.reward_spec.keys(True, True)
-        if isinstance(k, tuple) and k[0] == "stats"
-    ]
-    episode_stats = EpisodeStats(stats_keys, device=env.device)
-    rollout_policy = policy.get_rollout_policy("eval")
+        stats_keys = [
+            k
+            for k in env.reward_spec.keys(True, True)
+            if isinstance(k, tuple) and k[0] == "stats"
+        ]
+        episode_stats = EpisodeStats(stats_keys, device=env.device)
+        rollout_policy = policy.get_rollout_policy("eval")
 
-    env.base_env.eval()
-    carry = env.reset()
+        env.base_env.eval()
+        carry = env.reset()
 
-    assert not env.base_env.training
+        assert not env.base_env.training
 
-    timer = Timer(env.step_dt)
-    fps_window_start = time.perf_counter()
-    fps_window_frames = 0
-    render_seconds = float(cfg.get("render_seconds", 0.0))
-    render_enabled = render_seconds != 0.0
-    if render_enabled:
-        max_steps = max(1, int(render_seconds / env.step_dt))
-        progress = tqdm(range(max_steps), total=max_steps, desc="Playing", unit="step")
-    else:
-        progress = itertools.count()
-    render_path = cfg.get("render_path", None)
-    output_path = Path(render_path) if render_path else _make_render_output_path()
+        timer = Timer(env.step_dt)
+        fps_window_start = time.perf_counter()
+        fps_window_frames = 0
+        render_seconds = float(cfg.get("render_seconds", 0.0))
+        render_enabled = render_seconds != 0.0
+        if render_enabled:
+            max_steps = max(1, int(render_seconds / env.step_dt))
+            progress = tqdm(range(max_steps), total=max_steps, desc="Playing", unit="step")
+        else:
+            progress = itertools.count()
+        render_path = cfg.get("render_path", None)
+        output_path = Path(render_path) if render_path else _make_render_output_path()
 
-    with (
-        env.get_recorder(output_path, enabled=render_enabled) as recorder,
-        torch.inference_mode(),
-        set_exploration_type(ExplorationType.DETERMINISTIC),
-        # set_exploration_type(ExplorationType.RANDOM),
-    ):
-        for i in progress:
-            with ScopedTimer("inference", sync=False):
-                carry = rollout_policy(carry)
-            with ScopedTimer("env_step", sync=False):
-                td, carry = env.step_and_maybe_reset(carry)
-            episode_stats.add(td)
+        with (
+            env.get_recorder(output_path, enabled=render_enabled) as recorder,
+            torch.inference_mode(),
+            set_exploration_type(ExplorationType.DETERMINISTIC),
+            # set_exploration_type(ExplorationType.RANDOM),
+        ):
+            for i in progress:
+                with ScopedTimer("inference", sync=False):
+                    carry = rollout_policy(carry)
+                with ScopedTimer("env_step", sync=False):
+                    td, carry = env.step_and_maybe_reset(carry)
+                episode_stats.add(td)
 
-            if len(episode_stats) >= env.num_envs:
-                print("Step", i)
-                for k, v in sorted(episode_stats.pop().items(True, True)):
-                    print(k, torch.mean(v).item())
+                if len(episode_stats) >= env.num_envs:
+                    print("Step", i)
+                    for k, v in sorted(episode_stats.pop().items(True, True)):
+                        print(k, torch.mean(v).item())
 
-            if render_enabled:
-                recorder.add_frame()
+                if render_enabled:
+                    recorder.add_frame()
 
-            fps_window_frames += 1
-            window_elapsed = time.perf_counter() - fps_window_start
-            if window_elapsed >= 1.0:
-                if not render_enabled:
-                    print(
-                        f"Loop FPS: {fps_window_frames} frames in "
-                        f"{window_elapsed:.2f}s"
-                    )
-                # ScopedTimer.print_summary(clear=True)
-                fps_window_start = time.perf_counter()
-                fps_window_frames = 0
+                fps_window_frames += 1
+                window_elapsed = time.perf_counter() - fps_window_start
+                if window_elapsed >= 1.0:
+                    if not render_enabled:
+                        print(
+                            f"Loop FPS: {fps_window_frames} frames in "
+                            f"{window_elapsed:.2f}s"
+                        )
+                    # ScopedTimer.print_summary(clear=True)
+                    fps_window_start = time.perf_counter()
+                    fps_window_frames = 0
 
-            timer.sleep()
-
-    env.close()
+                timer.sleep()
+    finally:
+        env.close()
 
 
 if __name__ == "__main__":

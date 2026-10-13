@@ -48,7 +48,7 @@ def aa_pull():
             )
 
 
-def aa_discover_projects(enabled: bool = False):
+def aa_discover_projects(enabled: bool = False) -> None:
     projects = discover_projects(enabled=enabled)
 
     for project_info in projects.get("environment", {}).values():
@@ -57,7 +57,6 @@ def aa_discover_projects(enabled: bool = False):
 
     save_projects(projects)
     print(f"Modify {PROJECTS_FILE} to enable/disable projects.")
-    return projects
 
 
 def aa_project():

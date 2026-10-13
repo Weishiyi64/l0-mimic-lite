@@ -1,0 +1,14 @@
+# @package task
+defaults:
+  - /task/tracking-motion-l0@_here_
+  - _self_
+
+name: L0V2TrackACT0002
+
+command:
+  motion_cfgs:
+    act_0002:
+      path: ${oc.env:L0_DATASET_ROOT}/ACT-0002
+      weight: 1.0
+      full_motion: true
+      filenames: [L0_hello1.npz]

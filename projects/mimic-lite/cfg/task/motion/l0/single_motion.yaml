@@ -1,0 +1,5 @@
+# @package task.command
+
+# Per-action tasks supply exactly one dataset. Keep this separate from the
+# environment's generic local_dataset config, which already selects a dataset.
+motion_cfgs: {}

@@ -15,6 +15,10 @@ outputs_play
 # Local L0 experiment records and host launchers
 projects/mimic-lite/experiments/
 
+# Local checkpoints and motion datasets are supplied separately.
+/checkpoints/
+/dataset/
+
 
 # C extensions
 *.so

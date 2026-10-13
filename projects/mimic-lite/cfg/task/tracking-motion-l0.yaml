@@ -1,0 +1,22 @@
+# @package task
+defaults:
+  - /task/tracking-base-l0@_here_
+  # Relative to the task group; an absolute group here also needs an explicit
+  # package, otherwise Hydra looks for task/motion@task.task.motion.
+  - override motion: l0/single_motion
+  - _self_
+
+# Common full-body motion specialization. Stage-I defaults remain unchanged.
+name: L0V2TrackMotion
+num_envs: 256
+
+command:
+  # Intentional task change: lower body, arms and neck all follow the motion.
+  use_motion_upper_body: true
+  upper_motion_probability: 1.0
+  start_from_zero: false
+  # Sample independent motion frames during training, not old failure rewinds.
+  rewind_prob: 0.0
+  # Existing converted NPZ files do not need annotated foot-contact masks.
+  reference_contact_key: null
+  require_reference_contact_mask: false

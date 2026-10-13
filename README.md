@@ -2,9 +2,19 @@
 
 本项目为 **L0 V2、21 个关节**训练动作跟踪策略。训练和 play 使用 MJLab，部署验证使用独立 MuJoCo + ONNX Runtime。本文面向第一次接触项目的人，命令以 **Linux + Bash + NVIDIA GPU** 为主；Windows 可做 BVH 转换和独立 sim2sim，训练建议在 Linux 服务器运行。
 
-本文对应 `devel_zsj` 分支。仓库提供代码、配置和机器人模型；**动作数据、训练 checkpoint、Docker 基础镜像及历史实验产物需要另外准备**。用自己的 BVH 可以复现流程；复现某个历史 run 的结果，还需要它原来的数据集、初始化 checkpoint、完整配置和 GPU/随机种子等记录。
+本文对应 `delvel-sc` 分支，基于 `devel_zsj` 开发。仓库提供代码、配置、机器人模型和环境构建脚本；`dataset/`、`checkpoints/` 及实验产物由 Git 和 Docker 构建上下文排除，需要在本机另行准备。本文示例使用本地已有的 `dataset/ACT-*/` BVH/NPZ 和 `checkpoints/base_o47xcbco/checkpoint_10000.pt`。复现历史 run 还需要对应数据集、完整配置和 GPU/随机种子记录。
 
 阅读顺序：[环境准备](#2-准备代码和环境) → [BVH 与数据集](#3-bvh--npz--训练数据集) → [Stage 1](#4-stage-1训练基础策略) → [Stage 2](#5-stage-2分层pace-与-star) → [Stage 3 / 2.5](#6-可选微调stage-3-与-stage-25) → [play / eval](#7-play-和-eval) → [ONNX 导出](#8-导出策略-onnx-与参考-motion-onnx) → [sim2sim 与录像](#9-sim2sim-与参考影子录像)。
+
+已有基础模型、希望针对自己的动作微调时，先读以下本地指南（使用已配置的 `active_adaption` conda 环境）：
+
+- [本地 Conda 环境构建](docs/beginner/本地conda环境构建文档.md)：Python 3.12、依赖安装和项目注册。
+- [Docker 环境构建](docs/beginner/docker环境构建文档.md)：公开 CUDA 基础镜像、本地构建与数据挂载。
+- [环境安装包索引与版本审计](docs/beginner/local-mjlab/README.md)：安装脚本用途、约束版本及迁移说明。
+- [项目工作流与当前文件定位](docs/beginner/project-review.md)：入口、阶段选择、已有文件和前置条件。
+- [各脚本功能与接口说明](docs/beginner/scripts-guide.md)：逐项解释数据、训练、评测、部署及历史实验脚本。
+- [Dataset 各动作的任务 YAML](docs/beginner/action-tasks.md)：7 条动作的 Task 命名、继承关系与单文件选择。
+- [预训练模型微调完整流程](docs/beginner/pretrained-finetune.md)：集成数据检查、训练、TensorBoard、前后评测、导出、打包及交互式 sim2sim；ACT-0002、ACT-0003 已完成训练验证。
 
 ## 1. 完整流程与阶段含义
 
@@ -48,7 +58,7 @@ Stage 2.5 和 Stage 3 是从 Stage 2 出发的不同分支，**不要求先 2.5 
 需要 NVIDIA 驱动、Docker，以及能使用 `--device nvidia.com/gpu=0` 的 NVIDIA Container Toolkit/CDI 配置。每次 GPU 作业前检查 `nvidia-smi`，选择没有其他计算任务的 GPU。
 
 ```bash
-git clone --branch devel_zsj git@github.com:luvbotics/l0_mimic-lite.git
+git clone --branch delvel-sc git@github.com:luvbotics/l0_mimic-lite.git
 cd l0_mimic-lite
 git rev-parse HEAD
 nvidia-smi
