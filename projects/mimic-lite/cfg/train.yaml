@@ -44,6 +44,43 @@ tensorboard:
   log_dir: null  # defaults to <hydra output dir>/tensorboard
   flush_secs: 10
 
+# Opt-in only. Old checkpoints/configs without this node also stay disabled.
+training_control:
+  early_stop: false
+  select_best: false
+  eval_every_iters: 100
+  eval_num_envs: 64
+  eval_seeds: [42, 123, 2026]
+  eval_timeout_s: 1800
+  min_iters: 300
+  reward_settle_iters: 200
+  random_curriculum_settle_iters: 200
+  # Required for early stopping with PACE/STAR or another changing distribution.
+  distribution_ready_iter: null
+  patience_evals: 5
+  target_consecutive_evals: 3
+  min_rel_improvement: 0.01
+  completion_rate_min: 0.98
+  abnormal_termination_rate_max: 0.02
+  endpoint_regression_max: 0.05
+  normalization_floor: 0.000001
+  score_weights:
+    body_pos_mean_m: 0.4
+    joint_pos_mae_rad: 0.3
+    body_ori_mean_rad: 0.2
+    root_pos_mean_m: 0.1
+  thresholds:
+    body_pos_mean_m: 0.015
+    joint_pos_mae_rad: 0.065
+    body_ori_mean_rad: 0.085
+    root_pos_mean_m: 0.060
+  # Optional per clip: "ACT-0010/L0_jump_holle.npz": {body_pos_mean_m: ...}
+  motion_thresholds: {}
+  emergency:
+    abnormal_termination_rate: 0.10
+    relative_score_regression: 0.25
+    consecutive_evals: 2
+
 defaults:
   - task: tracking-base
   - algo: mimic_lite_ppo

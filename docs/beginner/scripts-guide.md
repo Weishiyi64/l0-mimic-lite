@@ -70,6 +70,18 @@ python projects/mimic-lite/scripts/train.py \
 
 产物包括 `.hydra/`、`cfg.yaml`、离线/禁用模式的 `metrics.jsonl`、`tensorboard/` 和 `checkpoint_latest.pt` 链接。实际 checkpoint 可在 W&B 本地 run 子目录，使用最新链接定位。TensorBoard 默认启用；不是每个仿真步骤都会生成一个曲线点。
 
+可选控制接口为 `training_control.early_stop=false` / `training_control.select_best=false`，均默认关闭，缺少节点的旧配置也保持原行为。开启任一功能后独立评测当前 Task 的全部训练动作；开启择优时结束后的 `checkpoint_latest.pt` 指向推荐验证模型，`checkpoint_last.pt` 保留末尾有限状态用于 resume。validate 无需区分训练模式。仅适用于普通 PPO、L0 V2 单阶段的该训练入口，参数和限定见[早停与择优指南](early-stopping-and-selection.md)。
+
+### train_pretrained_finetune.sh 与 smoke_training_control.sh
+
+微调 Bash 入口新增 `--early-stop BOOL`、`--select-best BOOL` 和 `--control-config PATH`，两项开关默认 false，覆盖参数不会自行打开开关；只有正式训练接入控制，内置 smoke 与容量检查保持关闭。该脚本仍按单动作 Task 准备配置，命令见[微调指南第 14 节](pretrained-finetune.md#14-可选早停与模型择优)。
+
+新增独立冒烟入口 `bash projects/mimic-lite/scripts/smoke_training_control.sh`，默认 16 环境、2 次更新并关闭两项功能。明确指定 `--early-stop true` / `--select-best true` 才检查对应短配方；`--cpu-tests` 加入 focused CPU 回归，`--validate` 加入完整导出、打包及确定性 sim2sim。启用路径的放宽门槛仅是测试条件，不能用于生产质量验收。本次提供脚本，未执行测试。
+
+### eval_training_control.py
+
+由启用控制的 `train.py` 自动调用的独立评测进程，读取完整训练配置、固定动作 panel 和真实候选 PT，输出首 episode 物理误差、严格完成率、异常原因和种子记录。其参数为 `--config`、`--panel`、`--checkpoint`、`--output`。一般无需手动启动；原 `eval.py` 和 validate 输出逻辑保持不变。
+
 ### train-off_policy.py
 
 为 SAC、Fast SAC、Fast TD3 等带 replay buffer 的算法采样和训练，也读取 `cfg/train.yaml`，但要求选用相应的 off-policy 配方，例如根 README 列出的 `+exp=fast-sac/base`。关键采样参数是算法的 `collect_steps`，不同于 PPO 的 `train_every`。

@@ -38,6 +38,13 @@ def main(cfg: DictConfig):
     OmegaConf.resolve(cfg)
     OmegaConf.set_struct(cfg, False)
 
+    control_options = cfg.get("training_control", {})
+    control_enabled = bool(control_options.get("early_stop", False) or
+                           control_options.get("select_best", False))
+    if control_enabled:
+        defaults = OmegaConf.load(CONFIG_PATH / "train.yaml").training_control
+        cfg.training_control = OmegaConf.merge(defaults, cfg.training_control)
+
     aa.init(cfg, auto_rank=True)
 
     print(
@@ -49,6 +56,10 @@ def main(cfg: DictConfig):
 
     env, policy = make_env_policy(cfg)
     policy: PPOBase
+    control = None
+    if control_enabled:
+        from mimic_lite_learning.training_control_runtime import TrainingControl
+        control = TrainingControl(cfg, env)
     requires_rollout_value = bool(getattr(policy, "requires_rollout_value", True))
 
     frames_per_batch = env.num_envs * cfg.algo.train_every
@@ -71,7 +82,8 @@ def main(cfg: DictConfig):
     ]
     episode_stats = EpisodeStats(stats_keys, device=env.device)
 
-    def save(policy, checkpoint_name: str, *, upload_to_wandb: bool = True):
+    def save(policy, checkpoint_name: str, *, upload_to_wandb: bool = True,
+             update_latest: bool = True):
         assert run is not None
         run_dir = Path(run.dir)
         stage_dir = Path.cwd()
@@ -81,20 +93,25 @@ def main(cfg: DictConfig):
         state_dict["policy"] = policy.state_dict()
         state_dict["env"] = env.state_dict()
         state_dict["cfg"] = cfg
+        if control is not None:
+            state_dict["policy"]["last_iter"] = control.iteration
+            role = "best" if checkpoint_name == "checkpoint_best" else "state"
+            state_dict["training_control"] = control.checkpoint_state(role)
 
         torch.save(state_dict, ckpt_path)
         if upload_to_wandb:
             run.save(str(ckpt_path), policy="now", base_path=run.dir)
 
-        latest_link = run_dir / "checkpoint_latest.pt"
-        if latest_link.exists() or latest_link.is_symlink():
-            latest_link.unlink()
-        latest_link.symlink_to(ckpt_path.name)
+        if update_latest:
+            latest_link = run_dir / "checkpoint_latest.pt"
+            if latest_link.exists() or latest_link.is_symlink():
+                latest_link.unlink()
+            latest_link.symlink_to(ckpt_path.name)
 
-        stage_latest_link = stage_dir / "checkpoint_latest.pt"
-        if stage_latest_link.exists() or stage_latest_link.is_symlink():
-            stage_latest_link.unlink()
-        stage_latest_link.symlink_to(ckpt_path.resolve())
+            stage_latest_link = stage_dir / "checkpoint_latest.pt"
+            if stage_latest_link.exists() or stage_latest_link.is_symlink():
+                stage_latest_link.unlink()
+            stage_latest_link.symlink_to(ckpt_path.resolve())
         logging.info(
             f"Saved checkpoint to {ckpt_path}" + (" (wandb)" if upload_to_wandb else "")
         )
@@ -185,7 +202,12 @@ def main(cfg: DictConfig):
             tensorboard_writer.add_text("config", f"<pre>{OmegaConf.to_yaml(cfg)}</pre>", 0)
             logging.info(f"TensorBoard events will be written to {tensorboard_log_dir}")
 
+    if control is not None:
+        control.initialize(policy, save)
+
     for stage in stages:
+        if control is not None and control.stop_reason:
+            break
         policy.on_stage_start(stage)
         rollout_policy = policy.get_rollout_policy("train")
 
@@ -195,6 +217,8 @@ def main(cfg: DictConfig):
             VecNorm.freeze(),
         ):
             tmp_carry = rollout_policy(carry.clone(True))
+            if control is not None and not control.check_actions(tmp_carry["action"]):
+                break
             tmp_td, _ = env.step_and_maybe_reset(tmp_carry.clone(False))
             tmp_td["next"] = tmp_td["next"].select(*next_saved_keys, strict=False)
 
@@ -208,12 +232,17 @@ def main(cfg: DictConfig):
 
         start_iter = getattr(env, "current_iter", 0)
         for i in progress:
+            if control is not None:
+                control.iteration = start_iter + i
             if should_save(i):
                 should_upload = i % upload_interval == 0
                 checkpoint_name = (
-                    f"checkpoint_{i}" if should_upload else "checkpoint_temp"
+                    f"checkpoint_{control.iteration if control is not None else i}"
+                    if should_upload else "checkpoint_temp"
                 )
                 ckpt_path = save(policy, checkpoint_name, upload_to_wandb=should_upload)
+                if control is not None and ckpt_path is not None:
+                    control.last_valid = Path(ckpt_path)
                 if ckpt_path is not None:
                     print(f"Latest checkpoint: {ckpt_path}")
 
@@ -228,11 +257,13 @@ def main(cfg: DictConfig):
                     for step in range(cfg.algo.train_every):
                         with ScopedTimer("policy_inference"):
                             carry = rollout_policy(carry)
+                        if control is not None and not control.check_actions(carry["action"]):
+                            break
                         td, carry = env.step_and_maybe_reset(carry)
                         td["next"] = td["next"].select(*next_saved_keys, strict=False)
                         data_buf[:, step] = td
 
-                    if requires_rollout_value:
+                    if requires_rollout_value and not (control is not None and control.stop_reason):
                         if hasattr(policy, "compute_rollout_values"):
                             policy.compute_rollout_values(data_buf, carry.copy())
                         else:
@@ -250,6 +281,8 @@ def main(cfg: DictConfig):
                                 next_values,
                             )
 
+            if control is not None and control.stop_reason:
+                break
             rollout_time = rollout_timer.last_time
 
             episode_stats.add(data_buf)
@@ -278,6 +311,9 @@ def main(cfg: DictConfig):
             info["performance/rollout_time"] = rollout_time
             info["performance/training_time"] = training_time
             info["performance/iter_time"] = time.perf_counter() - rollout_start
+            if control is not None:
+                info.update(control.after_update(policy, info, start_iter + i + 1, save,
+                                                 last_update=(i + 1 == total_iters)))
 
             if aa.is_main_process() and run is not None:
                 # ScopedTimer.print_summary(clear=True, depth=5)
@@ -317,8 +353,23 @@ def main(cfg: DictConfig):
                             metrics_record[key] = value
                     with metrics_path.open("a") as metrics_file:
                         metrics_file.write(json.dumps(metrics_record, sort_keys=True) + "\n")
+            if control is not None and control.stop_reason:
+                break
 
     if aa.is_main_process():
+        if control is not None:
+            try:
+                ckpt_path = control.finalize(policy, save)
+            finally:
+                if tensorboard_writer is not None:
+                    tensorboard_writer.close()
+                wandb.finish()
+                env.close()
+            print(f"Training stop reason: {control.stop_reason}")
+            print(f"Final checkpoint: {ckpt_path}")
+            if control.error:
+                raise RuntimeError(control.error)
+            return
         ckpt_path = save(policy, f"checkpoint_{total_iters}")
         # policy_eval = policy.get_rollout_policy("eval")
         # info, trajs, stats = evaluate(
@@ -329,6 +380,10 @@ def main(cfg: DictConfig):
             tensorboard_writer.close()
         wandb.finish()
         print(f"Final checkpoint: {ckpt_path}")
+    elif control is not None:
+        env.close()
+        if control.error:
+            raise RuntimeError(control.error)
     exit(0)
 
 

@@ -18,6 +18,9 @@ CLI options override environment variables; otherwise built-in defaults apply.
   --prep-num-envs N           PREP_NUM_ENVS=256
   --capacity-num-envs N       CAPACITY_NUM_ENVS=256
   --checkpoint-interval N     CHECKPOINT_INTERVAL=100
+  --early-stop BOOL           EARLY_STOP=false (explicit true enables whole-run stopping)
+  --select-best BOOL          SELECT_BEST=false (explicit true publishes the selected actor)
+  --control-config PATH       Optional training_control parameter YAML
   --print-config              Print selected settings without activation or launch
   -h, --help                  Show help
 Data selection comes from the task YAML; no action-ID lookup is used.
@@ -41,6 +44,9 @@ while [[ $# -gt 0 ]]; do
     --prep-num-envs) setting=PREP_NUM_ENVS ;;
     --capacity-num-envs) setting=CAPACITY_NUM_ENVS ;;
     --checkpoint-interval) setting=CHECKPOINT_INTERVAL ;;
+    --early-stop) setting=EARLY_STOP ;;
+    --select-best) setting=SELECT_BEST ;;
+    --control-config) setting=CONTROL_CONFIG ;;
     *) echo "Unknown option: $1; use --help." >&2; exit 2 ;;
   esac
   [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || {
@@ -72,11 +78,23 @@ export PREP_NUM_ENVS="${PREP_NUM_ENVS:-256}"
 export CAPACITY_NUM_ENVS="${CAPACITY_NUM_ENVS:-256}"
 export TRAIN_NUM_ENVS="${TRAIN_NUM_ENVS:-4096}" TOTAL_ITERS="${TOTAL_ITERS:-500}"
 export CHECKPOINT_INTERVAL="${CHECKPOINT_INTERVAL:-100}"
+export EARLY_STOP="${EARLY_STOP:-false}" SELECT_BEST="${SELECT_BEST:-false}"
+export CONTROL_CONFIG="${CONTROL_CONFIG:-}"
+for setting in EARLY_STOP SELECT_BEST; do
+  [[ "${!setting}" == true || "${!setting}" == false ]] || {
+    echo "$setting must be true or false." >&2; exit 2;
+  }
+done
+if [[ -n "$CONTROL_CONFIG" ]]; then
+  [[ "$CONTROL_CONFIG" == /* && -s "$CONTROL_CONFIG" ]] || {
+    echo 'CONTROL_CONFIG must be an existing absolute YAML path.' >&2; exit 2;
+  }
+fi
 for setting in PREP_NUM_ENVS CAPACITY_NUM_ENVS TRAIN_NUM_ENVS TOTAL_ITERS CHECKPOINT_INTERVAL; do
   [[ "${!setting}" =~ ^[1-9][0-9]*$ ]] || { echo "$setting must be a positive integer." >&2; exit 2; }
 done
 if "$PRINT_CONFIG"; then
-  for setting in TASK L0_DATASET_ROOT BASE_PT EXP GPU_ID SEED PREP_NUM_ENVS CAPACITY_NUM_ENVS TRAIN_NUM_ENVS TOTAL_ITERS CHECKPOINT_INTERVAL; do
+  for setting in TASK L0_DATASET_ROOT BASE_PT EXP GPU_ID SEED PREP_NUM_ENVS CAPACITY_NUM_ENVS TRAIN_NUM_ENVS TOTAL_ITERS CHECKPOINT_INTERVAL EARLY_STOP SELECT_BEST CONTROL_CONFIG; do
     printf '%s=%q\n' "$setting" "${!setting}"
   done
   exit 0
@@ -154,10 +172,14 @@ python projects/mimic-lite/scripts/train.py \
   task="$TASK" backend=mjlab --cfg job --resolve \
   > "$EXP/records/task_preview.yaml"
 
+preparation_options=()
+if [[ -n "$CONTROL_CONFIG" ]]; then
+  preparation_options+=(--control-config "$CONTROL_CONFIG")
+fi
 python projects/mimic-lite/scripts/prepare_l0_motion_finetune.py \
   --task "$TASK" --checkpoint "$BASE_PT" \
   --dataset-root "$L0_DATASET_ROOT" --output-dir "$EXP" \
-  --num-envs "$PREP_NUM_ENVS" --total-iters "$TOTAL_ITERS"
+  --num-envs "$PREP_NUM_ENVS" --total-iters "$TOTAL_ITERS" "${preparation_options[@]}"
 
 # Use the actual selected task data rather than reconstructing an action path.
 export MOTION_NPZ
@@ -202,6 +224,7 @@ check_gpu
 python projects/mimic-lite/scripts/train.py \
   --config-path "$CFG" --config-name finetune \
   seed="$SEED" task.num_envs="$TRAIN_NUM_ENVS" total_iters="$TOTAL_ITERS" checkpoint_interval="$CHECKPOINT_INTERVAL" upload_interval="$CHECKPOINT_INTERVAL" wandb.mode=offline \
+  training_control.early_stop="$EARLY_STOP" training_control.select_best="$SELECT_BEST" \
   hydra.run.dir="$EXP/train" \
   2>&1 | tee "$EXP/records/train.log"
 

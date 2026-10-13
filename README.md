@@ -15,6 +15,7 @@
 - [各脚本功能与接口说明](docs/beginner/scripts-guide.md)：逐项解释数据、训练、评测、部署及历史实验脚本。
 - [Dataset 各动作的任务 YAML](docs/beginner/action-tasks.md)：7 条动作的 Task 命名、继承关系与单文件选择。
 - [预训练模型微调完整流程](docs/beginner/pretrained-finetune.md)：集成数据检查、训练、TensorBoard、前后评测、导出、打包及交互式 sim2sim；ACT-0002、ACT-0003 已完成训练验证。
+- [可选早停、择优与冒烟检查](docs/beginner/early-stopping-and-selection.md)：默认关闭，覆盖当前 Task 全部训练动作；统一 latest 模型入口和手动测试脚本。本次新增功能尚未实测。
 
 ## 1. 完整流程与阶段含义
 

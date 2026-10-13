@@ -132,6 +132,11 @@ def make_env_policy(cfg: DictConfig, checkpoint: CheckpointBase | None = None):
         transform.append(primer)
         env = TransformedEnv(env.base_env, transform)
 
+    controls = cfg.get("training_control", {})
+    if controls.get("early_stop", False) or controls.get("select_best", False):
+        from mimic_lite_learning.training_control_runtime import restore_environment
+        restore_environment(base_env, cfg, state_dict, checkpoint_path)
+
     return env, policy
 
 

@@ -77,6 +77,8 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True, help="Experiment root")
     parser.add_argument("--num-envs", type=int, default=256)
     parser.add_argument("--total-iters", type=int, default=500)
+    parser.add_argument("--control-config", type=Path,
+                        help="Optional training_control parameter YAML; both switches remain off")
     args = parser.parse_args()
     if (
         not args.task.startswith("tracking-act-")
@@ -142,6 +144,13 @@ def main() -> None:
     cfg = OmegaConf.merge(OmegaConf.load(PROJECT_DIR / "cfg/train.yaml"), source)
     OmegaConf.set_struct(cfg, False)
     cfg.pop("defaults", None)
+    if args.control_config is not None:
+        options = OmegaConf.load(args.control_config)
+        cfg.training_control = OmegaConf.merge(cfg.training_control,
+            options.get("training_control", options))
+    # Never inherit opt-in switches from an initialization checkpoint/config.
+    cfg.training_control.early_stop = False
+    cfg.training_control.select_best = False
     cfg.task.name = selected.name
     cfg.task.num_envs = args.num_envs
     for key in COMMAND_FIELDS:

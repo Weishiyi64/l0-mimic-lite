@@ -503,13 +503,16 @@ ACT-0002、ACT-0003 是已经完成训练验证的案例，不是脚本支持范
 | `--prep-num-envs` | `PREP_NUM_ENVS` | `256`，准备配置中的环境数 |
 | `--capacity-num-envs` | `CAPACITY_NUM_ENVS` | `256`，容量检查环境数 |
 | `--checkpoint-interval` | `CHECKPOINT_INTERVAL` | `100`，正式训练保存/上传周期，单位为更新次数；offline 不联网上传 |
+| `--early-stop` | `EARLY_STOP` | `false`；显式传 `true` 才启用整个正式训练任务的早停 |
+| `--select-best` | `SELECT_BEST` | `false`；显式传 `true` 才在结束时把 latest 指向验证择优模型 |
+| `--control-config` | `CONTROL_CONFIG` | 空；可选的绝对 YAML 路径，覆盖评测频率、门槛和 patience 等参数 |
 | `--tuned-pt` | `TUNED_PT` | 验证专用，默认 `$EXP/train/checkpoint_latest.pt` |
 | `--conda-sh` | `CONDA_SH` | `/home/luvbot/miniconda3/etc/profile.d/conda.sh` |
 | `--conda-env` | `CONDA_ENV` | `active_adaption` |
 
 训练轮数、环境数、保存周期选项仅用于训练脚本。`EXP`、数据根目录、基础 PT 路径需为绝对路径。验证选择以准备产物为准，指定已有 `--exp` 即可验证其他动作，不必再提供该动作的 `--task`。验证的 `--task` / `TASK` 只影响未指定 `EXP` 时的默认目录选择；实际任务标签、导出后缀和录像文件名使用 `preparation.json` 中的任务，避免残留环境变量造成 ACT 标签错配。如显式指定验证 `--base-pt`，将使用该 PT 作为对照，需自行确认其与评测配置兼容。
 
-smoke 固定为 16 环境、2 次更新；容量检查固定 2 次更新，两者关闭 W&B；正式训练使用 `wandb.mode=offline`。容量检查默认 256、正式训练默认 4096，沿用原文参数；256 的容量检查不能证明 4096 可运行，可设置 `--capacity-num-envs 4096` 提前检查正式规模。学习率、网络和其余优化设置仍保留基础 PT 的配置。
+smoke 固定为 16 环境、2 次更新；容量检查固定 2 次更新，两者关闭 W&B，并始终关闭早停和择优。正式训练使用 `wandb.mode=offline`，默认也关闭这两项功能。容量检查默认 256、正式训练默认 4096，沿用原文参数；256 的容量检查不能证明 4096 可运行，可设置 `--capacity-num-envs 4096` 提前检查正式规模。学习率、网络和其余优化设置仍保留基础 PT 的配置。
 
 验证默认 seed 42，play 使用单环境，录像时长为实际 NPZ 帧数 / 50。确定性 sim2sim 使用参考真实时长、0.005 秒物理步长、0.02 秒控制周期、TN 电机、零延迟、alpha=1、无随机化以及 1280×720 参考影子录像。修改 seed 时建议训练、验证显式使用相同值。
 
@@ -568,11 +571,11 @@ bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
 
 继续同一动作时使用该实验的训练 PT 和 `checkpoint_load_mode=resume`，不重新运行 `prepare_l0_motion_finetune.py`，也不使用第 12 节训练 Bash 脚本：该脚本面向新动作微调，三个阶段使用的是 `transfer`。把已有训练结果传给它的 `--base-pt` 仍是重新初始化微调，不等于 resume。
 
-普通 PPO 的 resume 会加载权重、归一化状态，以及 checkpoint 中存在的优化器状态、学习率、更新计数和 `last_iter`。`total_iters=300` 表示再执行 300 次更新，不是训练到累计第 300 次；新目录内 checkpoint 文件名和部分日志步数按本次运行编号，不能单凭文件名判断累计训练进度。环境会重新 reset，当前入口不恢复原 rollout 或完整随机数状态，因此不保证逐步复现中断前的轨迹。旧 PT 若缺少优化器状态，则不能称为完整优化器续训。
+普通 PPO 的 resume 会加载权重、归一化状态，以及 checkpoint 中存在的优化器状态、学习率、更新计数和 `last_iter`。`total_iters=300` 表示再执行 300 次更新，不是训练到累计第 300 次；默认关闭早停择优时，新目录内 checkpoint 文件名和部分日志步数按本次运行编号，不能单凭文件名判断累计训练进度。启用早停或择优的运行按实际累计更新数命名快照，另外保存课程及判定状态，见第 14 节。环境会重新 reset，当前入口不恢复原 rollout 或完整随机数状态，因此不保证逐步复现中断前的轨迹。旧 PT 若缺少优化器状态，则不能称为完整优化器续训。
 
 ### 13.1 选择实验与实际 checkpoint
 
-以下命令在仓库根目录的同一个 Bash 终端中依次执行。将 `<原实验目录>` 替换为真实目录；默认选择该实验的 `train/checkpoint_latest.pt`，也可以改为某个已保存的 `checkpoint_*.pt`。必须保留符号链接指向的实际文件。
+以下命令在仓库根目录的同一个 Bash 终端中依次执行。将 `<原实验目录>` 替换为真实目录；默认选择该实验的 `train/checkpoint_latest.pt`，也可以改为某个已保存的 `checkpoint_*.pt`。如果源实验启用了择优，接续最后训练状态应改用 `train/checkpoint_last.pt`；latest 代表推荐验证模型，可能早于最后更新。必须保留符号链接指向的实际文件。
 
 ```bash
 source /home/luvbot/miniconda3/etc/profile.d/conda.sh
@@ -634,6 +637,9 @@ OmegaConf.set_struct(cfg, False)
 cfg.pop('defaults', None)
 cfg.checkpoint_path = str(pt)
 cfg.checkpoint_load_mode = 'resume'
+# 通用续训示例默认关闭；避免从源 checkpoint 继承启用开关。
+cfg.training_control = OmegaConf.merge(
+    cfg.get('training_control', {}), {'early_stop': False, 'select_best': False})
 cfg.total_iters = int(os.environ['EXTRA_ITERS'])
 assert cfg.total_iters > 0
 cfg.backend, cfg.device = 'mjlab', 'cuda'
@@ -702,3 +708,32 @@ bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
 ```
 
 TensorBoard 使用 `$EXP/train/tensorboard`。默认验证比较原基础 PT 与续训后 PT；若希望直接比较“续训前 / 续训后”，可向验证命令额外传入 `--base-pt "$RESUME_PT"`，输出中的 `base_*` 此时代表续训前模型。两者使用同一动作、评价配置和 seed。仍需完成数值、跟踪指标、终止原因、视频与确定性 sim2sim 检查，不能以续训保存成功代替动作质量验收。
+
+## 14 可选早停与模型择优
+
+两个功能均默认关闭，原有训练命令和第 12 节 validate 命令可继续使用。关闭时不创建 `checkpoint_best.pt`、`checkpoint_last.pt` 或 `training_control/`，训练循环沿用原来的预算、保存和日志逻辑。配置准备也会清除源 PT 继承的启用开关；启用只作用于正式训练，内置 smoke 和容量检查继续关闭。
+
+明确启用的示例（在新实验目录运行）：
+
+```bash
+export EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT0002_control"
+bash projects/mimic-lite/scripts/train_pretrained_finetune.sh \
+  --task tracking-act-0002-l0 --exp "$EXP" \
+  --total-iters 6000 --num-envs 1024 --capacity-num-envs 1024 \
+  --early-stop true --select-best true --gpu 0
+
+# 仍使用同一个验证入口，不需要传早停或择优参数。
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh --exp "$EXP"
+```
+
+仅自动择优可传 `--early-stop false --select-best true`；仅早停可传 `--early-stop true --select-best false`。需明确恢复旧行为时同时传 `false`，并核对环境中没有遗留 `EARLY_STOP=true` / `SELECT_BEST=true`。
+
+择优评测覆盖**当前 Task 的全部训练动作**，复用训练加载器的路径及 `filenames` / `filenames_path` 选择规则，逐个完整动作、逐个固定种子评测。它不扫描未参与本 Task 的其他 dataset 动作，也不按 ACT 编号写死支持范围。现有 Bash 准备与 validate 流程仍面向单动作 Task；多动作 Task 使用完整 Hydra 配置和 `train.py`，择优模块会自动展开其所有训练片段。
+
+结束后的目录入口保持一致：`train/checkpoint_latest.pt` 仍是 validate、导出和部署读取的标准 PT。启用择优且存在通过安全门槛的模型时，latest 指向验证最佳模型；没有有效候选时回退最后有限状态，并在状态文件中明确记录。`train/checkpoint_last.pt` 保留最后有限训练状态，供接续训练；`train/checkpoint_best.pt` 保存最优有效验证状态。新增评测报告和停止原因位于 `train/training_control/`，实验外层的 `configs/`、`train/`、`videos/`、`onnx/` 等目录不变。
+
+默认每 100 次优化更新评测，64 环境，种子 `[42, 123, 2026]`。判定使用首个 episode 的身体、关节、根节点、双手与头部实际物理误差；只把没有其他异常原因的 `motion_timeout` 算作完成。保留原奖励调度时，最后实际变化点 3500 加 200 次稳定期，最早在累计第 3700 次后判断平台期；原有 500/1200 次预算不会因此自动早停。100% motion 上肢参考无需等待随机上肢 `position_scale=1`；实际启用随机上肢时才等待课程完成与稳定期。安全退化和非有限数值另有停止规则。
+
+阈值来自 ACT-0002 方案的工程起点，尚不能视为所有动作均经过实测的验收标准。可以通过 `--control-config /绝对路径/control.yaml` 覆盖阈值，按 `panel.json` 的动作 ID 分别校准。该文件中的启用开关不会自动启用训练，仍需传上述明确开关。
+
+完整配置、停止原因、续训规则和手动冒烟命令见[早停、择优与冒烟检查](early-stopping-and-selection.md)。本次交付按要求提供测试代码和脚本，未执行 CPU、GPU 或部署测试。
