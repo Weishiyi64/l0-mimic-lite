@@ -449,9 +449,15 @@ MUJOCO_GL=glfw bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
 需要边看边录像时，把 `--no-record` 替换为以下参数，并为每次录像使用新文件名：
 
 ```bash
---record --record-path "$EXP/videos/interactive_sim2sim_$(date +%Y%m%d_%H%M%S).mp4" \
---record-width 1280 --record-height 720 \
---reference-ghost --reference-ghost-color 0.15 0.75 1.0 0.35
+MUJOCO_GL=glfw bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
+  --policy "$BUNDLE/policy.onnx" --config "$BUNDLE/rl_config.yaml" \
+  --reference-motion "$BUNDLE/native_motion_deploy.onnx" \
+  --model "$SIM_MODEL" --duration 0 \
+  --physics-dt 0.005 --action-delay 0 --action-alpha 1 \
+  --tn-motor --seed 42 --no-randomization \
+  --no-headless --realtime --record --record-path "$EXP/videos/interactive_sim2sim_$(date +%Y%m%d_%H%M%S).mp4" \
+  --record-width 1280 --record-height 720 \
+  --reference-ghost --reference-ghost-color 0.15 0.75 1.0 0.35
 ```
 
 上述参数接在同一条 sim2sim 命令后使用。当前 `--reference-ghost` 只叠加到录制视频，原生 viewer 窗口中只显示实际机器人。无桌面的 SSH 会话可以使用第 10 节的 `--headless --no-realtime --record`；原生窗口需要有效的桌面 `DISPLAY` 和 OpenGL 上下文，浏览器远程查看训练环境则使用第 7.1 节。
@@ -506,7 +512,7 @@ ACT-0002、ACT-0003 是已经完成训练验证的案例，不是脚本支持范
 | `--early-stop` | `EARLY_STOP` | `false`；显式传 `true` 才启用整个正式训练任务的早停 |
 | `--select-best` | `SELECT_BEST` | `false`；显式传 `true` 才在结束时把 latest 指向验证择优模型 |
 | `--control-config` | `CONTROL_CONFIG` | 空；可选的绝对 YAML 路径，覆盖评测频率、门槛和 patience 等参数 |
-| `--tuned-pt` | `TUNED_PT` | 验证专用，默认 `$EXP/train/checkpoint_latest.pt` |
+| `--tuned-pt` | `TUNED_PT` | 验证专用，默认 `$EXP/train/checkpoint_latest.pt`；可指定任意已保存的 `checkpoint_*.pt` 实际路径 |
 | `--conda-sh` | `CONDA_SH` | `/home/luvbot/miniconda3/etc/profile.d/conda.sh` |
 | `--conda-env` | `CONDA_ENV` | `active_adaption` |
 
@@ -561,9 +567,58 @@ bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
   --exp "$PWD/projects/mimic-lite/experiments/<实际训练目录>" --gpu 0
 ```
 
+### 验证训练过程中指定的 checkpoint（以 checkpoint_1000.pt 为例）
+
+验证中途保存的模型，通过 `--tuned-pt` 指定该 PT，不需要等待训练结束。`--exp` 指定读取 `configs/` 和保存验证产物的目录；未传 `--tuned-pt` 时才默认读取该目录的 `train/checkpoint_latest.pt`。
+
+以 `/home/luvbot/SC/l0_mimic-lite/projects/mimic-lite/experiments/batch_20261013_222313_3534567/tracking-act-0002-l0` 为例，`checkpoint_1000.pt` 实际保存在 `train/wandb/offline-run-20261013_222441-qln8bree/files/` 下。该实验已有 `evaluation/`、`play_base/`、`play_tuned/`、`export/` 和 `bundle/` 等验证产物，直接复用原目录会被脚本拒绝。为本次 PT 创建独立验证目录，并复制原实验的完整 `configs/`：
+
+```bash
+cd /home/luvbot/SC/l0_mimic-lite
+SOURCE_EXP="$PWD/projects/mimic-lite/experiments/batch_20261013_222313_3534567/tracking-act-0002-l0"
+PT_NUM="1000"
+
+mapfile -t PT_MATCHES < <(
+  compgen -G "$SOURCE_EXP/train/wandb/offline*/files/checkpoint_${PT_NUM}.pt"
+)
+
+if (( ${#PT_MATCHES[@]} == 1 )); then
+  TUNED_PT="${PT_MATCHES[0]}"
+  printf 'TUNED_PT=%s\n' "$TUNED_PT"
+else
+  unset TUNED_PT
+  printf '错误：checkpoint_%s.pt 匹配到 %s 个文件，需要唯一匹配。\n' \
+    "$PT_NUM" "${#PT_MATCHES[@]}" >&2
+fi
+VALIDATE_EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT-0002_validate_pt1000_$(date +%H%M%S)"
+
+ls -lh "$TUNED_PT"
+mkdir "$VALIDATE_EXP" && cp -a "$SOURCE_EXP/configs" "$VALIDATE_EXP/"
+
+# 仅打印所选参数，核对 EXP 与 TUNED_PT；此命令不会启动验证。
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$VALIDATE_EXP" --tuned-pt "$TUNED_PT" \
+  --gpu 0 --seed 42 --no-plots --print-config
+```
+
+确认 PT 文件存在、配置复制成功后，在同一个 Bash 终端执行完整验证：
+
+```bash
+nvidia-smi
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$VALIDATE_EXP" --tuned-pt "$TUNED_PT" \
+  --gpu 0 --seed 42 --no-plots
+```
+
+本例只复制了配置，新的验证目录没有 `train/tensorboard`，因此使用 `--no-plots` 跳过训练曲线报告；评测、录像、导出、打包和确定性 sim2sim 仍全部执行。`--gpu 0` 可改为所选物理 GPU，脚本在每个 GPU 阶段前检查至少 `4096 MiB` 可用显存，训练仍在运行时也按此门槛检查。
+
+实际任务和动作沿用复制的 `preparation.json`、`evaluation.yaml`，无需另外传 `--task`。默认对照模型来自 `finetune.yaml` 的 `checkpoint_path`；本次 `tuned_*` 结果对应指定的 `checkpoint_1000.pt`。`--print-config` 尚未读取准备配置，显示的 `TASK` 和 `BASE_PT` 可能仍是脚本默认值，此处用于核对 `EXP` 与 `TUNED_PT`。复制配置不会改写其中的绝对路径，迁移实验后需先核对数据和基础 PT 路径。
+
+所有本次验证结果保存在 `$VALIDATE_EXP`：重点查看 `evaluation/base_summary.json`、`evaluation/tuned_summary.json`、`videos/base_vs_tuned.mp4`（有 ffmpeg 时生成）、`videos/tracking-act-0002-l0_sim2sim_ghost.mp4` 和 `records/sim2sim.log`。验证其他迭代的模型时，替换 `TUNED_PT` 为对应文件，并新建验证目录；不要把 `--base-pt` 当作待验证模型参数，它选择的是对照模型。
+
 脚本从自身位置定位仓库，自动激活环境、注册项目，并保持资产离线设置。训练脚本每次 GPU 作业前打印 `nvidia-smi` 并检查所选卡的活跃计算进程；发现计算占用就停止。验证脚本允许共享 GPU，每个评测、录像、导出和 sim2sim 阶段前检查可用显存，默认至少 `4096 MiB`，不足或查询失败就停止。可用 `--min-free-gpu-mb 6144` 或 `MIN_FREE_GPU_MB=6144` 调整门槛；它是启动检查，不会预留显存，也不保证所有配置都能运行，共享作业还会影响运行速度。
 
-训练拒绝覆盖已有 `configs/`、`smoke/`、`capacity/` 或 `train/`；验证拒绝覆盖已有评测、play、export、策略副本或 bundle，但允许复用上次启动检查失败留下的空 `evaluation/`。已有验证产物时，重跑应使用新的实验目录；仅重新验证时可复制原实验的整个 `configs/` 到新 `EXP`，并通过 `--tuned-pt` 指向原训练模型。脚本失败后立即停止，不自动跳过必需步骤或恢复训练。
+训练拒绝覆盖已有 `configs/`、`smoke/`、`capacity/` 或 `train/`；验证拒绝覆盖已有评测、play、export、策略副本或 bundle，但允许复用上次启动检查失败留下的空 `evaluation/`。已有验证产物时，重跑应使用新的实验目录；仅重新验证时可复制原实验的整个 `configs/` 到新 `EXP`，并通过 `--tuned-pt` 指向原训练模型。新目录没有训练日志时需同时传 `--no-plots`，如上面的 checkpoint_1000 示例。脚本失败后立即停止，不自动跳过必需步骤或恢复训练。
 
 产物见第 11 节。验证自动识别本次唯一后缀导出的 ONNX/YAML，实际源路径记录在 `records/policy_source.txt`。TensorBoard 按第 6 节在另一终端启动。脚本结束表示流程与数值/接口检查完成；动作质量仍需结合 `evaluation/*_summary.json`、日志、前后视频及 sim2sim 视频验收，缺失指标不能视为零误差。
 
@@ -711,16 +766,31 @@ TensorBoard 使用 `$EXP/train/tensorboard`。默认验证比较原基础 PT 与
 
 ## 14 可选早停与模型择优
 
-两个功能均默认关闭，原有训练命令和第 12 节 validate 命令可继续使用。关闭时不创建 `checkpoint_best.pt`、`checkpoint_last.pt` 或 `training_control/`，训练循环沿用原来的预算、保存和日志逻辑。配置准备也会清除源 PT 继承的启用开关；启用只作用于正式训练，内置 smoke 和容量检查继续关闭。
+两个功能均默认关闭，原有训练命令和第 12 节 validate 命令可继续使用。关闭时不创建 `checkpoint_best.pt`、`checkpoint_last.pt` 或 `training_control/`，训练循环沿用原来的预算、保存和日志逻辑。配置准备也会清除源 PT 继承的启用开关；通用 Bash 入口的开关只作用于正式训练，内置 smoke 和容量检查继续关闭。下面专用配方另行启用容量检查的择优评测，以验证显存和完整保存流程。
 
-明确启用的示例（在新实验目录运行）：
+针对 `batch_20261013_222313_3534567/tracking-act-0002-l0` 的后期退化，推荐从 **PT-500 权重重新微调**，使用 `transfer` 建立新优化器和独立择优基线。不要直接 resume PT-1500：resume 会恢复旧优化器状态和学习率，仅覆盖 YAML 不保证采用新学习率。相同 seed、64 环境的完整首 episode 对比中，PT-500 与 PT-1500 的下肢平均关节误差分别为 2.01°、6.95°，总奖励也下降；PT-500 是已评测模型中的回退候选，不代表全部历史模型的最优解。
+
+这次同动作配方采用以下设置，完整的配置准备、GPU 检查、smoke、容量检查与启动指令见[早停文档第 8 节](early-stopping-and-selection.md#8-act-0002-后期退化后的保守微调配方)：
+
+| 项目 | 本次建议 |
+| --- | --- |
+| Actor 学习率 | 初始及自适应上限均为 `5e-6`，下限 `1e-6`；原运行实际长期为 `3e-5` |
+| Critic 学习率 | `1e-4`；原运行为 `3e-4`，降低是保守调节，不代表已证明 critic 发散 |
+| 训练预算 | 最多追加 300 次更新，4096 环境、每次 24 步；约 2949 万环境步 |
+| 独立评测 | 每 25 次更新，64 环境，种子 `[42, 123, 2026]` |
+| 平台期资格 | 本次更新数至少 100；两个无激活足部奖励的调度显式冻结 |
+| 平台期 / 达标停止 | 连续 4 次无 ≥0.5% 有效改善；达标且连续 3 次无有效改善可更早停止 |
+| 退化停止 | 相对此前 best 的物理评分恶化超过 10%，连续 2 次；不等待第 100 次 |
+| 结束模型 | 同时开启早停与择优，latest 指向最佳有效模型，可能仍是初始化 PT-500 的副本 |
+
+**现有 Bash 训练脚本没有 `--policy-lr` / `--critic-lr` 参数，`--control-config` 只覆盖 `training_control`。** 本配方通过准备后的 YAML 修改 `algo`，再直接调用项目 `train.py`。先依次执行上述第 8 节的准备和检查命令，再在同一终端运行：
 
 ```bash
-export EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT0002_control"
-bash projects/mimic-lite/scripts/train_pretrained_finetune.sh \
-  --task tracking-act-0002-l0 --exp "$EXP" \
-  --total-iters 6000 --num-envs 1024 --capacity-num-envs 1024 \
-  --early-stop true --select-best true --gpu 0
+check_gpu && python projects/mimic-lite/scripts/train.py \
+  --config-path "$EXP/configs" --config-name finetune \
+  training_control.early_stop=true training_control.select_best=true \
+  wandb.mode=offline hydra.run.dir="$EXP/train" \
+  2>&1 | tee "$EXP/records/train.log"
 
 # 仍使用同一个验证入口，不需要传早停或择优参数。
 bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh --exp "$EXP"
@@ -732,8 +802,86 @@ bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh --exp "$EXP"
 
 结束后的目录入口保持一致：`train/checkpoint_latest.pt` 仍是 validate、导出和部署读取的标准 PT。启用择优且存在通过安全门槛的模型时，latest 指向验证最佳模型；没有有效候选时回退最后有限状态，并在状态文件中明确记录。`train/checkpoint_last.pt` 保留最后有限训练状态，供接续训练；`train/checkpoint_best.pt` 保存最优有效验证状态。新增评测报告和停止原因位于 `train/training_control/`，实验外层的 `configs/`、`train/`、`videos/`、`onnx/` 等目录不变。
 
-默认每 100 次优化更新评测，64 环境，种子 `[42, 123, 2026]`。判定使用首个 episode 的身体、关节、根节点、双手与头部实际物理误差；只把没有其他异常原因的 `motion_timeout` 算作完成。保留原奖励调度时，最后实际变化点 3500 加 200 次稳定期，最早在累计第 3700 次后判断平台期；原有 500/1200 次预算不会因此自动早停。100% motion 上肢参考无需等待随机上肢 `position_scale=1`；实际启用随机上肢时才等待课程完成与稳定期。安全退化和非有限数值另有停止规则。
+通用默认每 100 次优化更新评测，64 环境，种子 `[42, 123, 2026]`；上面的专用配方覆盖为每 25 次。判定使用首个 episode 的身体、关节、根节点、双手与头部实际物理误差；只把没有其他异常原因的 `motion_timeout` 算作完成。保留原奖励调度时，最后实际变化点 3500 加 200 次稳定期，最早在累计第 3700 次后判断平台期；原有 500/1200 次预算不会因此自动早停。本配方只在已确认 ACT-0002 两个调度奖励全程不激活的基础上冻结它们，不通过延长至 6000 次来等待早停。100% motion 上肢参考无需等待随机上肢 `position_scale=1`；实际启用随机上肢时才等待课程完成与稳定期。安全退化和非有限数值另有停止规则。
 
-阈值来自 ACT-0002 方案的工程起点，尚不能视为所有动作均经过实测的验收标准。可以通过 `--control-config /绝对路径/control.yaml` 覆盖阈值，按 `panel.json` 的动作 ID 分别校准。该文件中的启用开关不会自动启用训练，仍需传上述明确开关。
+阈值是工程起点，尚不能视为所有动作均经过实测的验收标准。专用配方提高择优评分中关节/身体姿态误差的占比，并收紧物理误差目标；这不改变训练奖励权重。当前自动评分中的关节误差是 21 个关节的平均值，没有单独下肢或最差关节硬门槛，仍需在最终验收中查看下肢及逐关节指标。使用通用 Bash 入口时，可以通过 `--control-config /绝对路径/control.yaml` 覆盖阈值，按 `panel.json` 的动作 ID 分别校准；该文件中的启用开关不会自动启用训练。
 
-完整配置、停止原因、续训规则和手动冒烟命令见[早停、择优与冒烟检查](early-stopping-and-selection.md)。本次交付按要求提供测试代码和脚本，未执行 CPU、GPU 或部署测试。
+完整配置、停止原因、续训规则和手动冒烟命令见[早停、择优与冒烟检查](early-stopping-and-selection.md)。批量参数、模型来源记录、绘图、部分失败恢复和审阅检查见[批量训练、绘图与验证](batch-training-validation.md)。
+
+## 15 批量执行与模型来源
+
+`train_all_pretrained_finetune.sh` 默认依次训练七个现有 Task，4096 环境、1500 次更新，早停与择优均默认关闭；可显式传 `--early-stop`、`--select-best`、`--control-config`、`--total-iters` 和 `--num-envs`。保持原奖励调度时，1500 次预算只能进行择优及安全异常停止，不能触发最早 3700 次才解锁的平台期早停。
+
+批量训练的 `.batch_train_success` 记录请求参数、输入/模型哈希、实际更新数、停止原因、选定迭代和 best/last/latest 关系。参数或来源改变时不会直接跳过旧实验。训练完成不等于动作质量达标；读取 `reason`、`target_met` 和实际验证证据。
+
+单次验证默认固定 `train/checkpoint_latest.pt` 当前指向的实体文件，评测、录像与导出使用同一个模型。`records/validation_manifest.json` 记录 base/tuned、motion、配置、执行代码、seed 和产物哈希；验证期间输入改变会报错。默认绘图生成 `analysis/model_selection.json`，开启控制的运行另有 `training_control_history.csv`、`selection_motion_metrics.csv` 和 `training_selection.png`，明确区分停止迭代与选定模型迭代。验证 `--tuned-pt` 指定的历史/last 模型时，绘图也使用同一来源。
+
+`validate_all_pretrained_finetune.sh` 仅复用匹配来源和产物的完整 manifest。旧结果没有来源记录，或模型/配置/seed/绘图条件改变时视为未验证完整的结果，使用 `--retry-partial` 写到新恢复目录并保留原产物。完全复用时不查询 GPU。默认 `--jobs 1`；显式 `--jobs auto --gpus 0,1` 才并发调度，具体参数、输出和恢复步骤见上述批量指南。
+
+## 15 部署文件与rl_config文件生成
+
+参考文件各部分的含义与处理方式如下：
+
+| 配置字段 | 含义 | 当前模型的配置来源 |
+|---|---|---|
+| policy_type、policy_name、motion_name | 控制器类型及加载文件名 | 部署控制器约定 |
+| joint_order_isaac、joint_order_mj | 策略输出与机器人关节顺序 | policy.yaml，并核对 motion 的关节名称 |
+| kps、kds | 各关节 PD 增益 | 从 policy.yaml 按关节名展开 |
+| default_joint_angles | 动作偏移的基准姿态 | policy.yaml 的 default_joint_pos |
+| action_scale | 策略输出到关节角偏移的缩放 | policy.yaml 的 action_scale |
+| num_single_obs、frame_stack | 输入维度及历史组织方式 | 模型接口和部署适配器 |
+| command_config、observation_config | 输入字段、顺序及语义 | 训练观测配置和适配器 |
+| policy_frequency、lowlevel_frequency | 策略与底层控制频率 | 训练配置、实际控制器 |
+
+参考文件的关节顺序与当前策略一致，但 PD 和 action scale 使用了三位小数近似值，生成时应读取实际导出值。当前默认关节角确实全部为零。
+
+参考文件的核心不匹配在输入部分：
+
+| 项目 | 参考配置 | 当前原生模型 |
+|---|---|---|
+| 策略输入 | 单帧 114 维 | 双输入：policy[399]、command[240] |
+| motion command | 当前关节位置、速度，共 42 维 | 8 个参考时刻的根位置、姿态和关节位置，共 240 维 |
+| 历史 | frame_stack: 1 | 状态历史 [0,1,2,3,4,8,16]，另有三步动作历史 |
+| 动作输出 | 21 维 | action[21] |
+
+因此，不能直接把参考文件的 num_single_obs 改成某个数字就用于当前模型。历史采样、字段顺序和参考坐标系也必须一致。
+
+此外，实际 reference_motion.onnx 对应 L0_hello1.npz，为 128 帧、50 Hz；参考文件注释中的“躺下动作、340 帧”属于其他模型。
+
+仓库已有完整生成入口，会先适配原生模型，再一起生成配套的部署模型和配置：
+
+### 在仓库根目录、已激活 active_adaption 环境后执行
+
+```bash
+export EXP=/home/luvbot/SC/l0_mimic-lite/projects/mimic-lite/experiments/20261013_ACT-0002_finetune
+export MIMIC_LITE_PYTHON="$(command -v python)"
+
+bash projects/mimic-lite/scripts/deploy/prepare_monolithic_deploy.sh \
+  "$EXP/onnx/policy.onnx" \
+  "$EXP/onnx/reference_motion.onnx" \
+  "$EXP/bundle_rlconfig"
+```
+
+脚本会自动读取旁边的 policy.yaml，输出：
+
+```bash
+bundle_rlconfig/
+├── policy.onnx                 # obs[1,560] → actions[1,21]
+├── motion.onnx                 # 配套的部署 motion 接口
+├── rl_config.yaml
+├── native_policy_deploy.onnx
+└── native_motion_deploy.onnx
+```
+生成配置的关键结构为：
+```bash
+num_actions: 21
+num_single_obs: 80
+frame_stack: [0, -1, -2, -3, -4, -8, -16]
+```
+其中每帧 80 维，7 个指定历史帧组成 560 维输入；适配器再构造原策略所需的 399/240 维输入。当前适配器会把动作参考嵌入部署策略，更换 motion 后需要重新打包整套文件。
+
+你这个实验的 bundle/rl_config.yaml (projects/mimic-lite/experiments/batch_20261013_222313_3534567/tracking-act-0002-l0/bundle/rl_config.yaml) 已经存在，配套 bundle/policy.onnx 的实际接口也确实是 [1,560] → [1,21]。
+
+实际部署还有一个明确的兼容问题：本机 atom_ros2_deploy_baseline 的配置解析器 (/home/luvbot/SC/atom_ros2_deploy_baseline/legged_deploy/src/base/base_rl_controller.cpp:79)把 frame_stack 读取为整数，而当前打包器输出的是偏移列表。如果实机使用这份控制器，需要增加指定历史帧采样的支持；直接改成 frame_stack: 7，仍不等价于上述非连续历史采样。lowlevel_frequency: 500 也属于控制器配置，不能从 ONNX 推断。
+
+本次只读取了配置、模型结构和源码，未重新打包或运行推理、sim2sim。

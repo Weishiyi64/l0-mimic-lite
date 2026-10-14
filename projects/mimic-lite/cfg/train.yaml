@@ -52,6 +52,7 @@ training_control:
   eval_num_envs: 64
   eval_seeds: [42, 123, 2026]
   eval_timeout_s: 1800
+  eval_min_free_gpu_mb: 4096  # Additional headroom while training env remains alive.
   min_iters: 300
   reward_settle_iters: 200
   random_curriculum_settle_iters: 200

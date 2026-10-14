@@ -16,15 +16,27 @@ CLI options override environment variables; otherwise built-in defaults apply.
   --conda-env validate             CONDA_ENV=active_adaption
   --tuned-pt PATH              TUNED_PT=$EXP/train/checkpoint_latest.pt
   --print-config              Print selected settings without activation or launch
+  --plots-only                Create CSV and figures without GPU validation
+  --no-plots                  Skip training report generation
+  --plot-window N             Causal curve smoothing, default 11 updates
+  --plot-output PATH          Output directory, default EXP/analysis
+  --plot-pdf                  Also render vector PDFs
   -h, --help                  Show help
 Validation task and motion come from the experiment's configs/preparation.json.
 EOF
 }
 PRINT_CONFIG=false
+PLOTS_ONLY=false
+SKIP_PLOTS=false
+PLOT_PDF=false
+export PLOT_WINDOW="${PLOT_WINDOW:-11}" PLOT_OUTPUT="${PLOT_OUTPUT:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) show_help; exit 0 ;;
     --print-config) PRINT_CONFIG=true; shift; continue ;;
+    --plots-only) PLOTS_ONLY=true; shift; continue ;;
+    --no-plots) SKIP_PLOTS=true; shift; continue ;;
+    --plot-pdf) PLOT_PDF=true; shift; continue ;;
     --task) setting=TASK ;;
     --dataset-root) setting=L0_DATASET_ROOT ;;
     --base-pt) setting=BASE_PT ;;
@@ -35,6 +47,8 @@ while [[ $# -gt 0 ]]; do
     --conda-sh) setting=CONDA_SH ;;
     --conda-env) setting=CONDA_ENV ;;
     --tuned-pt) setting=TUNED_PT ;;
+    --plot-window) setting=PLOT_WINDOW ;;
+    --plot-output) setting=PLOT_OUTPUT ;;
     *) echo "Unknown option: $1; use --help." >&2; exit 2 ;;
   esac
   [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || {
@@ -66,11 +80,27 @@ export CFG="$EXP/configs"
 }
 export TUNED_PT="${TUNED_PT:-$EXP/train/checkpoint_latest.pt}"
 if "$PRINT_CONFIG"; then
-  for setting in TASK L0_DATASET_ROOT BASE_PT EXP GPU_ID MIN_FREE_GPU_MB SEED TUNED_PT; do
+  for setting in TASK L0_DATASET_ROOT BASE_PT EXP GPU_ID MIN_FREE_GPU_MB SEED TUNED_PT PLOT_WINDOW PLOT_OUTPUT; do
     printf '%s=%q\n' "$setting" "${!setting}"
   done
   exit 0
 fi
+# L0_TB_PLOT_HOOK_V1: CPU-only report mode bypasses GPU preflight.
+if "$PLOTS_ONLY"; then
+  if "$SKIP_PLOTS"; then
+    echo "Cannot combine --plots-only with --no-plots" >&2; exit 2
+  fi
+  set +u
+  source "${CONDA_SH:-/home/luvbot/miniconda3/etc/profile.d/conda.sh}"
+  conda activate "${CONDA_ENV:-active_adaption}"
+  set -u
+  plot_args=(--exp "$EXP" --tuned-pt "$TUNED_PT" --smooth-window "$PLOT_WINDOW" --require-config)
+  [[ -z "$PLOT_OUTPUT" ]] || plot_args+=(--output "$PLOT_OUTPUT")
+  if "$PLOT_PDF"; then plot_args+=(--pdf); fi
+  python "$ROOT/projects/mimic-lite/scripts/plot_pretrained_finetune.py" "${plot_args[@]}"
+  exit 0
+fi
+
 export MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
 export SIM_MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml"
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
@@ -166,6 +196,19 @@ for run in evaluation play_base play_tuned export onnx/policy.onnx bundle; do
   [[ ! -e "$EXP/$run" ]] || { echo "Existing $EXP/$run; preserve results and use a new EXP." >&2; exit 1; }
 done
 mkdir -p "$EXP/records" "$EXP/videos" "$EXP/onnx"
+# Freeze the selected file once; latest may move while another run is training.
+TUNED_PT=$(readlink -f -- "$TUNED_PT")
+BASE_PT=$(readlink -f -- "$BASE_PT")
+state_args=(--exp "$EXP" --tuned-pt "$TUNED_PT" --base-pt "$BASE_PT" --seed "$SEED" --plot-window "$PLOT_WINDOW")
+if "$SKIP_PLOTS"; then state_args+=(--no-plots); fi
+if "$PLOT_PDF"; then state_args+=(--plot-pdf); fi
+python "$ROOT/projects/mimic-lite/scripts/experiment_state.py" begin "${state_args[@]}"
+if ! "$SKIP_PLOTS"; then
+  plot_args=(--exp "$EXP" --tuned-pt "$TUNED_PT" --smooth-window "$PLOT_WINDOW" --require-config)
+  [[ -z "$PLOT_OUTPUT" ]] || plot_args+=(--output "$PLOT_OUTPUT")
+  if "$PLOT_PDF"; then plot_args+=(--pdf); fi
+  python "$ROOT/projects/mimic-lite/scripts/plot_pretrained_finetune.py" "${plot_args[@]}"
+fi
 check_checkpoint "$TUNED_PT"
 SECONDS_TO_RENDER=$(python - <<'PY'
 import os, numpy as np
@@ -178,7 +221,7 @@ for TAG in base tuned; do
   check_gpu
   python projects/mimic-lite/scripts/eval.py \
     --config-path "$CFG" --config-name evaluation \
-    checkpoint_path="$PT" seed="$SEED" \
+    checkpoint_path="$PT" seed="$SEED" ++strict_checkpoint_loading=true \
     eval_output="$EXP/evaluation/${TAG}_rollout.pt" \
     eval_summary_output="$EXP/evaluation/${TAG}_summary.json" \
     hydra.run.dir="$EXP/evaluation/${TAG}_run" \
@@ -187,7 +230,7 @@ for TAG in base tuned; do
   check_gpu
   python projects/mimic-lite/scripts/play.py \
     --config-path "$CFG" --config-name evaluation \
-    checkpoint_path="$PT" task.num_envs=1 seed="$SEED" \
+    checkpoint_path="$PT" task.num_envs=1 seed="$SEED" ++strict_checkpoint_loading=true \
     app.enable_cameras=true task.enable_cameras=true \
     render_seconds="$SECONDS_TO_RENDER" ++render_path="$EXP/videos/${TAG}_play.mp4" \
     hydra.run.dir="$EXP/play_${TAG}" \
@@ -205,7 +248,7 @@ export EXPORT_SUFFIX="${TASK}-$(date +%Y%m%d%H%M%S)-$$"
 check_gpu
 python projects/mimic-lite/scripts/play.py \
   --config-path "$CFG" --config-name evaluation \
-  checkpoint_path="$TUNED_PT" task.num_envs=1 \
+  checkpoint_path="$TUNED_PT" task.num_envs=1 seed="$SEED" ++strict_checkpoint_loading=true \
   export_policy=true export_only=true ++export_name_suffix="$EXPORT_SUFFIX" \
   hydra.run.dir="$EXP/export" \
   2>&1 | tee "$EXP/records/export.log"
@@ -305,4 +348,5 @@ bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
   --reference-ghost --reference-ghost-color 0.15 0.75 1.0 0.35 \
   2>&1 | tee "$EXP/records/sim2sim.log"
 
+python "$ROOT/projects/mimic-lite/scripts/experiment_state.py" finish "${state_args[@]}"
 printf "Validation artifacts: %s\nReview metrics and videos before accepting motion quality.\n" "$EXP"

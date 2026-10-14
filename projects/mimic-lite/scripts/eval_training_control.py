@@ -22,16 +22,8 @@ import active_adaptation as aa
 
 def verify_loaded_actor(policy, checkpoint_state):
     """Canonical loaders can warn on a skipped module; selection must fail closed."""
-    actual = policy.state_dict()
-    for name in ("actor", "vecnorms"):
-        saved = checkpoint_state["policy"][name]
-        current = actual[name]
-        if set(saved) != set(current):
-            raise ValueError(f"Selection checkpoint {name} keys do not match the evaluation policy")
-        for key, value in saved.items():
-            if isinstance(value, torch.Tensor):
-                if not torch.equal(value.detach().cpu(), current[key].detach().cpu()):
-                    raise ValueError(f"Selection checkpoint was not loaded exactly: {name}.{key}")
+    from active_adaptation.helpers import verify_policy_checkpoint
+    verify_policy_checkpoint(policy, checkpoint_state, ("actor", "vecnorms"))
 
 
 def evaluation_config(source, case: dict, checkpoint: Path, seed: int):
@@ -88,10 +80,12 @@ def main() -> None:
                 random.seed(int(seed))
                 np.random.seed(int(seed))
                 torch.manual_seed(int(seed))
+                torch.cuda.reset_peak_memory_stats()
                 env, policy = make_env_policy(cfg)
                 try:
                     verify_loaded_actor(policy, checkpoint_state)
                     sample = evaluate_first_episodes(env, policy, case["frames"] + 10)
+                    sample["gpu_peak_allocated_mb"] = torch.cuda.max_memory_allocated() / (1024 ** 2)
                     sample["seed"] = int(seed)
                     samples.append(sample)
                 finally:

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import json
+import hashlib
 import logging
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -100,6 +102,8 @@ class TrainingControl:
         if self.options["early_stop"] and adaptive and self.options["distribution_ready_iter"] is None:
             raise ValueError("Set training_control.distribution_ready_iter for early stopping with PACE/STAR")
         self.iteration = int(self.env.current_iter)
+        self.start_iteration = self.iteration
+        self.budget = cfg.get("total_iters")
         self.main = aa.is_main_process()
         self.directory = Path.cwd() / "training_control"
         self.stage_dir = Path.cwd()
@@ -152,18 +156,37 @@ class TrainingControl:
             self.error = "Non-finite rollout action; current update was not optimized"
         return not bad
 
+    def abort_training(self, error):
+        # A distribution constructor or optimizer can raise before an action /
+        # loss is returned to the finite guard. Preserve the saved state then.
+        self.error = f"{type(error).__name__}: {error}"
+        self.stop_reason = ("nonfinite" if re.search(r"\b(?:nan|inf|non[- ]finite)\b", str(error), re.I)
+                            else "training_error")
+        logging.exception("Training failed; preserving the last saved finite state")
+
     def checkpoint_state(self, role: str) -> dict:
         curriculum = {}
         for key in CURRICULUM_KEYS:
             if hasattr(self.env.command_manager, key):
                 value = getattr(self.env.command_manager, key)
                 curriculum[key] = value.detach().cpu().clone() if isinstance(value, torch.Tensor) else value
+        best = self.best_checkpoint.resolve()
         return {"version": 1, "iteration": self.iteration, "role": role,
                 "curriculum": curriculum, "fingerprint": getattr(self, "fingerprint", None),
                 "decisions": self.decisions.state_dict() if self.decisions is not None else None,
-                "best_checkpoint": str(self.best_checkpoint), "stop_reason": self.stop_reason}
+                "best_checkpoint": str(best), "best_checkpoint_name": best.name,
+                "best_checkpoint_sha256": hashlib.sha256(best.read_bytes()).hexdigest()
+                                            if best.is_file() and role != "best" else None,
+                "stop_reason": self.stop_reason}
 
     def _evaluate(self, checkpoint: Path, label: str) -> dict:
+        torch.cuda.empty_cache()
+        free_bytes, _ = torch.cuda.mem_get_info(self.env.device)
+        free_mb = free_bytes // (1024 ** 2)
+        minimum = self.options["eval_min_free_gpu_mb"]
+        if free_mb < minimum:
+            raise RuntimeError(f"Independent evaluation has {free_mb} MiB free; requires {minimum} MiB. "
+                               "Reduce training/evaluation envs or release other GPU jobs")
         folder = self.directory / label
         folder.mkdir(exist_ok=False)
         environment = dict(os.environ, RANK="0", LOCAL_RANK="0", WORLD_SIZE="1",
@@ -208,7 +231,9 @@ class TrainingControl:
             stream.write(json.dumps({**decision, "report": report}, allow_nan=False) + "\n")
         (self.directory / "status.json").write_text(json.dumps({**decision,
             "best_iteration": self.decisions.best_iteration, "best_score": self.decisions.best_score,
-            "early_stop": self.options["early_stop"], "select_best": self.options["select_best"]},
+            "early_stop": self.options["early_stop"], "select_best": self.options["select_best"],
+            "reward_ready_iteration": self.reward_ready,
+            "earliest_static_iteration": max(self.reward_ready, self.options["min_iters"])},
             indent=2, allow_nan=False) + "\n")
 
     def initialize(self, policy, save):
@@ -216,6 +241,11 @@ class TrainingControl:
             return {}
         bad = self._bad_on_any_rank(not finite_policy(policy))
         def work():
+            if (self.options["early_stop"] and self.budget is not None and
+                    max(self.reward_ready, self.options["min_iters"]) > self.start_iteration + self.budget):
+                logging.warning("Early-stop eligibility starts at iteration %d, beyond this run's budget end %d; "
+                                "plateau/target stopping cannot occur. Selection and safety checks remain active.",
+                                max(self.reward_ready, self.options["min_iters"]), self.start_iteration + self.budget)
             if bad:
                 raise FloatingPointError("Initial policy contains NaN/Inf")
             resume = getattr(self.env, "_training_control_resume", None)
@@ -227,9 +257,17 @@ class TrainingControl:
                 if self.decisions.best_report is not None:
                     source = (Path(self.env._training_control_checkpoint_path) if resume["role"] == "best"
                               else Path(resume["best_checkpoint"]))
+                    if not source.is_file() and resume.get("best_checkpoint_name"):
+                        source = Path(self.env._training_control_checkpoint_path).resolve().parent / resume["best_checkpoint_name"]
                     if not source.is_file():
                         raise FileNotFoundError(f"Resume requires its saved best checkpoint: {source}")
-                    destination = checkpoint.parent / "checkpoint_best.pt"
+                    expected_hash = resume.get("best_checkpoint_sha256")
+                    if resume["role"] != "best" and expected_hash and hashlib.sha256(source.read_bytes()).hexdigest() != expected_hash:
+                        raise ValueError("Saved best checkpoint content does not match resume metadata")
+                    best_state = torch.load(source, map_location="cpu", weights_only=False).get("training_control", {})
+                    if best_state.get("iteration") != self.decisions.best_iteration:
+                        raise ValueError("Saved best iteration does not match resume history (possibly an overwritten legacy best file)")
+                    destination = checkpoint.parent / f"checkpoint_best_{self.decisions.best_iteration}.pt"
                     shutil.copy2(source, destination)
                     replace_link(self.best_checkpoint, destination)
                 report = self._evaluate(checkpoint, "resume")
@@ -248,8 +286,10 @@ class TrainingControl:
                                 target_evals=self.decisions.target_evals)
             self._eligible()  # Observe the actual random curriculum without starting patience.
             if decision["improved"]:
-                best = Path(save(policy, "checkpoint_best", upload_to_wandb=False, update_latest=False))
+                best = Path(save(policy, f"checkpoint_best_{self.iteration}", upload_to_wandb=False, update_latest=False))
                 replace_link(self.best_checkpoint, best)
+            self.last_valid = Path(save(policy, f"checkpoint_{self.iteration}", upload_to_wandb=False, update_latest=False))
+            self.last_valid_iteration = self.iteration
             self._record(report, decision)
             return {"reason": None, "metrics": {}}
         return self._communicate(work)
@@ -272,8 +312,12 @@ class TrainingControl:
             report = self._evaluate(candidate, f"iteration_{iteration}")
             decision = self.decisions.update(report, iteration, self._eligible())
             if decision["improved"]:
-                best = Path(save(policy, "checkpoint_best", upload_to_wandb=False, update_latest=False))
+                best = Path(save(policy, f"checkpoint_best_{iteration}", upload_to_wandb=False, update_latest=False))
                 replace_link(self.best_checkpoint, best)
+            # Refresh the evaluated snapshot with its own decisions/counters and
+            # immutable best-file path, rather than the previous interval's state.
+            self.last_valid = Path(save(policy, f"checkpoint_{iteration}", upload_to_wandb=False, update_latest=False))
+            self.last_valid_iteration = iteration
             self._record(report, decision)
             return {"reason": decision["reason"], "metrics": {
                 "selection/score": decision["score"], "selection/best_score": self.decisions.best_score,
@@ -290,8 +334,9 @@ class TrainingControl:
         reason = self.stop_reason or "budget_exhausted"
         self.stop_reason = reason
         self.directory.mkdir(exist_ok=True)
-        if reason != "nonfinite":
+        if reason not in ("nonfinite", "training_error"):
             self.last_valid = Path(save(policy, f"checkpoint_{self.iteration}"))
+            self.last_valid_iteration = self.iteration
         if self.last_valid is None:
             raise FloatingPointError("No finite checkpoint exists for this run")
         last = self.stage_dir / "checkpoint_last.pt"
@@ -302,6 +347,11 @@ class TrainingControl:
         status_path = self.directory / "status.json"
         status = json.loads(status_path.read_text()) if status_path.exists() else {}
         status.update(reason=reason, actual_iteration=self.iteration, error=self.error,
+                      early_stop=self.options["early_stop"], select_best=self.options["select_best"],
+                      start_iteration=getattr(self, "start_iteration", 0),
+                      actual_updates=self.iteration - getattr(self, "start_iteration", 0),
+                      configured_budget=getattr(self, "budget", None),
+                      last_iteration=getattr(self, "last_valid_iteration", None),
                       selected_checkpoint=str(selected.resolve()),
                       selected_kind="best" if selected == self.best_checkpoint else "last",
                       last_checkpoint=str(last.resolve()))

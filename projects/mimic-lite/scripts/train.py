@@ -70,6 +70,8 @@ def main(cfg: DictConfig):
         total_iters = total_frames // frames_per_batch
 
     checkpoint_interval = cfg.checkpoint_interval
+    if control is not None:
+        control.budget = total_iters
     upload_interval = cfg.upload_interval
 
     log_interval = (cfg.task.max_episode_length // cfg.algo.train_every) + 1
@@ -95,7 +97,7 @@ def main(cfg: DictConfig):
         state_dict["cfg"] = cfg
         if control is not None:
             state_dict["policy"]["last_iter"] = control.iteration
-            role = "best" if checkpoint_name == "checkpoint_best" else "state"
+            role = "best" if checkpoint_name.startswith("checkpoint_best_") else "state"
             state_dict["training_control"] = control.checkpoint_state(role)
 
         torch.save(state_dict, ckpt_path)
@@ -205,156 +207,163 @@ def main(cfg: DictConfig):
     if control is not None:
         control.initialize(policy, save)
 
-    for stage in stages:
-        if control is not None and control.stop_reason:
-            break
-        policy.on_stage_start(stage)
-        rollout_policy = policy.get_rollout_policy("train")
-
-        with (
-            torch.inference_mode(),
-            set_exploration_type(ExplorationType.RANDOM),
-            VecNorm.freeze(),
-        ):
-            tmp_carry = rollout_policy(carry.clone(True))
-            if control is not None and not control.check_actions(tmp_carry["action"]):
-                break
-            tmp_td, _ = env.step_and_maybe_reset(tmp_carry.clone(False))
-            tmp_td["next"] = tmp_td["next"].select(*next_saved_keys, strict=False)
-
-        data_buf: TensorDict = (
-            tmp_td.unsqueeze(-1).expand(env.num_envs, cfg.algo.train_every).clone()
-        )
-
-        progress = range(total_iters)
-        if aa.is_main_process():
-            progress = tqdm(progress, desc=stage)
-
-        start_iter = getattr(env, "current_iter", 0)
-        for i in progress:
-            if control is not None:
-                control.iteration = start_iter + i
-            if should_save(i):
-                should_upload = i % upload_interval == 0
-                checkpoint_name = (
-                    f"checkpoint_{control.iteration if control is not None else i}"
-                    if should_upload else "checkpoint_temp"
-                )
-                ckpt_path = save(policy, checkpoint_name, upload_to_wandb=should_upload)
-                if control is not None and ckpt_path is not None:
-                    control.last_valid = Path(ckpt_path)
-                if ckpt_path is not None:
-                    print(f"Latest checkpoint: {ckpt_path}")
-
-            rollout_start = time.perf_counter()
-            with ScopedTimer("rollout") as rollout_timer:
-                with (
-                    torch.inference_mode(),
-                    set_exploration_type(ExplorationType.RANDOM),
-                ):
-                    if hasattr(env, "set_progress"):
-                        env.set_progress(start_iter + i)
-                    for step in range(cfg.algo.train_every):
-                        with ScopedTimer("policy_inference"):
-                            carry = rollout_policy(carry)
-                        if control is not None and not control.check_actions(carry["action"]):
-                            break
-                        td, carry = env.step_and_maybe_reset(carry)
-                        td["next"] = td["next"].select(*next_saved_keys, strict=False)
-                        data_buf[:, step] = td
-
-                    if requires_rollout_value and not (control is not None and control.stop_reason):
-                        if hasattr(policy, "compute_rollout_values"):
-                            policy.compute_rollout_values(data_buf, carry.copy())
-                        else:
-                            policy.critic(data_buf)
-                            values = data_buf["state_value"]
-                            last_value = policy.compute_value(carry.copy())[
-                                "state_value"
-                            ]
-                            next_values = torch.cat(
-                                [values[:, 1:], last_value.unsqueeze(1)], dim=1
-                            )
-                            data_buf["next", "state_value"] = torch.where(
-                                data_buf["next", "done"],
-                                values,
-                                next_values,
-                            )
-
+    try:
+        for stage in stages:
             if control is not None and control.stop_reason:
                 break
-            rollout_time = rollout_timer.last_time
+            policy.on_stage_start(stage)
+            rollout_policy = policy.get_rollout_policy("train")
 
-            episode_stats.add(data_buf)
-            env_frames += data_buf.numel()
+            with (
+                torch.inference_mode(),
+                set_exploration_type(ExplorationType.RANDOM),
+                VecNorm.freeze(),
+            ):
+                tmp_carry = rollout_policy(carry.clone(True))
+                if control is not None and not control.check_actions(tmp_carry["action"]):
+                    break
+                tmp_td, _ = env.step_and_maybe_reset(tmp_carry.clone(False))
+                tmp_td["next"] = tmp_td["next"].select(*next_saved_keys, strict=False)
 
-            info = {}
-            if i % log_interval == 0 and len(episode_stats):
-                for k, v in sorted(episode_stats.pop().items(True, True)):
-                    key = "train/" + ("/".join(k) if isinstance(k, tuple) else k)
-                    info[key] = torch.mean(v.float()).item()
-
-            with ScopedTimer("training") as training_timer:
-                info.update(policy.train_op(data_buf))
-            training_time = training_timer.last_time
-
-            info.update(env.extra)
-            info.update(env.stats_ema)
-
-            if hasattr(policy, "step_schedule"):
-                policy.step_schedule(i / total_iters)
-
-            info["env_frames"] = env_frames * aa.get_world_size()
-            info["performance/rollout_fps"] = (
-                data_buf.numel() / rollout_time * aa.get_world_size()
+            data_buf: TensorDict = (
+                tmp_td.unsqueeze(-1).expand(env.num_envs, cfg.algo.train_every).clone()
             )
-            info["performance/rollout_time"] = rollout_time
-            info["performance/training_time"] = training_time
-            info["performance/iter_time"] = time.perf_counter() - rollout_start
-            if control is not None:
-                info.update(control.after_update(policy, info, start_iter + i + 1, save,
-                                                 last_update=(i + 1 == total_iters)))
 
-            if aa.is_main_process() and run is not None:
-                # ScopedTimer.print_summary(clear=True, depth=5)
-                # print(
-                #     OmegaConf.to_yaml(
-                #         {k: v for k, v in info.items() if isinstance(v, (float, int))}
-                #     )
-                # )
-                run.log(info)
-                if tensorboard_writer is not None:
-                    global_step = start_iter + i
-                    for key, value in info.items():
-                        if isinstance(value, torch.Tensor):
-                            if value.numel() != 1:
-                                continue
-                            value = value.detach().item()
-                        elif hasattr(value, "item"):
-                            try:
-                                value = value.item()
-                            except (TypeError, ValueError):
-                                continue
-                        if isinstance(value, (bool, int, float)):
-                            tensorboard_writer.add_scalar(key, value, global_step)
-                if metrics_path is not None:
-                    metrics_record = {"iteration": start_iter + i}
-                    for key, value in info.items():
-                        if isinstance(value, torch.Tensor):
-                            if value.numel() != 1:
-                                continue
-                            value = value.detach().item()
-                        elif hasattr(value, "item"):
-                            try:
-                                value = value.item()
-                            except (TypeError, ValueError):
-                                continue
-                        if isinstance(value, (bool, int, float, str)) or value is None:
-                            metrics_record[key] = value
-                    with metrics_path.open("a") as metrics_file:
-                        metrics_file.write(json.dumps(metrics_record, sort_keys=True) + "\n")
-            if control is not None and control.stop_reason:
-                break
+            progress = range(total_iters)
+            if aa.is_main_process():
+                progress = tqdm(progress, desc=stage)
+
+            start_iter = getattr(env, "current_iter", 0)
+            for i in progress:
+                if control is not None:
+                    control.iteration = start_iter + i
+                if should_save(i):
+                    should_upload = i % upload_interval == 0
+                    checkpoint_name = (
+                        f"checkpoint_{control.iteration if control is not None else i}"
+                        if should_upload else "checkpoint_temp"
+                    )
+                    ckpt_path = save(policy, checkpoint_name, upload_to_wandb=should_upload)
+                    if control is not None and ckpt_path is not None:
+                        control.last_valid = Path(ckpt_path)
+                        control.last_valid_iteration = control.iteration
+                    if ckpt_path is not None:
+                        print(f"Latest checkpoint: {ckpt_path}")
+
+                rollout_start = time.perf_counter()
+                with ScopedTimer("rollout") as rollout_timer:
+                    with (
+                        torch.inference_mode(),
+                        set_exploration_type(ExplorationType.RANDOM),
+                    ):
+                        if hasattr(env, "set_progress"):
+                            env.set_progress(start_iter + i)
+                        for step in range(cfg.algo.train_every):
+                            with ScopedTimer("policy_inference"):
+                                carry = rollout_policy(carry)
+                            if control is not None and not control.check_actions(carry["action"]):
+                                break
+                            td, carry = env.step_and_maybe_reset(carry)
+                            td["next"] = td["next"].select(*next_saved_keys, strict=False)
+                            data_buf[:, step] = td
+
+                        if requires_rollout_value and not (control is not None and control.stop_reason):
+                            if hasattr(policy, "compute_rollout_values"):
+                                policy.compute_rollout_values(data_buf, carry.copy())
+                            else:
+                                policy.critic(data_buf)
+                                values = data_buf["state_value"]
+                                last_value = policy.compute_value(carry.copy())[
+                                    "state_value"
+                                ]
+                                next_values = torch.cat(
+                                    [values[:, 1:], last_value.unsqueeze(1)], dim=1
+                                )
+                                data_buf["next", "state_value"] = torch.where(
+                                    data_buf["next", "done"],
+                                    values,
+                                    next_values,
+                                )
+
+                if control is not None and control.stop_reason:
+                    break
+                rollout_time = rollout_timer.last_time
+
+                episode_stats.add(data_buf)
+                env_frames += data_buf.numel()
+
+                info = {}
+                if i % log_interval == 0 and len(episode_stats):
+                    for k, v in sorted(episode_stats.pop().items(True, True)):
+                        key = "train/" + ("/".join(k) if isinstance(k, tuple) else k)
+                        info[key] = torch.mean(v.float()).item()
+
+                with ScopedTimer("training") as training_timer:
+                    info.update(policy.train_op(data_buf))
+                training_time = training_timer.last_time
+
+                info.update(env.extra)
+                info.update(env.stats_ema)
+
+                if hasattr(policy, "step_schedule"):
+                    policy.step_schedule(i / total_iters)
+
+                info["env_frames"] = env_frames * aa.get_world_size()
+                info["performance/rollout_fps"] = (
+                    data_buf.numel() / rollout_time * aa.get_world_size()
+                )
+                info["performance/rollout_time"] = rollout_time
+                info["performance/training_time"] = training_time
+                info["performance/iter_time"] = time.perf_counter() - rollout_start
+                if control is not None:
+                    info.update(control.after_update(policy, info, start_iter + i + 1, save,
+                                                     last_update=(i + 1 == total_iters)))
+
+                if aa.is_main_process() and run is not None:
+                    # ScopedTimer.print_summary(clear=True, depth=5)
+                    # print(
+                    #     OmegaConf.to_yaml(
+                    #         {k: v for k, v in info.items() if isinstance(v, (float, int))}
+                    #     )
+                    # )
+                    run.log(info)
+                    if tensorboard_writer is not None:
+                        global_step = start_iter + i
+                        for key, value in info.items():
+                            if isinstance(value, torch.Tensor):
+                                if value.numel() != 1:
+                                    continue
+                                value = value.detach().item()
+                            elif hasattr(value, "item"):
+                                try:
+                                    value = value.item()
+                                except (TypeError, ValueError):
+                                    continue
+                            if isinstance(value, (bool, int, float)):
+                                tensorboard_writer.add_scalar(key, value, global_step)
+                    if metrics_path is not None:
+                        metrics_record = {"iteration": start_iter + i}
+                        for key, value in info.items():
+                            if isinstance(value, torch.Tensor):
+                                if value.numel() != 1:
+                                    continue
+                                value = value.detach().item()
+                            elif hasattr(value, "item"):
+                                try:
+                                    value = value.item()
+                                except (TypeError, ValueError):
+                                    continue
+                            if isinstance(value, (bool, int, float, str)) or value is None:
+                                metrics_record[key] = value
+                        with metrics_path.open("a") as metrics_file:
+                            metrics_file.write(json.dumps(metrics_record, sort_keys=True) + "\n")
+                if control is not None and control.stop_reason:
+                    break
+
+    except Exception as error:
+        if control is None:
+            raise
+        control.abort_training(error)
 
     if aa.is_main_process():
         if control is not None:

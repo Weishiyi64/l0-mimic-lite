@@ -2,7 +2,7 @@
 
 对应 `projects/mimic-lite/scripts/train.py` 的普通 PPO、L0 V2 单阶段训练。两个开关默认都是 `false`；旧配置没有 `training_control` 节点时也保持关闭。支持范围由本次 Task 的真实训练动作决定，适用于已有 ACT Task 以及采用相同 L0 跟踪接口的多动作 Task。多阶段算法配方会显式拒绝启用，避免混用阶段间的验证状态。PPO-ROA 先通过现有转换入口转普通 PPO 再微调；off-policy 训练入口尚未接入此功能。
 
-本文实现参考本机 `~/SC/L0_MimicLite_ACT0002_早停条件方案.md`。阈值是可配置的工程起点，需针对动作质量校准。本次按用户要求未执行测试；下面的命令是交付后的手动检查入口。
+本文实现参考本机 `~/SC/L0_MimicLite_ACT0002_早停条件方案.md`。阈值是可配置的工程起点，需针对动作质量校准。2026-10-14 的审阅、批量工作流和检查命令见[批量训练、绘图与验证](batch-training-validation.md)。
 
 ## 1 默认与明确启用
 
@@ -22,11 +22,11 @@ export ROOT="$PWD"
 export EXP="$ROOT/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT0002_control"
 bash projects/mimic-lite/scripts/train_pretrained_finetune.sh \
   --task tracking-act-0002-l0 --exp "$EXP" \
-  --total-iters 6000 --num-envs 1024 --capacity-num-envs 1024 \
+  --total-iters 500 --num-envs 4096 --capacity-num-envs 4096 \
   --early-stop true --select-best true --gpu 0
 ```
 
-优先级仍为 CLI > 环境变量 > 脚本默认值。`EARLY_STOP`、`SELECT_BEST` 默认 `false`；切换实验前清除遗留环境变量或明确传两个 `false`。自定义 YAML 参数文件使用绝对路径传给 `--control-config`，该文件只覆盖参数，启用开关以 CLI / 环境变量为准。
+以上只演示通用开关；保留原调度时，500 次预算内可择优或因异常退化停止，但无法触发平台期停止。针对已诊断的 ACT-0002 后期退化，使用第 8 节的专用配方。优先级仍为 CLI > 环境变量 > 脚本默认值。`EARLY_STOP`、`SELECT_BEST` 默认 `false`；切换实验前清除遗留环境变量或明确传两个 `false`。自定义 YAML 参数文件使用绝对路径传给 `--control-config`，该文件只覆盖 `training_control`，不能用它设置 `algo.policy_lr` / `algo.critic_lr` 或任务奖励调度；启用开关以 CLI / 环境变量为准。
 
 已有完整 Hydra 配置可以直接启动（先完成环境激活、项目注册、离线资产变量设置和 GPU 空闲检查，见微调指南）：
 
@@ -164,7 +164,7 @@ bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh --exp "$EXP"
 
 启用控制且 `checkpoint_load_mode=resume` 时恢复新增 PT 的累计进度和课程尺度、课程窗口。动作清单、哈希、Task、算法及控制参数指纹一致时继续使用原基线、最佳记录和 patience；变化时重新建立评测基线与判定记录。匹配续训还需保留旧 best 实际文件；丢失时显式报错，不能用 last 冒充旧 best。旧 PT 没有附加状态时重新建基线。关闭控制或使用 transfer 不恢复新增课程状态，沿用原语义。不恢复完整仿真、rollout 或 RNG，因此不承诺逐步复现中断前轨迹。
 
-## 6 手动冒烟脚本（本次未执行）
+## 6 手动冒烟脚本
 
 入口 `projects/mimic-lite/scripts/smoke_training_control.sh`。默认 16 个训练环境、2 次更新、W&B disabled，两个开关始终默认 false。默认运行检查旧末尾 checkpoint 和没有新增控制产物：
 
@@ -199,4 +199,187 @@ bash projects/mimic-lite/scripts/smoke_training_control.sh \
 python -m unittest discover -s projects/mimic-lite/tests -p 'test_training_control*.py' -v
 ```
 
-回归用例覆盖完整动作选择、每动作安全门槛、评分与 patience、手/头退化、调度资格、首个 episode 终止与短时长进度、课程恢复和标准 checkpoint 链接。没有启动仿真或 GL。此次未执行上述命令，运行结果与动作质量仍待后续实测。
+回归用例覆盖完整动作选择、每动作安全门槛、评分与 patience、手/头退化、调度资格、首个 episode 终止与短时长进度、课程恢复和标准 checkpoint 链接。CPU 用例不启动仿真或 GL。审阅新增了批量参数传递、来源失效、历史 best 恢复和实际绘图检查；生产动作质量仍须单独验收。
+
+## 7 1500 次预算、加载和恢复说明
+
+保留原有效奖励调度时，1500 次更新小于最早的平台期资格点 3700，因此不会发生 `target_met` / `plateau` 早停；择优、非有限检查和异常退化停止仍执行。训练器会打印预算无法覆盖资格的提示，不自动修改奖励或降低成熟条件。可以增加预算，或在验证奖励项确实不激活后另建明确冻结调度的独立配方；不能仅调低 `min_iters` 来绕过原奖励调度。
+
+启用控制后，在基线保存前逐项核对实际加载的 actor、critic、归一化及已存在的 GAE/value_norm 状态，避免 loader 的 warning 被当成成功加载。单次验证也显式开启严格加载。普通旧训练入口没有开启控制或 `strict_checkpoint_loading` 时保留原加载语义。
+
+独立评测期间训练环境仍占显存。评测/启用控制的加载使用 CPU 暂存 checkpoint，避免把不需要的优化器张量额外加载到 GPU。`training_control.eval_min_free_gpu_mb` 默认 4096，评测前释放空闲 Torch 缓存并检查可用显存；不足时报 `evaluation_error`，保留有限状态。可减少训练环境、评测环境或显式调整此门槛。报告每种子的 `gpu_peak_allocated_mb` 仅覆盖 Torch 分配，不代表 MuJoCo/Warp/驱动的总峰值。
+
+新 best 实体文件使用 `checkpoint_best_<累计更新数>.pt`，公开入口仍为 `checkpoint_best.pt`。每个评测快照保存本次判定后的计数，并记录对应 best 的独立路径、文件名和 SHA256；不会指向后来覆盖的版本。恢复 last/历史快照时需保留其关联 best；目录搬迁后可从同目录 best 文件恢复。旧版本可变 best 若已被覆盖且迭代不符会明确报错，需要选择仍成套保留的快照或从 best 自身续训，不会默默采用后来的模型。
+
+`status.json` 增加 `start_iteration`、`configured_budget`、`actual_updates`、`last_iteration`，分别区分续训起点、本次预算、本次实际更新数和最后有限模型的更新数。`actual_iteration` 是累计进度，非有限停止时可能大于最后有限模型的迭代数。
+
+匹配指纹还包含评分/观测评测实现、普通 PPO、机器人资产、dataset manifest 和其 MJCF 的哈希，避免同配置下模型或评测定义改变后复用旧分数。旧版指纹在升级后会重新建立基线。分布构造或优化器在返回动作/损失前抛出的异常，也会保留已保存有限状态；非有限数值记为 `nonfinite`，其他训练异常记为 `training_error`，返回错误供批量流程记录失败。
+
+## 8 ACT-0002 后期退化后的保守微调配方
+
+### 8.1 依据与适用范围
+
+本节针对 `batch_20261013_222313_3534567/tracking-act-0002-l0` 的同一份 `L0_hello1.npz`。历史日志在约 500 次后开始恶化；同 seed、64 环境的完整首 episode 复评中，PT-500 / PT-1000 / PT-1500 的下肢平均关节误差为 2.01° / 3.27° / 6.95°，PT-500 到 PT-1500 的总奖励也下降。记录与图表在 `projects/mimic-lite/experiments/20261014_ACT0002_ppo_diagnosis/`（本地产物，不随 Git 分发）。因此采用 PT-500 作为已知较好起点，最多追加 300 次更新；不从已退化的 latest 继续长训。
+
+这是**从 PT-500 加载权重、重新建立优化器的 transfer 微调**。Actor、Critic 和观测归一化沿用该模型；不恢复其优化器动量、旧学习率和旧更新计数。新实验的第 0 次对应初始化的 PT-500，`total_iters=300` 是最多再训练 300 次，不是训练到原实验编号 300。若使用 resume，优化器恢复可能覆盖新学习率，本节命令不能直接改成 resume。
+
+| 参数 | 本配方 | 选择理由 |
+| --- | --- | --- |
+| `algo.policy_lr` / `adaptive_lr_max` | `5e-6` / `5e-6` | 原 Actor 很快从 `1e-5` 升到 `3e-5` 并长期保持；同时降低初值与上限，避免重新升回旧值 |
+| `algo.adaptive_lr_min` | `1e-6` | 保留高 KL 时进一步降学习率的空间 |
+| `algo.critic_lr` | `1e-4` | 原值 `3e-4`；保守降低价值网络更新幅度，日志没有证明 critic 数值发散 |
+| `total_iters` / `task.num_envs` | `300` / `4096` | 上限约 2949 万环境步；`train_every=24`，预算按优化更新计 |
+| `eval_every_iters` / `min_iters` | `25` / `100` | 从初始化即择优；第 100 次起具备平台期判定资格 |
+| `patience_evals` / `min_rel_improvement` | `4` / `0.005` | 连续 4 次没有相对改善至少 0.5% 则平台期停止 |
+| `target_consecutive_evals` | `3` | 连续 3 次全部达标且无有效改善时停止；达标也不会立即停 |
+| `emergency.relative_score_regression` / `consecutive_evals` | `0.10` / `2` | 任意动作评分比此前 best 恶化 >10%，连续两次便停止，且该候选不替换 best |
+
+PPO clip、KL、熵系数、网络、物理随机化、上下肢 motion 参考、训练跟踪奖励权重均沿用原模型。唯一奖励调度调整是把 `single_support_com` / `swing_foot_contact` 分别固定为原调度第 500 次节点的 `1.0` / `4.0`，并清空这两个调度。原 1500 次日志中这两项全程为零，参考动作全程双支撑；本动作上冻结它们不改变已观察到的奖励贡献，并使 `last_reward_change=0`。默认控制器只检查调度配置，不会根据奖励日志自动判断“不激活”；不冻结时，哪怕把 `min_iters` 改成 100，仍要等到 3700。**此处理不能照搬到存在摆腿或单支撑的其他动作。**
+
+择优评分改为身体位置 / 全关节 MAE / 身体姿态 / 根位置 = `0.2 / 0.4 / 0.3 / 0.1`，误差目标改为 `0.010 m / 0.040 rad / 0.070 rad / 0.040 m`。增加关节和姿态的评分占比，不修改 PPO 训练奖励。保留完成率 ≥98%、异常率 ≤2%、手/头相对此前 best 退化不超过 5% 的约束。当前实现只支持这四个评分字段，`joint_pos_mae_rad` 是 **21 关节平均**，不能添加未实现的 `lower_joint_mae` 或最差关节门槛来冒充下肢硬保护；最终仍需单独检查腿部和逐关节误差。
+
+### 8.2 准备可直接运行的配置
+
+以下 Bash 代码按顺序在同一终端执行。默认新目录拒绝复用；重复实验时更换 `EXP`。`--control-config` 不支持算法学习率，所以在 CPU 准备完成后显式修改两份 YAML，再用 `train.py` 启动。
+
+```bash
+cd /home/luvbot/SC/l0_mimic-lite
+source /home/luvbot/miniconda3/etc/profile.d/conda.sh
+conda activate active_adaption
+export PYTHONPATH="$PWD/projects/mimic-lite:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
+export CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl
+export L0_DATASET_ROOT="$PWD/dataset"
+export EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT0002_pt500_lr_control_1500epoch"
+SOURCE_EXP="$PWD/projects/mimic-lite/experiments/batch_20261013_222313_3534567/tracking-act-0002-l0"
+
+mapfile -t INIT_MATCHES < <(
+  compgen -G "$SOURCE_EXP/train/wandb/offline*/files/checkpoint_500.pt"
+)
+[[ ${#INIT_MATCHES[@]} -eq 1 ]] || { echo 'PT-500 必须唯一匹配'; exit 1; }
+export INIT_PT="${INIT_MATCHES[0]}"
+[[ ! -e "$EXP" ]] || { echo "请更换已有目录 EXP=$EXP"; exit 1; }
+
+python projects/mimic-lite/scripts/prepare_l0_motion_finetune.py \
+  --task tracking-act-0002-l0 --checkpoint "$INIT_PT" \
+  --dataset-root "$L0_DATASET_ROOT" --output-dir "$EXP" \
+  --num-envs 4096 --total-iters 4000
+
+python - <<'PY'
+import os
+from pathlib import Path
+from omegaconf import OmegaConf
+
+folder = Path(os.environ['EXP']) / 'configs'
+overrides = OmegaConf.create({
+    'seed': 42,
+    'checkpoint_interval': 25,
+    'upload_interval': 25,
+    'algo': {
+        'policy_lr': 5e-6, 'critic_lr': 1e-4,
+        'adaptive_lr_min': 1e-6, 'adaptive_lr_max': 5e-6,
+    },
+    'task': {
+        'reward_weight_schedule': [],
+        'reward': {'loco': {
+            'single_support_com': {'weight': 1.0},
+            'swing_foot_contact': {'weight': 4.0},
+        }},
+    },
+    'training_control': {
+        'early_stop': False, 'select_best': False,
+        'eval_every_iters': 25, 'eval_num_envs': 64,
+        'eval_seeds': [42, 123, 2026],
+        'min_iters': 100, 'patience_evals': 4,
+        'target_consecutive_evals': 3, 'min_rel_improvement': 0.005,
+        'completion_rate_min': 0.98, 'abnormal_termination_rate_max': 0.02,
+        'endpoint_regression_max': 0.05,
+        'score_weights': {
+            'body_pos_mean_m': 0.2, 'joint_pos_mae_rad': 0.4,
+            'body_ori_mean_rad': 0.3, 'root_pos_mean_m': 0.1,
+        },
+        'thresholds': {
+            'body_pos_mean_m': 0.010, 'joint_pos_mae_rad': 0.040,
+            'body_ori_mean_rad': 0.070, 'root_pos_mean_m': 0.040,
+        },
+        'motion_thresholds': {},
+        'emergency': {
+            'abnormal_termination_rate': 0.10,
+            'relative_score_regression': 0.10, 'consecutive_evals': 2,
+        },
+    },
+})
+for name in ('finetune', 'evaluation'):
+    cfg = OmegaConf.merge(OmegaConf.load(folder / f'{name}.yaml'), overrides)
+    assert cfg.task.command.use_motion_upper_body
+    assert cfg.task.command.upper_motion_probability == 1.0
+    assert not cfg.algo.pace_enabled and not cfg.algo.star_enabled
+    OmegaConf.save(cfg, folder / f'{name}.yaml')
+    print(name, 'actor_lr=', cfg.algo.policy_lr, 'critic_lr=', cfg.algo.critic_lr,
+          'actor_lr_max=', cfg.algo.adaptive_lr_max)
+PY
+
+mkdir -p "$EXP/records"
+python projects/mimic-lite/scripts/train.py \
+  --config-path "$EXP/configs" --config-name finetune --cfg job --resolve \
+  > "$EXP/records/finetune_resolved.yaml"
+```
+
+核对 `finetune_resolved.yaml`：`checkpoint_path` 是指定 PT-500、`checkpoint_load_mode=transfer`、任务是 ACT-0002、`backend=mjlab`、`total_iters=300`，两个控制开关在准备阶段仍为 false。`algo.lr` 可能保留旧值，但 PPO 在显式设置 `policy_lr` / `critic_lr` 时分别使用后两者；实际启动后再核对 `actor/lr`、`critic/lr` 日志。
+
+### 8.3 检查与正式训练
+
+每次启动前检查所选物理 GPU；下面只支持单张卡。容量检查同时启用真实的 64 环境、三种子独立评测，验证训练与评测共存时仍有默认 4096 MiB 显存余量。
+
+```bash
+set -o pipefail
+check_gpu() {
+  nvidia-smi || return 1
+  local gpu_uuid jobs
+  gpu_uuid=$(nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-gpu=uuid --format=csv,noheader) || return 1
+  jobs=$(nvidia-smi --query-compute-apps=gpu_uuid --format=csv,noheader) || return 1
+  [[ "$gpu_uuid" == GPU-* && "$gpu_uuid" != *$'\n'* ]] || return 1
+  [[ "$jobs" != *"$gpu_uuid"* ]] || { echo 'GPU 存在计算任务，请等待空闲'; return 1; }
+}
+
+# 标准 smoke：16 环境、2 次更新。
+check_gpu && python projects/mimic-lite/scripts/train.py \
+  --config-path "$EXP/configs" --config-name finetune \
+  task.num_envs=16 total_iters=2 checkpoint_interval=2 upload_interval=2 \
+  training_control.early_stop=false training_control.select_best=false \
+  wandb.mode=disabled hydra.run.dir="$EXP/smoke" \
+  2>&1 | tee "$EXP/records/smoke.log"
+
+# 正式规模容量检查：初始化评测 + 两次更新 + 末尾评测。
+check_gpu && python projects/mimic-lite/scripts/train.py \
+  --config-path "$EXP/configs" --config-name finetune \
+  task.num_envs=4096 total_iters=2 checkpoint_interval=2 upload_interval=2 \
+  training_control.early_stop=true training_control.select_best=true \
+  wandb.mode=disabled hydra.run.dir="$EXP/capacity" \
+  2>&1 | tee "$EXP/records/capacity.log"
+```
+
+两次检查均须成功，按微调指南第 5 节确认 checkpoint 有限，并查看 `capacity/training_control/status.json`、基线和末尾 `report.json`。容量检查只有 2 次更新，因此提示无法达到 `min_iters=100` 是预期行为；它检查实际加载、rollout、优化、评测与 best/last/latest 保存，不验证平台期触发或生产动作质量。失败时先处理日志中的原因，再运行下面的正式命令；正式训练始终从原 PT-500 初始化。
+
+```bash
+check_gpu && python projects/mimic-lite/scripts/train.py \
+  --config-path "$EXP/configs" --config-name finetune \
+  training_control.early_stop=true training_control.select_best=true \
+  wandb.mode=offline hydra.run.dir="$EXP/train" \
+  2>&1 | tee "$EXP/records/train.log"
+```
+
+`reward_ready_iteration` 应为 0，`earliest_static_iteration` 应为 100。初始化基线本身通过有效性检查时也会保存为 best；若没有更好的有效模型，训练结束选择第 0 次是正确结果，不应强行接受较晚 checkpoint。`plateau` 只说明停止改善，`budget_exhausted` 只说明预算用完，都不等价于质量达标。`validation_regression` 时应使用 best 复验，而不是继续训练 last。
+
+### 8.4 最终验证与适用边界
+
+```bash
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$EXP" --gpu "$CUDA_VISIBLE_DEVICES" --seed 42
+```
+
+默认 `base_*` 是本次初始化 PT-500，`tuned_*` 是择优后的 latest。记录实际停止更新数、best 更新数、`reason`、`target_met`，并查看下肢跟踪、右髋 yaw / pitch、右膝、手/头及 sim2sim 视频。择优 score 的归一化基线是 PT-500，因此不能直接与从原基础模型初始化的另一实验 score 比数值，应比较物理误差。
+
+2026-10-14 已按本节命令完成 29 项训练控制 CPU 测试、16 环境 × 2 次更新 smoke，以及 4096 环境 × 2 次更新容量检查；容量检查包含初始化和末尾的 64 环境、三种子真实评测。两个阶段实际日志均为 Actor `5e-6`、Critic `1e-4`，保存模型张量均有限，`reward_ready_iteration=0`、`earliest_static_iteration=100`，best/last/latest 保存正常。记录位于 `projects/mimic-lite/experiments/20261014_ACT0002_pt500_lr_control/records/`，该目录的 `configs/` 已准备好，正式 `train/` 尚未启动。W&B disabled 检查的 checkpoint 实体可能位于 `/tmp/wandb/`，长期留存前应复制实际文件；正式训练使用 offline。
+
+这些学习率、预算和门槛是根据已测退化提出的保守起点，完整 300 次配方的收益需由正式训练与部署验收确认。若当前动作内容、参考接触相位、训练环境数或初始化模型改变，重新校准；尤其不能靠放宽手/头门槛或只看完成率来宣布下肢已恢复。

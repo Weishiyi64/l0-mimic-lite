@@ -20,6 +20,23 @@ _CHECKPOINT_LOAD_MODES = {"transfer", "resume", "eval"}
 _TRAINING_STATE_KEYS = {"last_iter", "optimizer_state", "pace_state"}
 
 
+def verify_policy_checkpoint(policy, checkpoint_state, modules=None):
+    """Verify loaded tensors, including modules whose loader only emits warnings."""
+    actual = policy.state_dict()
+    if modules is None:
+        modules = [name for name in ("gae", "value_norm", "actor", "critic", "vecnorms") if name in actual]
+    for name in modules:
+        saved = checkpoint_state["policy"][name]
+        current = actual[name]
+        if set(saved) != set(current):
+            raise ValueError(f"Checkpoint {name} keys do not match the policy")
+        for key, value in saved.items():
+            if isinstance(value, torch.Tensor):
+                loaded = current[key]
+                if not torch.isfinite(value).all() or not torch.equal(value.cpu(), loaded.detach().cpu()):
+                    raise ValueError(f"Checkpoint was not loaded exactly or is non-finite: {name}.{key}")
+
+
 def prepare_policy_checkpoint(
     checkpoint_state: dict,
     load_mode: str,
@@ -98,7 +115,13 @@ def make_env_policy(cfg: DictConfig, checkpoint: CheckpointBase | None = None):
     checkpoint_path = checkpoint.get_path() if checkpoint else None
     print(f"[Info]: Using checkpoint from: {checkpoint_path}")
     if checkpoint_path is not None:
-        state_dict = torch.load(checkpoint_path, weights_only=False)
+        # Eval does not restore optimizer state. Keep its potentially large CUDA
+        # tensors off the GPU; enabled controls also use CPU staging on resume.
+        controls = cfg.get("training_control", {})
+        cpu_load = (cfg.get("checkpoint_load_mode", "resume") == "eval" or
+                    controls.get("early_stop", False) or controls.get("select_best", False))
+        state_dict = torch.load(checkpoint_path, weights_only=False,
+                                **({"map_location": "cpu"} if cpu_load else {}))
     else:
         state_dict = {}
     
@@ -125,6 +148,10 @@ def make_env_policy(cfg: DictConfig, checkpoint: CheckpointBase | None = None):
         print(colored("[Info]: Load policy from checkpoint.", "green"))
         print(colored(f"[Info]: Checkpoint load mode: {load_mode}.", "green"))
         policy.load_state_dict(policy_state)
+        controls = cfg.get("training_control", {})
+        if (cfg.get("strict_checkpoint_loading", False) or
+                controls.get("early_stop", False) or controls.get("select_best", False)):
+            verify_policy_checkpoint(policy, state_dict)
     
     if hasattr(policy, "make_tensordict_primer"):
         primer = policy.make_tensordict_primer()

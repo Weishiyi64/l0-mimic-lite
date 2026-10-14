@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import active_adaptation as aa
 
-aa.set_backend("mjlab")
+if not aa._BACKEND_SET:
+    aa.set_backend("mjlab")
 
 from active_adaptation.envs.env_base import _EnvBase
 

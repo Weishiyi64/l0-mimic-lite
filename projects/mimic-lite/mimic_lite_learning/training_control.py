@@ -108,7 +108,7 @@ def validate_options(options) -> None:
         if not isinstance(options[key], bool):
             raise ValueError(f"training_control.{key} must be true or false")
     for key in ("eval_every_iters", "eval_num_envs", "eval_timeout_s", "patience_evals",
-                "target_consecutive_evals"):
+                "target_consecutive_evals", "eval_min_free_gpu_mb"):
         if isinstance(options[key], bool) or int(options[key]) != options[key] or options[key] <= 0:
             raise ValueError(f"training_control.{key} must be a positive integer")
     for key in ("min_iters", "reward_settle_iters", "random_curriculum_settle_iters"):
@@ -254,6 +254,21 @@ class ValidationDecisions:
 def panel_fingerprint(cfg: dict, cases: list[MotionCase]) -> str:
     task = dict(cfg["task"])
     task.pop("num_envs", None)
+    project = Path(__file__).resolve().parents[1]
+    sources = [Path(__file__), project / "mimic_lite_learning/selection_metrics.py",
+               project / "scripts/eval_training_control.py", project / "mimic_lite_learning/ppo.py"]
+    sources += sorted((project / "mimic_lite/assets").rglob("*.py"))
+    sources += sorted((project / "mimic_lite/assets").rglob("*.xml"))
+    for case in cases:
+        manifest_path = Path(case.dataset) / "manifest.json"
+        if manifest_path.is_file():
+            sources.append(manifest_path)
+            manifest = json.loads(manifest_path.read_text())
+            if "mjcf" in manifest:
+                sources.append((manifest_path.parent / manifest["mjcf"]).resolve())
+    source_hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                     for path in sources if path.is_file()}
     payload = {"task": task, "algo": cfg["algo"], "options": cfg["training_control"],
+               "source_hashes": source_hashes,
                "cases": [asdict(case) for case in cases]}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

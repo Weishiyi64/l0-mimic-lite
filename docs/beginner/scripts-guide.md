@@ -76,7 +76,13 @@ python projects/mimic-lite/scripts/train.py \
 
 微调 Bash 入口新增 `--early-stop BOOL`、`--select-best BOOL` 和 `--control-config PATH`，两项开关默认 false，覆盖参数不会自行打开开关；只有正式训练接入控制，内置 smoke 与容量检查保持关闭。该脚本仍按单动作 Task 准备配置，命令见[微调指南第 14 节](pretrained-finetune.md#14-可选早停与模型择优)。
 
-新增独立冒烟入口 `bash projects/mimic-lite/scripts/smoke_training_control.sh`，默认 16 环境、2 次更新并关闭两项功能。明确指定 `--early-stop true` / `--select-best true` 才检查对应短配方；`--cpu-tests` 加入 focused CPU 回归，`--validate` 加入完整导出、打包及确定性 sim2sim。启用路径的放宽门槛仅是测试条件，不能用于生产质量验收。本次提供脚本，未执行测试。
+新增独立冒烟入口 `bash projects/mimic-lite/scripts/smoke_training_control.sh`，默认 16 环境、2 次更新并关闭两项功能。明确指定 `--early-stop true` / `--select-best true` 才检查对应短配方；`--cpu-tests` 加入 focused CPU 回归，`--validate` 加入完整导出、打包及确定性 sim2sim。启用路径的放宽门槛仅是测试条件，不能用于生产质量验收。审阅检查入口见批量指南。
+
+### 批量训练、绘图和批量验证
+
+`train_all_pretrained_finetune.sh` 顺序启动七个已有 Task，默认 4096 环境、1500 更新，控制开关默认 false；显式传递控制参数，并保存真实停止信息和成套模型来源。`plot_pretrained_finetune.py` 读取实际 TensorBoard、训练 cfg 及控制历史，支持 `--tuned-pt` 标明验证选定的模型；原奖励图与 CSV 保留，新增择优图和模型来源 JSON。
+
+`validate_pretrained_finetune.sh` 支持 `--plots-only`、`--no-plots`、`--plot-window`、`--plot-output`、`--plot-pdf`，正常验证固定模型实体、严格核对权重并保存来源 manifest。`validate_all_pretrained_finetune.sh` 对匹配模型和配置的结果复用，部分失败通过 `--retry-partial` 写入独立恢复目录；默认串行，显式允许 auto 并发，使用 GPU 调度锁和每阶段显存检查。所有命令和限定见[批量指南](batch-training-validation.md)。
 
 ### eval_training_control.py
 
