@@ -2,7 +2,7 @@
 
 本项目为 **L0 V2、21 个关节**训练动作跟踪策略。训练和 play 使用 MJLab，部署验证使用独立 MuJoCo + ONNX Runtime。本文面向第一次接触项目的人，命令以 **Linux + Bash + NVIDIA GPU** 为主；Windows 可做 BVH 转换和独立 sim2sim，训练建议在 Linux 服务器运行。
 
-本文对应 `delvel-sc` 分支，基于 `devel_zsj` 开发。仓库提供代码、配置、机器人模型和环境构建脚本；`dataset/`、`checkpoints/` 及实验产物由 Git 和 Docker 构建上下文排除，需要在本机另行准备。本文示例使用本地已有的 `dataset/ACT-*/` BVH/NPZ 和 `checkpoints/base_o47xcbco/checkpoint_10000.pt`。复现历史 run 还需要对应数据集、完整配置和 GPU/随机种子记录。
+本文对应 `luvbotics/l0_mimic-lite` 的 `devel-sc` 分支，基于私人维护仓库的 `delvel-sc` 分支发布，早期开发基于 `devel_zsj`。仓库提供代码、配置、机器人模型和环境构建脚本；`dataset/`、`checkpoints/` 及实验产物由 Git 和 Docker 构建上下文排除，需要在本机另行准备。本文示例使用本地已有的 `dataset/ACT-*/` BVH/NPZ 和 `checkpoints/base_o47xcbco/checkpoint_10000.pt`。复现历史 run 还需要对应数据集、完整配置和 GPU/随机种子记录。
 
 阅读顺序：[环境准备](#2-准备代码和环境) → [BVH 与数据集](#3-bvh--npz--训练数据集) → [Stage 1](#4-stage-1训练基础策略) → [Stage 2](#5-stage-2分层pace-与-star) → [Stage 3 / 2.5](#6-可选微调stage-3-与-stage-25) → [play / eval](#7-play-和-eval) → [ONNX 导出](#8-导出策略-onnx-与参考-motion-onnx) → [sim2sim 与录像](#9-sim2sim-与参考影子录像)。
 
@@ -62,13 +62,13 @@ Stage 2.5 和 Stage 3 是从 Stage 2 出发的不同分支，**不要求先 2.5 
 需要 NVIDIA 驱动、Docker，以及能使用 `--device nvidia.com/gpu=0` 的 NVIDIA Container Toolkit/CDI 配置。每次 GPU 作业前检查 `nvidia-smi`，选择没有其他计算任务的 GPU。
 
 ```bash
-git clone --branch delvel-sc https://github.com/NewYeYeah/l0-mimic-lite-maintenance.git l0_mimic-lite
+git clone --branch devel-sc https://github.com/luvbotics/l0_mimic-lite.git
 cd l0_mimic-lite
 git rev-parse HEAD
 nvidia-smi
 ```
 
-这是私人维护仓库，克隆需要仓库访问权限；原始上游为 `luvbotics/l0_mimic-lite`。新机器可按[当前 Docker 安装指南](docs/beginner/docker环境构建文档.md)从公开 CUDA 镜像构建。下文的 `docker/mjlab/build.sh` 是另一条历史环境构建路径：镜像名默认 `l0-mimic-lite-mjlab:2.3.2`，需要名为 `isaaclab:2.3.2` 的基础镜像，或原环境基础镜像归档；已有镜像也可直接启动：
+该仓库当前为私有，克隆需要访问权限。此前维护版本位于 `NewYeYeah/l0-mimic-lite-maintenance` 的 `delvel-sc` 分支；注意两处分支名的拼写不同。新机器可按[当前 Docker 安装指南](docs/beginner/docker环境构建文档.md)从公开 CUDA 镜像构建。下文的 `docker/mjlab/build.sh` 是另一条历史环境构建路径：镜像名默认 `l0-mimic-lite-mjlab:2.3.2`，需要名为 `isaaclab:2.3.2` 的基础镜像，或原环境基础镜像归档；已有镜像也可直接启动：
 
 ```bash
 TAR_PATH=/absolute/path/to/isaaclab-2.3.2.tar bash docker/mjlab/build.sh

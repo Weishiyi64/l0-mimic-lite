@@ -8,7 +8,7 @@
 
 ## 1 已有文件与本次构建
 
-下面的 `dataset/`、`checkpoints/` 是本机外部资产，已被 `.gitignore` 和 `.dockerignore` 排除，克隆 `delvel-sc` 分支不会获得这些文件。先拷贝自己的数据与基础模型，或按转换指南生成 NPZ 和 manifest，再执行准备和训练脚本。
+下面的 `dataset/`、`checkpoints/` 是本机外部资产，已被 `.gitignore` 和 `.dockerignore` 排除，克隆上游 `devel-sc` 或私人维护仓库的 `delvel-sc` 分支均不会获得这些文件。先拷贝自己的数据与基础模型，或按转换指南生成 NPZ 和 manifest，再执行准备和训练脚本。
 
 ```text
 l0_mimic-lite/

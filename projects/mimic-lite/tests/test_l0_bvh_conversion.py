@@ -20,8 +20,8 @@ class L0BvhConversionTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
 
-    def fixture(self):
-        names = [f'joint_{i:02}' for i in range(21)]
+    def fixture(self, names=None):
+        names = names or [f'joint_{i:02}' for i in range(21)]
         bodies = ''.join(
             f'<body><joint name="{name}" axis="0 0 1" range="-1 1"/>'
             '<geom type="sphere" size="0.01" mass="0.1"/></body>'
@@ -75,6 +75,42 @@ class L0BvhConversionTests(unittest.TestCase):
     def test_rotation_uses_listed_intrinsic_channel_order(self):
         result = converter.rotation([[90, 90, 0]], ['Xrotation', 'Yrotation', 'Zrotation'])
         np.testing.assert_allclose(result, [[.5, .5, .5, .5]], atol=1e-12)
+
+    def test_base_root_matches_identity_wrapper(self):
+        path, output, model, _ = self.fixture()
+        converter.convert(path, output, model, 'test-model', 50.)
+        with np.load(output / 'known_motion.npz') as data:
+            expected_qpos, expected_qvel = data['qpos'].copy(), data['qvel'].copy()
+        path.write_text(path.read_text().replace(
+            'ROOT __0\n{\nOFFSET 0 0 0\nCHANNELS 0\nJOINT base', 'ROOT base'
+        ).replace('\n}\n}\nMOTION', '\n}\nMOTION'))
+        report = converter.convert(path, output, model, 'test-model', 50.)
+        with np.load(output / 'known_motion.npz') as data:
+            np.testing.assert_array_equal(data['qpos'], expected_qpos)
+            np.testing.assert_array_equal(data['qvel'], expected_qvel)
+        self.assertEqual(report['root_convention'], 'base')
+
+    def test_rejects_unknown_root_wrapper(self):
+        path, output, model, _ = self.fixture()
+        path.write_text(path.read_text().replace('ROOT __0', 'ROOT unknown'))
+        with self.assertRaisesRegex(ValueError, 'expected ROOT base'):
+            converter.convert(path, output, model, 'test-model', 50.)
+
+    def test_known_elbow_spelling_alias_preserves_joint_order_and_angles(self):
+        names = ['left_elbow_roll_joint'] + [f'joint_{i:02}' for i in range(1, 21)]
+        path, output, model, _ = self.fixture(names)
+        path.write_text(path.read_text().replace('JOINT left_elbow_roll_joint', 'JOINT left_eblow_roll_joint'))
+        report = converter.convert(path, output, model, 'test-model', 50.)
+        with np.load(output / 'known_motion.npz') as data:
+            self.assertEqual(data['joint_names'].tolist(), names)
+            np.testing.assert_allclose(data['joint_pos'][:, 0], np.deg2rad(np.arange(5)*4.5), atol=1e-7)
+        self.assertEqual(report['joint_name_aliases'], {'left_eblow_roll_joint': 'left_elbow_roll_joint'})
+
+    def test_rejects_conflicting_elbow_alias(self):
+        names = ['left_elbow_roll_joint', 'left_eblow_roll_joint'] + [f'joint_{i:02}' for i in range(2, 21)]
+        path, output, model, _ = self.fixture(names)
+        with self.assertRaisesRegex(ValueError, 'ambiguous joint names'):
+            converter.convert(path, output, model, 'test-model', 50.)
 
     def test_slerp_takes_shortest_path_across_quaternion_sign(self):
         angle = np.deg2rad(170) / 2

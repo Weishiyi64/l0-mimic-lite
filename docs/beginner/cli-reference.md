@@ -73,11 +73,11 @@ python projects/mimic-lite/scripts/train.py --help
 usage: convert_l0_bvh_to_npz.py [-h] --input INPUT --output OUTPUT [--model MODEL] [--fps FPS]
 
 Convert Blender L0 robot BVHs to MuJoCo motion NPZ (50 Hz by default). Supports the L0 export
-convention: identity __0, animated base, joint-named bones, metres, Z-up, and position channels
-that already contain OFFSET. This is not a general human BVH retargeter. Preserves motion speed
-and source hinge angles without clipping. Non-hinge BVH rotation components cannot be represented
-by a robot hinge: their projection residuals are reported. This is not contact/OCP certification
-or simulation.
+convention: animated base (optionally below identity __0), joint-named bones, metres, Z-up, and
+position channels containing OFFSET. This is not a general human BVH retargeter. Preserves motion
+speed and source hinge angles without clipping. Non-hinge BVH rotation components cannot be
+represented by a robot hinge: their projection residuals are reported. This is not contact/OCP
+certification or simulation.
 
 options:
   -h, --help       show this help message and exit

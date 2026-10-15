@@ -1,7 +1,7 @@
 """Convert Blender L0 robot BVHs to MuJoCo motion NPZ (50 Hz by default).
 
-Supports the L0 export convention: identity __0, animated base, joint-named
-bones, metres, Z-up, and position channels that already contain OFFSET.
+Supports the L0 export convention: animated base (optionally below identity
+__0), joint-named bones, metres, Z-up, and position channels containing OFFSET.
 This is not a general human BVH retargeter.
 
 Preserves motion speed and source hinge angles without clipping. Non-hinge BVH
@@ -18,6 +18,9 @@ import sys
 
 import mujoco
 import numpy as np
+
+
+JOINT_NAME_ALIASES = {'left_eblow_roll_joint': 'left_elbow_roll_joint'}
 
 
 def rotation(values, channels):
@@ -48,7 +51,7 @@ def parse(path):
             current = fields[1]
             if current in nodes:
                 raise ValueError(f'duplicate node: {current}')
-            nodes[current] = {}
+            nodes[current] = {'is_root': fields[0] == 'ROOT'}
         elif fields[0] == 'End':
             current = None
         elif fields[0] == 'OFFSET' and current:
@@ -117,15 +120,25 @@ def convert(path, output, model, model_hash, fps):
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError('fps must be finite and positive')
     nodes, dt, source_frames = parse(path)
-    required = {'__0', 'base'} | {
+    aliases = {}
+    for source, canonical in JOINT_NAME_ALIASES.items():
+        if source in nodes:
+            if canonical in nodes:
+                raise ValueError(f'ambiguous joint names: {source} and {canonical}')
+            nodes[canonical] = nodes.pop(source)
+            aliases[source] = canonical
+    required = {'base'} | {
         mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, i)
         for i in range(model.njnt) if model.jnt_type[i] == mujoco.mjtJoint.mjJNT_HINGE
     }
     missing = required - nodes.keys()
     if missing:
         raise ValueError(f'missing L0 BVH nodes: {sorted(missing)}')
-    np.testing.assert_allclose(nodes['__0']['position'], 0, atol=1e-6)
-    np.testing.assert_allclose(nodes['__0']['quat'], np.tile([1.,0,0,0], (source_frames,1)), atol=1e-6)
+    if '__0' in nodes:
+        np.testing.assert_allclose(nodes['__0']['position'], 0, atol=1e-6)
+        np.testing.assert_allclose(nodes['__0']['quat'], np.tile([1.,0,0,0], (source_frames,1)), atol=1e-6)
+    elif not nodes['base']['is_root']:
+        raise ValueError('expected ROOT base or an identity __0 wrapper')
     # This export convention writes OFFSET into position channels already.
     position_errors = [np.max(abs(n['position'] - n['offset'])) for name,n in nodes.items()
                        if name not in ('__0','base') and not name.endswith('.001')]
@@ -197,6 +210,7 @@ def convert(path, output, model, model_hash, fps):
             if loaded[key].dtype.kind in 'fc':
                 assert np.isfinite(loaded[key]).all(),key
     report = dict(source=path.name,output=filename.name,source_frames=source_frames,
+                  root_convention='identity___0' if '__0' in nodes else 'base',joint_name_aliases=aliases,
                   source_fps=1/dt,source_duration_s=float(source_time[-1]),fps=fps,frames=len(time),
                   sampled_duration_s=float(time[-1]),end_time_difference_s=float(time[-1]-source_time[-1]),
                   temporal_scale=1.,root_z_alignment_m=z_shift,min_sole_height_m=float(heights.min()),

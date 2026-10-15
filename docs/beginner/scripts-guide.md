@@ -18,6 +18,8 @@ Hydra 脚本使用 `key=value`，例如 `task.num_envs=16`。`--config-name` 选
 
 把一个 BVH 或一个目录中的 BVH 转为 50 fps 的参考 NPZ。只支持已重定向到 L0 机器人骨架的 Blender 导出，不会把任意人体骨架自动重定向。
 
+支持直接以 `base` 为根，或在静止单位 `__0` 下放置 `base`。兼容已知拼写 `left_eblow_roll_joint`，按名称映射到规范的 `left_elbow_roll_joint`；两种拼写同时存在时拒绝转换。报告中的 `root_convention` 和 `joint_name_aliases` 记录采用的根约定与别名，输出仍保持规范关节顺序。
+
 ```bash
 python projects/mimic-lite/scripts/convert_l0_bvh_to_npz.py \
   --input /absolute/path/L0_hello1.bvh --output "$EXP/npz" \
