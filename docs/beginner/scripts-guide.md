@@ -2,6 +2,8 @@
 
 这里逐项说明 `projects/mimic-lite/scripts/` 内的脚本。当前仓库根目录没有 `scripts/`。已有 dataset NPZ 和基础 PT 时，按[ACT-0002 微调流程](pretrained-finetune.md)串起配置准备、训练、play、eval 和部署入口，无需重新转换动作。[各动作 Task](action-tasks.md)提供 7 条动作的选择；其余脚本用于新数据、特定算法或历史实验。
 
+完整参数、默认值和实际帮助输出见[命令行参考](cli-reference.md)。当前交付范围与外部资产要求见[交付核验](delivery-check.md)。日常所说的 BVH→NPZ（bvh2npz）在本仓库对应 `convert_l0_bvh_to_npz.py`，没有单独的 `bvh2npz.py` 入口。
+
 ## 命令的两种写法
 
 Hydra 脚本使用 `key=value`，例如 `task.num_envs=16`。`--config-name` 选择 YAML 文件名，不写扩展名；`--config-path` 指定其目录。已有键用 `key=value`，新增键用 `+key=value`，同时支持新增或覆盖用 `++key=value`。`--cfg job --resolve` 只打印合成后的配置，不进行训练，适合先检查路径。
@@ -53,7 +55,7 @@ python projects/mimic-lite/scripts/prepare_l0_motion_finetune.py \
 
 输出 `configs/base_resolved.yaml`、`task_resolved.yaml`、`finetune.yaml`、`evaluation.yaml` 和 `preparation.json`。拒绝覆盖已有准备文件；不修改原 PT 或 NPZ。检查 qpos、帧率、canonical manifest、有限值和源算法，保留源模型网络/观测/控制设置，只合入动作选择和全身目标等设置。关闭旧数据的 PACE/STAR、镜像与标签依赖；无标签情况下移除飞行 reward，因为仅设置 `enabled=false` 仍会计算统计。
 
-只支持兼容普通 PPO；PPO-ROA 应先通过标准 student 转换入口处理。脚本的准备成功不等于权重已在环境中加载成功，必须随后做 16 环境、2 次更新的 smoke。本次仅编写，未执行。
+只支持兼容普通 PPO；PPO-ROA 应先通过标准 student 转换入口处理。`--control-config PATH` 合入训练控制参数，但生成配置中的 `early_stop` / `select_best` 始终关闭，需在正式训练时明确开启。脚本的准备成功不等于权重已在环境中加载成功，必须随后做 16 环境、2 次更新的 smoke。已有运行记录见微调与早停指南，各动作仍需独立验收。
 
 ### train.py
 
@@ -72,6 +74,8 @@ python projects/mimic-lite/scripts/train.py \
 
 可选控制接口为 `training_control.early_stop=false` / `training_control.select_best=false`，均默认关闭，缺少节点的旧配置也保持原行为。开启任一功能后独立评测当前 Task 的全部训练动作；开启择优时结束后的 `checkpoint_latest.pt` 指向推荐验证模型，`checkpoint_last.pt` 保留末尾有限状态用于 resume。validate 无需区分训练模式。仅适用于普通 PPO、L0 V2 单阶段的该训练入口，参数和限定见[早停与择优指南](early-stopping-and-selection.md)。
 
+`stop_on_target`、`stop_on_score_regression` 默认均为 true，前者控制达标停止，后者控制评分回撤停止；它们不是 `early_stop` 的替代开关。当前两份 ACT0002 自适应配方显式设为 false，保留平台期与异常终止保护。`max_train_seconds=0` 不限制时长，正数在更新边界检查。平台期进展与 best 资格分开，但共用独立评测报告，不额外启动评测。
+
 ### train_pretrained_finetune.sh 与 smoke_training_control.sh
 
 微调 Bash 入口新增 `--early-stop BOOL`、`--select-best BOOL` 和 `--control-config PATH`，两项开关默认 false，覆盖参数不会自行打开开关；只有正式训练接入控制，内置 smoke 与容量检查保持关闭。该脚本仍按单动作 Task 准备配置，命令见[微调指南第 14 节](pretrained-finetune.md#14-可选早停与模型择优)。
@@ -82,7 +86,19 @@ python projects/mimic-lite/scripts/train.py \
 
 `train_all_pretrained_finetune.sh` 顺序启动七个已有 Task，默认 4096 环境、1500 更新，控制开关默认 false；显式传递控制参数，并保存真实停止信息和成套模型来源。`plot_pretrained_finetune.py` 读取实际 TensorBoard、训练 cfg 及控制历史，支持 `--tuned-pt` 标明验证选定的模型；原奖励图与 CSV 保留，新增择优图和模型来源 JSON。
 
-`validate_pretrained_finetune.sh` 支持 `--plots-only`、`--no-plots`、`--plot-window`、`--plot-output`、`--plot-pdf`，正常验证固定模型实体、严格核对权重并保存来源 manifest。`validate_all_pretrained_finetune.sh` 对匹配模型和配置的结果复用，部分失败通过 `--retry-partial` 写入独立恢复目录；默认串行，显式允许 auto 并发，使用 GPU 调度锁和每阶段显存检查。所有命令和限定见[批量指南](batch-training-validation.md)。
+`validate_pretrained_finetune.sh` 支持 `--plots-only`、`--no-plots`、`--plot-window`、`--plot-output`、`--plot-pdf`，正常验证固定模型实体、严格核对权重并保存来源 manifest。两个验证脚本都支持 `--checkpoint latest|best|last`，不传保持原行为；所选 best/last 缺失不回退。单次显式选择与 `--tuned-pt` 互斥，并覆盖环境变量 `TUNED_PT`。`validate_all_pretrained_finetune.sh` 对匹配模型和配置的结果复用，部分失败通过 `--retry-partial` 写入独立恢复目录；默认串行，显式允许 auto 并发，使用 GPU 调度锁和每阶段显存检查。所有命令和限定见[批量指南](batch-training-validation.md)。
+
+### train_batch_lower_recovery.sh / .py
+
+七个动作共享时间预算的专用批量训练入口，默认从原始 base PT 分别做 transfer。shell 激活 `CONDA_SH` / `CONDA_ENV` 并设置离线变量，把全部参数传给 Python；不能把它的选项传给通用 `train_all_pretrained_finetune.sh`。
+
+参数为 `--gpu`、`--batch-root`、`--config-csv`、`--base-pt`、`--dataset-root`、`--budget-hours`、`--prepare-only`、`--check-only`、`--check-tasks`。后两种 only 模式互斥；`--check-tasks` 只限制 check-only 的 GPU 检查范围，准备阶段仍处理全部七个动作。每次要求新输出目录，失败后不会自动续跑。CSV 默认 12.5 小时、各 4000 次预算，保留该历史批次的达标/回撤早停设置，区别于新的 ACT0002 两份自适应配方。完整说明见[专用批量配方](pretrained-finetune.md#157-七任务共享总时间预算的专用配方)。
+
+### experiment_state.py 与 test_validate_all.py
+
+`experiment_state.py` 是集成脚本调用的来源记录工具，子命令为 `begin`、`finish`、`matches`、`outcome`、`train-request`、`train-marker`、`train-matches`、`relocate-links`；参数见命令行参考。它会读写 manifest / marker，日常优先运行集成入口，不手工伪造完成状态。
+
+`test_validate_all.py` 是使用临时实验、假 GPU 与假验证器的 CPU 回归测试，运行 `python projects/mimic-lite/scripts/test_validate_all.py`，不启动真实评测或训练。
 
 ### eval_training_control.py
 
@@ -90,7 +106,7 @@ python projects/mimic-lite/scripts/train.py \
 
 ### train-off_policy.py
 
-为 SAC、Fast SAC、Fast TD3 等带 replay buffer 的算法采样和训练，也读取 `cfg/train.yaml`，但要求选用相应的 off-policy 配方，例如根 README 列出的 `+exp=fast-sac/base`。关键采样参数是算法的 `collect_steps`，不同于 PPO 的 `train_every`。
+为 SAC、Fast SAC、Fast TD3 等带 replay buffer 的算法采样和训练，也读取 `cfg/train.yaml`，但要求选用相应的 off-policy 配方，例如 `cfg/exp/fast-sac/train.yaml` 对应的 `+exp=fast-sac/train`。关键采样参数是算法的 `collect_steps`，不同于 PPO 的 `train_every`。
 
 输出 checkpoint、配置和训练日志。它不是加载 PPO `.pt` 后继续训练的替代入口，不能为了更快而直接更换算法。当前单动作 PPO 微调不使用它。
 

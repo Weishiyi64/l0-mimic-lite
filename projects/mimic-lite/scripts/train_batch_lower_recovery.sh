@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Seven independent fine-tunes from the original pretrained model; 12.5 h total.
+set -euo pipefail
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
+set +u
+source "${CONDA_SH:-/home/luvbot/miniconda3/etc/profile.d/conda.sh}"
+conda activate "${CONDA_ENV:-active_adaption}"
+set -u
+cd "$ROOT"
+export PYTHONPATH="$ROOT/projects/mimic-lite:$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
+export MUJOCO_GL=egl
+exec python "$ROOT/projects/mimic-lite/scripts/train_batch_lower_recovery.py" "$@"

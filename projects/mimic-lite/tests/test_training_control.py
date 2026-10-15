@@ -8,7 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
@@ -79,6 +79,24 @@ class DecisionTests(unittest.TestCase):
             self.assertIsNone(decisions.update(report(), iteration, True)["reason"])
         self.assertEqual(decisions.update(report(), 300, True)["reason"], "target_met")
 
+    def test_target_stop_can_be_disabled_without_disabling_plateau(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False), report())
+        decisions.update(report(), 0, False)
+        for iteration in range(1, 5):
+            result = decisions.update(report(), iteration, True)
+            self.assertTrue(result["target_met"])
+            self.assertIsNone(result["reason"])
+        self.assertEqual(decisions.update(report(), 5, True)["reason"], "plateau")
+
+    def test_missing_target_switch_preserves_historical_behavior(self):
+        old = options(early_stop=True)
+        old.pop("stop_on_target")
+        decisions = ValidationDecisions(old, report())
+        decisions.update(report(), 0, False)
+        for iteration in range(1, 4):
+            result = decisions.update(report(), iteration, True)
+        self.assertEqual(result["reason"], "target_met")
+
     def test_plateau_does_not_claim_target_success(self):
         baseline = report(5.0)
         decisions = ValidationDecisions(options(early_stop=True), baseline)
@@ -104,6 +122,45 @@ class DecisionTests(unittest.TestCase):
                 candidate["clips"]["walk/one.npz"][key] *= 1.06
                 self.assertFalse(decisions.update(candidate, 100, True)["improved"])
 
+    def test_endpoint_rejected_progress_prevents_false_plateau_but_not_selection_guard(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False), report())
+        decisions.update(report(), 0, False)
+        for iteration in range(1, 9):
+            candidate = report(1.0 - .05 * iteration)
+            candidate["clips"]["walk/one.npz"]["hand_ori_mean_rad"] *= 1.2
+            result = decisions.update(candidate, iteration, iteration >= 3)
+            self.assertFalse(result["valid"])
+            self.assertFalse(result["endpoint_ok"])
+            self.assertFalse(result["improved"])
+            self.assertTrue(result["meaningful_improvement"])
+            self.assertEqual(result["stagnant_evals"], 0)
+            self.assertIsNone(result["reason"])
+        self.assertEqual(decisions.best_iteration, 0)
+        restored = ValidationDecisions(decisions.options, report())
+        restored.load_state_dict(deepcopy(decisions.state_dict()))
+        # Remaining at a lower but endpoint-invalid error really is a plateau.
+        for iteration in range(9, 14):
+            result = restored.update(candidate, iteration, True)
+        self.assertEqual(result["reason"], "plateau")
+        self.assertEqual(restored.best_iteration, 0)
+
+    def test_incomplete_episodes_cannot_reset_plateau_by_hiding_tracking_error(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False), report())
+        decisions.update(report(), 0, False)
+        for iteration in range(1, 6):
+            candidate = report(1.0 - .1 * iteration)
+            candidate["clips"]["walk/one.npz"]["completion_rate"] = .9
+            result = decisions.update(candidate, iteration, True)
+            self.assertFalse(result["meaningful_improvement"])
+        self.assertEqual(result["reason"], "plateau")
+
+    def test_disabling_target_stop_keeps_emergency_stop_before_maturity(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False), report())
+        decisions.update(report(), 0, False)
+        candidate = report(1.3)
+        self.assertIsNone(decisions.update(candidate, 1, False)["reason"])
+        self.assertEqual(decisions.update(candidate, 2, False)["reason"], "validation_regression")
+
     def test_safety_stop_does_not_wait_for_maturity(self):
         decisions = ValidationDecisions(options(early_stop=True), report())
         decisions.update(report(), 0, False)
@@ -111,6 +168,90 @@ class DecisionTests(unittest.TestCase):
         bad["clips"]["bow/two.npz"].update(completion_rate=.8, abnormal_termination_rate=.2)
         self.assertIsNone(decisions.update(bad, 100, False)["reason"])
         self.assertEqual(decisions.update(bad, 200, False)["reason"], "validation_regression")
+
+    def test_score_drawdown_can_recover_without_stopping_or_replacing_best(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
+                                               stop_on_score_regression=False), report())
+        decisions.update(report(), 0, False)
+        for iteration in range(1, 7):
+            # A lower mean must not hide a regressed motion in selection.
+            candidate = report(.1)
+            candidate["clips"]["walk/one.npz"] = report(1.3)["clips"]["walk/one.npz"]
+            result = decisions.update(candidate, iteration, False)
+            self.assertTrue(result["score_regressed"])
+            self.assertFalse(result["abnormal_regressed"])
+            self.assertFalse(result["improved"])
+            self.assertFalse(result["valid"])
+            self.assertIsNone(result["reason"])
+            self.assertEqual(decisions.bad_evals, 0)
+        self.assertEqual(decisions.best_iteration, 0)
+        self.assertTrue(decisions.update(report(.8), 7, False)["improved"])
+        self.assertEqual(decisions.best_iteration, 7)
+
+    def test_oscillation_does_not_reset_plateau_without_new_progress(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
+                                               stop_on_score_regression=False), report())
+        decisions.update(report(), 0, False)
+        for iteration, scale in enumerate((1.4, 1.1, 1.3, 1.0, 1.2), 1):
+            result = decisions.update(report(scale), iteration, True)
+            self.assertFalse(result["meaningful_improvement"])
+            self.assertEqual(result["stagnant_evals"], iteration)
+            self.assertEqual(result["reason"], "plateau" if iteration == 5 else None)
+        self.assertEqual(decisions.best_iteration, 0)
+
+    def test_new_progress_after_drawdown_resets_plateau(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
+                                               stop_on_score_regression=False), report())
+        decisions.update(report(), 0, False)
+        for iteration, scale in enumerate((1.4, 1.2, .98), 1):
+            result = decisions.update(report(scale), iteration, True)
+            self.assertIsNone(result["reason"])
+        self.assertTrue(result["meaningful_improvement"])
+        self.assertEqual(result["stagnant_evals"], 0)
+
+    def test_disabling_score_stop_preserves_abnormal_stop_before_and_after_maturity(self):
+        for eligible in (False, True):
+            with self.subTest(eligible=eligible):
+                decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
+                                                       stop_on_score_regression=False), report())
+                decisions.update(report(), 0, False)
+                # Ignored score regressions must not prime the abnormal streak.
+                decisions.update(report(1.4), 1, eligible)
+                bad = report(.9)
+                bad["clips"]["bow/two.npz"].update(completion_rate=.8, abnormal_termination_rate=.2)
+                first = decisions.update(bad, 2, eligible)
+                self.assertTrue(first["abnormal_regressed"])
+                self.assertFalse(first["score_regressed"])
+                self.assertIsNone(first["reason"])
+                self.assertEqual(decisions.update(bad, 3, eligible)["reason"], "validation_regression")
+
+    def test_plateau_progress_is_independent_of_best_per_motion_regression_guard(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
+                                               stop_on_score_regression=False), report())
+        decisions.update(report(), 0, False)
+        for iteration in range(1, 7):
+            candidate = report(.7 - .1 * iteration)
+            candidate["clips"]["walk/one.npz"] = report(1.3)["clips"]["walk/one.npz"]
+            result = decisions.update(candidate, iteration, True)
+            self.assertTrue(result["score_regressed"])
+            self.assertFalse(result["valid"])
+            self.assertFalse(result["improved"])
+            self.assertTrue(result["meaningful_improvement"])
+            self.assertEqual(result["stagnant_evals"], 0)
+            self.assertIsNone(result["reason"])
+        self.assertEqual(decisions.best_iteration, 0)
+        for iteration in range(7, 12):
+            result = decisions.update(candidate, iteration, True)
+        self.assertEqual(result["reason"], "plateau")
+        self.assertEqual(decisions.best_iteration, 0)
+
+    def test_missing_score_switch_preserves_historical_stopping(self):
+        old = options(early_stop=True)
+        old.pop("stop_on_score_regression")
+        decisions = ValidationDecisions(old, report())
+        decisions.update(report(), 0, False)
+        self.assertIsNone(decisions.update(report(1.3), 1, False)["reason"])
+        self.assertEqual(decisions.update(report(1.3), 2, False)["reason"], "validation_regression")
 
     def test_per_motion_regression_cannot_replace_safety_reference(self):
         decisions = ValidationDecisions(options(early_stop=True), report())
@@ -151,7 +292,9 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(restored.update(source, 200, True)["stagnant_evals"], 2)
 
     def test_invalid_options_rejected(self):
-        for changes in ({"early_stop": "false"}, {"eval_seeds": [42, 42]},
+        for changes in ({"early_stop": "false"}, {"stop_on_target": "false"},
+                        {"stop_on_target": 0}, {"stop_on_score_regression": "false"},
+                        {"stop_on_score_regression": 0}, {"eval_seeds": [42, 42]},
                         {"endpoint_regression_max": float("inf")},
                         {"distribution_ready_iter": -1}, {"eval_every_iters": 0}):
             with self.subTest(changes=changes), self.assertRaises((ValueError, TypeError)):
@@ -265,6 +408,58 @@ class FirstEpisodeTests(unittest.TestCase):
         self.assertAlmostEqual(result["progress"], .1)
         self.assertEqual(result["completion_rate"], 0.)
         self.assertEqual(result["unfinished_rate"], 1.)
+
+
+class WallTimeTests(unittest.TestCase):
+    def test_budget_validation_and_backward_compatible_default(self):
+        old = options()
+        old.pop('max_train_seconds')
+        validate_options(old)
+        for value in (0, 1, 0.5):
+            validate_options(options(max_train_seconds=value))
+        for value in (-1, True, '10', float('inf'), float('nan')):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_options(options(max_train_seconds=value))
+
+    def test_expired_budget_stops_without_starting_another_evaluation(self):
+        control = TrainingControl.__new__(TrainingControl)
+        control.options = options(max_train_seconds=10)
+        control.started_at = 100.0
+        control.stop_reason = control.error = None
+        control._bad_on_any_rank = lambda bad: bad
+        control._evaluate = Mock(side_effect=AssertionError('no evaluation after deadline'))
+        policy = torch.nn.Linear(2, 1)
+        with patch('mimic_lite_learning.training_control_runtime.time.monotonic', return_value=111):
+            metrics = control.after_update(policy, {}, 1, Mock())
+        self.assertEqual(control.stop_reason, 'time_budget')
+        self.assertEqual(metrics['early_stop/time_budget'], 1)
+        control._evaluate.assert_not_called()
+        with torch.no_grad():
+            policy.weight.fill_(float('nan'))
+        control.after_update(policy, {}, 2, Mock())
+        self.assertEqual(control.stop_reason, 'nonfinite')
+
+    def test_time_budget_publishes_evaluated_best_and_finite_last(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            control = TrainingControl.__new__(TrainingControl)
+            control.main, control.iteration, control.started_at = True, 51, 100.0
+            control.options = options(select_best=True, max_train_seconds=10)
+            control.stage_dir, control.directory = root, root / 'training_control'
+            control.best_checkpoint = root / 'checkpoint_best.pt'
+            control.best_checkpoint.write_text('evaluated at 50')
+            control.stop_reason, control.error, control.last_valid = 'time_budget', None, None
+            def save(policy, name):
+                path = root / (name + '.pt')
+                path.write_text('finite at 51')
+                return str(path)
+            with patch('mimic_lite_learning.training_control_runtime.time.monotonic', return_value=111):
+                control.finalize(Mock(), save)
+            status = json.loads((control.directory / 'status.json').read_text())
+            self.assertEqual(status['reason'], 'time_budget')
+            self.assertEqual(status['elapsed_train_seconds'], 11)
+            self.assertEqual((root / 'checkpoint_latest.pt').read_text(), 'evaluated at 50')
+            self.assertEqual((root / 'checkpoint_last.pt').read_text(), 'finite at 51')
 
 
 class CheckpointTests(unittest.TestCase):

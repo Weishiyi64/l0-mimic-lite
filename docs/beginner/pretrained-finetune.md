@@ -513,6 +513,7 @@ ACT-0002、ACT-0003 是已经完成训练验证的案例，不是脚本支持范
 | `--select-best` | `SELECT_BEST` | `false`；显式传 `true` 才在结束时把 latest 指向验证择优模型 |
 | `--control-config` | `CONTROL_CONFIG` | 空；可选的绝对 YAML 路径，覆盖评测频率、门槛和 patience 等参数 |
 | `--tuned-pt` | `TUNED_PT` | 验证专用，默认 `$EXP/train/checkpoint_latest.pt`；可指定任意已保存的 `checkpoint_*.pt` 实际路径 |
+| `--checkpoint latest\|best\|last` | 无 | 验证专用，显式选择 `$EXP/train/checkpoint_<类型>.pt`；覆盖环境变量 `TUNED_PT`，不能与 `--tuned-pt` 同时传入 |
 | `--conda-sh` | `CONDA_SH` | `/home/luvbot/miniconda3/etc/profile.d/conda.sh` |
 | `--conda-env` | `CONDA_ENV` | `active_adaption` |
 
@@ -534,19 +535,30 @@ bash projects/mimic-lite/scripts/train_pretrained_finetune.sh --exp "$EXP"
 bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh --exp "$EXP"
 ```
 
+验证训练控制器已经选出的最优模型，可加 `--checkpoint best`；`--checkpoint last` 验证最后训练状态。未传新参数时，原有 `--tuned-pt`、`TUNED_PT` 和默认 latest 的优先级保持不变。`best` 不重新计算评分，也不会在 best 缺失、空文件或链接失效时退回 latest。`--print-config` 仅打印选择，不检查文件存在性：
+
+```bash
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$EXP" --checkpoint best --print-config
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$EXP" --checkpoint best
+```
+
+`--exp` 仍须包含准备好的 `configs/`；只有 `train/cfg.yaml` 的 Hydra 直接训练目录不能直接运行完整验证。已有验证产物仍受覆盖保护，重复验证请使用新的验证目录或批量脚本的 `--retry-partial`。批量入口也接受相同的 `--checkpoint` 选项，按每个实验分别选择模型。
+
 选择其他已有动作，配置 800 次更新、1024 环境，并先检查最终参数：
 
 ```bash
 EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d)_ACT-0010_finetune"
 bash projects/mimic-lite/scripts/train_pretrained_finetune.sh \
   --task tracking-act-0010-l0 --exp "$EXP" \
-  --total-iters 100 --num-envs 1024 --capacity-num-envs 1024 \
+  --total-iters 800 --num-envs 1024 --capacity-num-envs 1024 \
   --checkpoint-interval 50 --gpu 0 --seed 42 --print-config
 
 # 去掉 --print-config 后执行训练。
 bash projects/mimic-lite/scripts/train_pretrained_finetune.sh \
-  --task tracking-act-0015-l0 --exp "$EXP" \
-  --total-iters 1200 --num-envs 1024 --capacity-num-envs 1024 \
+  --task tracking-act-0010-l0 --exp "$EXP" \
+  --total-iters 800 --num-envs 1024 --capacity-num-envs 1024 \
   --checkpoint-interval 50 --gpu 0 --seed 42
 bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
   --exp "$EXP" --gpu 0 --seed 42
@@ -810,28 +822,261 @@ bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh --exp "$EXP"
 
 ## 15 批量执行与模型来源
 
-`train_all_pretrained_finetune.sh` 默认依次训练七个现有 Task，4096 环境、1500 次更新，早停与择优均默认关闭；可显式传 `--early-stop`、`--select-best`、`--control-config`、`--total-iters` 和 `--num-envs`。保持原奖励调度时，1500 次预算只能进行择优及安全异常停止，不能触发最早 3700 次才解锁的平台期早停。
+### 15.1 输入与入口选择
 
-批量训练的 `.batch_train_success` 记录请求参数、输入/模型哈希、实际更新数、停止原因、选定迭代和 best/last/latest 关系。参数或来源改变时不会直接跳过旧实验。训练完成不等于动作质量达标；读取 `reason`、`target_met` 和实际验证证据。
+| 功能 | 入口（均位于 `projects/mimic-lite/scripts/`） | 必需输入 |
+| --- | --- | --- |
+| 七任务独立微调 | `train_all_pretrained_finetune.sh` | 基础 PT、动作数据目录、现有 Task YAML |
+| 已训练实验批量验证 | `validate_all_pretrained_finetune.sh` | 包含完整实验的父目录 |
+| 单实验验证、指定历史 PT、仅绘图 | `validate_pretrained_finetune.sh` | 一个实验目录；可显式指定 `--tuned-pt` |
+| 七任务共享总时间预算的下肢恢复配方 | `train_batch_lower_recovery.sh` | 基础 PT、动作数据和配方 CSV，见 15.7 |
 
-单次验证默认固定 `train/checkpoint_latest.pt` 当前指向的实体文件，评测、录像与导出使用同一个模型。`records/validation_manifest.json` 记录 base/tuned、motion、配置、执行代码、seed 和产物哈希；验证期间输入改变会报错。默认绘图生成 `analysis/model_selection.json`，开启控制的运行另有 `training_control_history.csv`、`selection_motion_metrics.csv` 和 `training_selection.png`，明确区分停止迭代与选定模型迭代。验证 `--tuned-pt` 指定的历史/last 模型时，绘图也使用同一来源。
+通用批量训练固定依次运行 `tracking-act-0002-l0`、`tracking-act-0003-l0`、`tracking-act-0004-respect-l0`、`tracking-act-0004-standup-l0`、`tracking-act-0010-l0`、`tracking-act-0015-l0`、`tracking-act-0023-l0`。数据根目录下需有对应 `ACT-xxxx/manifest.json` 和 Task 选择的 NPZ；两个 ACT0004 Task 使用同一数据目录中的不同动作。批量入口没有 `--task` / `--tasks` 参数，只训练一个动作时使用第 12 节的单任务入口。
 
-`validate_all_pretrained_finetune.sh` 仅复用匹配来源和产物的完整 manifest。旧结果没有来源记录，或模型/配置/seed/绘图条件改变时视为未验证完整的结果，使用 `--retry-partial` 写到新恢复目录并保留原产物。完全复用时不查询 GPU。默认 `--jobs 1`；显式 `--jobs auto --gpus 0,1` 才并发调度，具体参数、输出和恢复步骤见上述批量指南。
+每个 Task 都从同一个 `--base-pt` **独立 transfer 微调**，不接着前一个 Task 的模型训练。PT 需包含兼容的普通 PPO/L0 `policy` 和 `cfg`；网络、观测、执行器、奖励及优化配置由准备器结合源 PT 和 Task 生成。只有 PT 也可按第 13 节提取配置进行 resume，但这两个批量训练入口不提供 resume 功能。
 
-## 15 部署文件与rl_config文件生成
+以下命令在同一终端、仓库根目录运行。训练示例按需求择一执行；比较不同参数时为 `BATCH` 换一个新目录。
 
-参考文件各部分的含义与处理方式如下：
+```bash
+cd /home/luvbot/SC/l0_mimic-lite
+export ROOT="$PWD"
+source /home/luvbot/miniconda3/etc/profile.d/conda.sh
+conda activate active_adaption
+export MIMIC_LITE_PYTHON="$(command -v python)"
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
+
+BASE_PT="$ROOT/checkpoints/base_o47xcbco/checkpoint_10000.pt"
+DATASET_ROOT="$ROOT/dataset"
+BATCH="$ROOT/projects/mimic-lite/experiments/batch_$(date +%Y%m%d_%H%M%S)"
+```
+
+### 15.2 通用批量训练的参数与默认值
+
+| 参数 | 内置默认值 | 作用 |
+| --- | --- | --- |
+| `--base-pt PATH` | `<repo>/checkpoints/base_o47xcbco/checkpoint_10000.pt` | 七个任务共同的初始化模型；可用 `BASE_PT` 环境变量 |
+| `--dataset-root PATH` | `<repo>/dataset` | 数据根目录；环境变量为 `L0_DATASET_ROOT` |
+| `--batch-root PATH` | `<repo>/projects/mimic-lite/experiments/batch_<日期时间>_<pid>` | 每个 Task 写入其同名子目录；可用 `BATCH_ROOT` |
+| `--gpu ID` | `0` | 一张物理 GPU 的编号或 UUID；可用 `GPU_ID`，训练始终串行 |
+| `--seed N` | `42` | 各任务的训练种子；可用 `SEED` |
+| `--num-envs N` | `4096` | 每个任务正式训练的并行环境数 |
+| `--total-iters N` | `1500` | **每个任务**的最大优化更新数，不是七个任务合计，也不是小时数 |
+| `--early-stop true/false` | `false` | 启用整轮训练的早停；可用 `EARLY_STOP` |
+| `--select-best true/false` | `false` | 结束时将最佳有效评测模型发布为 latest；可用 `SELECT_BEST` |
+| `--control-config PATH` | 不传 | 覆盖 `training_control` 参数的 YAML；可用 `CONTROL_CONFIG` |
+| `--dry-run` | 不启用 | 检查基础输入并打印七条训练命令，不训练、不创建实验产物 |
+| `--retry-incomplete` | 不启用 | 归档未完成或来源不匹配的旧任务目录，再从基础 PT 重跑 |
+| `--continue-on-error` | 不启用 | 某任务失败后继续后续任务；默认立即停止，存在失败时最终仍返回非零 |
+
+CLI 优先于上述环境变量。**`--num-envs` 和 `--total-iters` 是例外：不传时固定使用 4096/1500，不继承 `TRAIN_NUM_ENVS` / `TOTAL_ITERS`。** 两个控制开关必须带 `true` 或 `false`，不能只写 `--early-stop`。
+
+每个任务内部依次执行准备、16 环境/2 更新 smoke、容量检查、正式训练及有限 checkpoint 检查。子脚本还接受以下环境变量：`CONDA_SH=/home/luvbot/miniconda3/etc/profile.d/conda.sh`、`CONDA_ENV=active_adaption`、`PREP_NUM_ENVS=256`、`CAPACITY_NUM_ENVS=256`、`CHECKPOINT_INTERVAL=100`。容量检查同样只运行 2 次更新；默认 256 环境不能证明正式 4096 环境可运行，可在命令前加 `CAPACITY_NUM_ENVS=4096` 检查正式规模。smoke 和容量检查默认关闭早停择优，启用控制的正式训练还需为独立评测留出显存。
+
+### 15.3 按训练功能使用
+
+先预览输入与命令，不占用 GPU：
+
+```bash
+bash projects/mimic-lite/scripts/train_all_pretrained_finetune.sh \
+  --batch-root "$BATCH" --base-pt "$BASE_PT" --dataset-root "$DATASET_ROOT" \
+  --gpu 0 --early-stop false --select-best false --dry-run
+```
+
+**普通批量微调：** 每项 4096 环境、1500 次更新，明确关闭两个控制开关。
+
+```bash
+bash projects/mimic-lite/scripts/train_all_pretrained_finetune.sh \
+  --batch-root "$BATCH" --base-pt "$BASE_PT" --dataset-root "$DATASET_ROOT" \
+  --gpu 0 --seed 42 --num-envs 4096 --total-iters 1500 \
+  --early-stop false --select-best false
+```
+
+**仅模型择优：** 保留 1500 次更新预算，增加独立评测，正常结束时 latest 选择 best；不因平台期或目标达标提前结束。
+
+```bash
+bash projects/mimic-lite/scripts/train_all_pretrained_finetune.sh \
+  --batch-root "$BATCH" --base-pt "$BASE_PT" --dataset-root "$DATASET_ROOT" \
+  --gpu 0 --num-envs 4096 --total-iters 1500 \
+  --early-stop false --select-best true
+```
+
+**早停加择优及自定义控制配置：** `--control-config` 只覆盖 `training_control`，不接受学习率、奖励、环境数等训练配置；文件中的启用开关也不会替代 CLI 开关。下面写出一份参数文件，其中数值采用 `cfg/train.yaml` 的通用基准值：
+
+```bash
+CONTROL="$ROOT/projects/mimic-lite/experiments/batch_control.yaml"
+mkdir -p "$(dirname "$CONTROL")"
+cat > "$CONTROL" <<'YAML'
+training_control:
+  eval_every_iters: 100
+  eval_num_envs: 64
+  eval_seeds: [42, 123, 2026]
+  eval_timeout_s: 1800
+  eval_min_free_gpu_mb: 4096
+  min_iters: 300
+  reward_settle_iters: 200
+  patience_evals: 5
+  target_consecutive_evals: 3
+  min_rel_improvement: 0.01
+  completion_rate_min: 0.98
+  abnormal_termination_rate_max: 0.02
+  endpoint_regression_max: 0.05
+  thresholds:
+    body_pos_mean_m: 0.015
+    joint_pos_mae_rad: 0.065
+    body_ori_mean_rad: 0.085
+    root_pos_mean_m: 0.060
+  motion_thresholds: {}
+  emergency:
+    abnormal_termination_rate: 0.10
+    relative_score_regression: 0.25
+    consecutive_evals: 2
+YAML
+
+CAPACITY_NUM_ENVS=4096 bash projects/mimic-lite/scripts/train_all_pretrained_finetune.sh \
+  --batch-root "$BATCH" --base-pt "$BASE_PT" --dataset-root "$DATASET_ROOT" \
+  --gpu 0 --num-envs 4096 --total-iters 4500 \
+  --early-stop true --select-best true --control-config "$CONTROL"
+```
+
+保持原奖励调度时，最后实际变化点为 3500，加 200 次稳定期，平台期/目标达标最早在累计第 **3700** 次后判定；只降低 `min_iters` 不能绕过此条件。因此 1500 次预算即使开启早停，也只能进行择优及相应安全异常停止。上面的 4500 次用于展示原调度下足够的判定窗口，**不是 12.5 小时配方**。若只需要早停、最终保留 last，可改为 `--early-stop true --select-best false`。
+
+未显式覆盖的控制参数可能从源 PT 的 `cfg` 继承，应核对生成配置和正式运行的 `train/cfg.yaml`。共享配置的 `motion_thresholds` 应为空或适用于所有任务；某个 ACT 的专用动作 ID 不能直接用于其他 Task，按动作分别设置阈值时使用单任务入口。阈值含义及完整参数见[早停指南](early-stopping-and-selection.md)。
+
+**失败后重跑：** 以下以普通批量微调示例为例；若原来启用了控制，需保留原命令的开关、配置文件及其他参数。匹配成功记录的任务会跳过，其余旧目录先归档为 `<task>.incomplete_<日期时间>_<pid>` 再重跑。
+
+```bash
+bash projects/mimic-lite/scripts/train_all_pretrained_finetune.sh \
+  --batch-root "$BATCH" --base-pt "$BASE_PT" --dataset-root "$DATASET_ROOT" \
+  --gpu 0 --seed 42 --num-envs 4096 --total-iters 1500 \
+  --early-stop false --select-best false --retry-incomplete --continue-on-error
+```
+
+`--retry-incomplete` 是重新微调，**不是从失败时的 PT resume**。如需接续某个 Task，按第 13 节指定实际 PT 和 `checkpoint_load_mode=resume`，写入新的实验目录。
+
+### 15.4 批量验证的输入与默认参数
+
+验证器递归查找 `--experiments-dir` 下的 `configs/preparation.json`。每个候选实验都需同时具备：
+
+```text
+<实验目录>/
+├── configs/preparation.json     # Task、动作数据来源
+├── configs/finetune.yaml        # 初始化模型等准备配置
+├── configs/evaluation.yaml      # 评测配置
+└── train/checkpoint_latest.pt   # 必须指向存在的实际 PT
+```
+
+配置引用的基础 PT、动作数据和资产也必须可读取；默认绘图还需要实际训练配置和日志。批量验证从每项实验配置读取 base，使用该实验的 latest 作为 tuned，并清除终端遗留的 `BASE_PT` / `TUNED_PT` / `PLOT_OUTPUT`，避免七个任务错误地使用同一个模型。它没有 `--base-pt` / `--tuned-pt` 参数；验证历史模型使用单次入口，见 15.6。
+
+| 参数 | 内置默认值 | 作用 |
+| --- | --- | --- |
+| `--experiments-dir DIR` | `<repo>/projects/mimic-lite/experiments` | 扫描范围；可用 `EXPERIMENTS_DIR`，通常显式指定一个 batch |
+| `--gpus LIST` / `--gpu ID` | `0` | 物理 GPU 编号或 UUID，多个用逗号分隔；可用 `GPUS` |
+| `--jobs 1/N/auto` | `1` | 全局并发验证数；`auto` 按显存估算，最多每卡 2 个、总共 4 个 |
+| `--min-free-gpu-mb N` | `4096` | 每个验证阶段要求的空闲显存，单位 MiB；批量入口不允许低于 4096 |
+| `--slot-mb N` | `8192` | 每个验证进程的准入显存估计，不是实际预留 |
+| `--reserve-mb N` | `4096` | 同卡增加进程前的余量；此值和 slot 均不得低于 min-free |
+| `--seed N` | `42` | 验证种子，参与结果复用判断；可用 `SEED` |
+| `--plot-window N` | `11` | 因果平滑窗口，单位为更新次数；可用 `PLOT_WINDOW` |
+| `--plot-pdf` | 不启用 | 在默认图片之外输出 PDF |
+| `--no-plots` | 不启用 | 跳过训练报告绘图，仍进行评测、录像、导出和 sim2sim |
+| `--retry-partial` | 不启用 | 为中断、来源不匹配或产物不完整的结果新建恢复目录并完整重验 |
+| `--fail-fast` | 不启用 | 首次失败后停止启动新任务，已经运行的任务完成；默认继续处理其余任务 |
+| `--dry-run` | 不启用 | 只列出实验分类，不查询 GPU、不创建验证产物 |
+
+### 15.5 按验证功能使用
+
+**预览并串行验证一批实验：** 可将 `BATCH` 设置为已有批量目录，先检查扫描结果，再执行正式验证。
+
+```bash
+BATCH="$ROOT/projects/mimic-lite/experiments/20261014_210122_batch_lower_recovery"
+bash projects/mimic-lite/scripts/validate_all_pretrained_finetune.sh \
+  --experiments-dir "$BATCH" --dry-run
+
+bash projects/mimic-lite/scripts/validate_all_pretrained_finetune.sh \
+  --experiments-dir "$BATCH" --gpus 0 --jobs 1 --seed 42
+```
+
+只有来源和产物均匹配的完整 manifest 才会复用；完全复用时不查询 GPU。有部分旧结果但未通过匹配检查的任务显示 `PARTIAL`，默认跳过并返回未解决状态，不会覆盖旧产物。
+
+**恢复部分验证、重验旧来源或新增 PDF：**
+
+```bash
+bash projects/mimic-lite/scripts/validate_all_pretrained_finetune.sh \
+  --experiments-dir "$BATCH" --gpus 0 --jobs 1 --seed 42 \
+  --retry-partial --plot-window 11 --plot-pdf
+```
+
+没有来源记录的历史结果，或模型、配置、seed、绘图条件变化，均不能直接复用。恢复结果写入 `$BATCH/.validate_all_recovery/<本次编号>/<原相对目录>/`，复制配置并引用原 `train/`，保留旧指标、视频和 bundle。该选项会完整重验，不只补缺失图片；已有恢复结果再次失败时也可使用同一选项重试。
+
+**多 GPU 并发验证：** 仅在机器确有 GPU 0、1 时使用以下示例；本机只有 GPU 0 时使用上面的串行命令。
+
+```bash
+bash projects/mimic-lite/scripts/validate_all_pretrained_finetune.sh \
+  --experiments-dir "$BATCH" --gpus 0,1 --jobs auto \
+  --min-free-gpu-mb 4096 --slot-mb 8192 --reserve-mb 4096 --retry-partial
+```
+
+仅指定多张卡不会开启并发，还需显式设置 `--jobs`。显存准入估计不保证实际峰值安全，每个阶段仍会执行空闲显存检查。调度结果和各任务日志写入 `$BATCH/.validate_all_runs/<本次编号>/summary.tsv` 与 `logs/`；汇总包含来源目录、实际输出目录、GPU、退出码和状态。
+
+### 15.6 模型来源、训练记录与仅绘图
+
+通用批量训练的 `<task>/.batch_train_success` 记录请求参数、输入/模型哈希、实际更新数、停止原因、选定迭代和 best/last/latest 关系；`records/training_outcome.json` 保存结果摘要。批量根目录的 `batch_events.tsv` 记录各任务事件，`logs/<task>.log` 和 `logs/<task>.request.json` 保存日志与请求。来源或请求参数变化时不会直接跳过旧实验。
+
+启用训练控制时，`train/training_control/status.json` 区分 `actual_updates`、`actual_iteration`、`best_iteration`、`last_iteration`、`reason` 和 `target_met`。结束时择优开启且存在有效 best，latest 指向 best；否则回退 last。**训练完成、选出 best、验证 manifest 为 complete，均不等于动作质量达标**，还需查看独立误差、终止原因和视频。
+
+单次验证默认固定 `train/checkpoint_latest.pt` 当前指向的实体文件，评测、录像、导出和绘图使用同一个模型。`records/validation_manifest.json` 记录 base/tuned、motion、配置、执行代码、seed 和产物哈希；验证期间输入改变会报错。保留 PT 时应复制链接指向的实际文件，不能只留下断开的 latest/best/last 符号链接。
+
+**只更新一个实验的训练报告，不执行 GPU 验证：**
+
+```bash
+EXP="$BATCH/tracking-act-0002-l0"
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$EXP" --plots-only --plot-window 11 --plot-pdf
+```
+
+**报告改为标记 last 模型：** 以下需要该运行实际生成过 `checkpoint_last.pt`；普通旧运行可改为一个存在的历史 PT。输出放到独立目录，保留默认 `analysis/` 报告。
+
+```bash
+bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
+  --exp "$EXP" --tuned-pt "$EXP/train/checkpoint_last.pt" \
+  --plots-only --plot-output "$EXP/analysis_last" --plot-window 11
+```
+
+`--plots-only` 只重绘曲线与模型标记，不重新评测该 PT。若要实际验证历史 `checkpoint_1000.pt` 或 last，使用第 12 节的独立验证目录流程并传 `--tuned-pt`；已有 GPU 验证产物不能原地覆盖。单次入口才支持 `--plots-only` / `--plot-output`，不要把它们传给批量验证脚本。
+
+默认报告包括 `analysis/model_selection.json`；有训练控制历史时另有 `training_control_history.csv`、`selection_motion_metrics.csv` 和 `training_selection.png`，明确区分停止迭代与选定迭代。原地重绘会改变图表哈希，可能使旧 manifest 不再匹配；不需要绘图时，在批量验证命令上使用 `--no-plots`，该选项也参与复用判断。
+
+### 15.7 七任务共享总时间预算的专用配方
+
+通用 `train_all_pretrained_finetune.sh` 没有 `--budget-hours` 或 `--config-csv`。本次约 12–13 小时、重新从原始 PT 微调七个动作的方案使用独立入口：
+
+```bash
+bash projects/mimic-lite/scripts/train_batch_lower_recovery.sh \
+  --gpu 0 --budget-hours 12.5 \
+  --base-pt "$BASE_PT" --dataset-root "$DATASET_ROOT" \
+  --config-csv "$ROOT/projects/mimic-lite/cfg/recipes/l0_batch_lower_recovery.csv"
+```
+
+其默认输入为原始 `checkpoint_10000.pt`、`<repo>/dataset`、上述 CSV 和 GPU 0；默认输出为 `experiments/<日期时间>_batch_lower_recovery/`。`--budget-hours` 默认读取 CSV 的 12.5 小时，七项共享，包含准备、预检查和训练中评估，最终验证/导出/sim2sim 另计。默认每项最多 4000 次更新，actor 学习率上限 `5e-6`、critic `1e-4`，开启早停择优，并调整下肢奖励与软限位；这些是**专用 CSV 配方**，不是通用批量脚本的默认值。提前停止节省的时间分给后续任务，到时在更新边界保存退出，不保证每项跑满或耗尽全部时间。
+
+只生成配置可附加 `--prepare-only`；只做两轮 smoke/容量及评测检查可附加 `--check-only`，二者互斥。每次必须使用新的 `--batch-root`，预检查目录不能直接用于正式启动，也不支持通用脚本的 `--retry-incomplete`。训练参数通过 CSV 的 `scope,parameter,value_json,reason` 配置；命令行只提供 GPU、路径、时间预算及检查模式等选项。输出包括根目录的 `budget_plan.csv`、`outcomes.json`，以及每项的 `training_config_resolved.csv`、`records/` 和标准 `configs/`、`train/`，训练完成后仍可使用 15.4–15.5 的批量验证入口。
+
+更多来源校验、恢复与调度细节见[批量训练、绘图与验证](batch-training-validation.md)。
+
+## 16 部署文件与rl_config文件生成
+
+当前 `build_monolithic_robot_policy.py` 生成配置的实际来源如下。此节末尾保留了历史本机参考文件的对比，不能把参考文件当成当前打包器的输入规范。
 
 | 配置字段 | 含义 | 当前模型的配置来源 |
 |---|---|---|
 | policy_type、policy_name、motion_name | 控制器类型及加载文件名 | 部署控制器约定 |
 | joint_order_isaac、joint_order_mj | 策略输出与机器人关节顺序 | policy.yaml，并核对 motion 的关节名称 |
-| kps、kds | 各关节 PD 增益 | 从 policy.yaml 按关节名展开 |
-| default_joint_angles | 动作偏移的基准姿态 | policy.yaml 的 default_joint_pos |
+| kps、kds | 各关节 PD 增益 | 打包器内固定的旧 PD 数组；验证流程与导出 YAML 逐关节核对，不会自动从 YAML 复制 |
+| default_joint_angles | 动作偏移的基准姿态 | 打包器内固定的 21 个零值，必须与实际模型一致 |
 | action_scale | 策略输出到关节角偏移的缩放 | policy.yaml 的 action_scale |
 | num_single_obs、frame_stack | 输入维度及历史组织方式 | 模型接口和部署适配器 |
 | command_config、observation_config | 输入字段、顺序及语义 | 训练观测配置和适配器 |
-| policy_frequency、lowlevel_frequency | 策略与底层控制频率 | 训练配置、实际控制器 |
+| policy_frequency、lowlevel_frequency | 策略与底层控制频率 | 打包器写入 50 / 500；500 是控制器配置值，不是 MJLab 的 200 Hz 物理频率 |
 
 参考文件的关节顺序与当前策略一致，但 PD 和 action scale 使用了三位小数近似值，生成时应读取实际导出值。当前默认关节角确实全部为零。
 
@@ -880,8 +1125,8 @@ frame_stack: [0, -1, -2, -3, -4, -8, -16]
 ```
 其中每帧 80 维，7 个指定历史帧组成 560 维输入；适配器再构造原策略所需的 399/240 维输入。当前适配器会把动作参考嵌入部署策略，更换 motion 后需要重新打包整套文件。
 
-你这个实验的 bundle/rl_config.yaml (projects/mimic-lite/experiments/batch_20261013_222313_3534567/tracking-act-0002-l0/bundle/rl_config.yaml) 已经存在，配套 bundle/policy.onnx 的实际接口也确实是 [1,560] → [1,21]。
+历史本机实验 `projects/mimic-lite/experiments/batch_20261013_222313_3534567/tracking-act-0002-l0/bundle/rl_config.yaml` 已生成，配套 `bundle/policy.onnx` 的实际接口为 `[1,560] → [1,21]`；这些实验产物不随 Git 分发。
 
 实际部署还有一个明确的兼容问题：本机 atom_ros2_deploy_baseline 的配置解析器 (/home/luvbot/SC/atom_ros2_deploy_baseline/legged_deploy/src/base/base_rl_controller.cpp:79)把 frame_stack 读取为整数，而当前打包器输出的是偏移列表。如果实机使用这份控制器，需要增加指定历史帧采样的支持；直接改成 frame_stack: 7，仍不等价于上述非连续历史采样。lowlevel_frequency: 500 也属于控制器配置，不能从 ONNX 推断。
 
-本次只读取了配置、模型结构和源码，未重新打包或运行推理、sim2sim。
+上述外部控制器兼容性属于历史源码审阅结论；外部控制器不在本仓库交付范围，本次文档核验未修改它，也未重新打包或运行 sim2sim。

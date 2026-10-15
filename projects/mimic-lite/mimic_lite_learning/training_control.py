@@ -104,8 +104,14 @@ def uses_random_upper(command) -> bool:
 
 
 def validate_options(options) -> None:
+    seconds = options.get("max_train_seconds", 0)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("max_train_seconds must be finite and nonnegative (0 disables it)")
     for key in ("early_stop", "select_best"):
         if not isinstance(options[key], bool):
+            raise ValueError(f"training_control.{key} must be true or false")
+    for key in ("stop_on_target", "stop_on_score_regression"):
+        if not isinstance(options.get(key, True), bool):
             raise ValueError(f"training_control.{key} must be true or false")
     for key in ("eval_every_iters", "eval_num_envs", "eval_timeout_s", "patience_evals",
                 "target_consecutive_evals", "eval_min_free_gpu_mb"):
@@ -201,43 +207,56 @@ class ValidationDecisions:
             target_met &= safe and all(row[key] <= limit for key, limit in thresholds.items())
             endpoint_ok &= all(row[key] <= max(reference["clips"][name][key], options["normalization_floor"]) *
                                (1 + options["endpoint_regression_max"]) for key in ENDPOINT_KEYS)
+        safe_panel = valid
         valid &= endpoint_ok
         target_met &= endpoint_ok
         emergency = options["emergency"]
-        bad = any(row["abnormal_termination_rate"] > emergency["abnormal_termination_rate"]
-                  for row in report["clips"].values())
+        abnormal_regressed = any(row["abnormal_termination_rate"] > emergency["abnormal_termination_rate"]
+                                 for row in report["clips"].values())
+        score_regressed = False
         if self.best_report is not None:
             best_scores = self.scores(self.best_report)
-            bad |= any(scores[name] > max(best_scores[name], options["normalization_floor"]) *
-                       (1 + emergency["relative_score_regression"]) for name in scores)
+            score_regressed = any(scores[name] > max(best_scores[name], options["normalization_floor"]) *
+                                  (1 + emergency["relative_score_regression"]) for name in scores)
+        bad = abnormal_regressed or score_regressed
         # Do not replace the safety reference with a candidate that hides a
         # severely regressed clip behind improvements on the other motions.
         valid &= not bad
         target_met &= not bad
         improved = valid and (self.best_score is None or score < self.best_score)
-        meaningful = valid and (self.anchor_score is None or score < self.anchor_score *
-                                (1 - options["min_rel_improvement"]))
+        # Plateau tracks its own historical progress, independently of whether
+        # selection rejects endpoint or per-motion score tradeoffs. Incomplete
+        # or unsafe episodes must still never count as tracking progress.
+        meaningful = safe_panel and (
+            self.anchor_score is None or score < self.anchor_score *
+            (1 - options["min_rel_improvement"]))
         if improved:
             self.best_score, self.best_report, self.best_iteration = score, report, iteration
+        if meaningful:
+            self.anchor_score = score
         if not eligible:
             self.stagnant_evals = self.target_evals = 0
-            self.anchor_score = self.best_score
         else:
             self.stagnant_evals = 0 if meaningful else self.stagnant_evals + 1
-            if meaningful:
-                self.anchor_score = score
             self.target_evals = self.target_evals + 1 if target_met else 0
-        self.bad_evals = self.bad_evals + 1 if bad else 0
+        # Keep candidate guards even when score drawdowns are allowed to recover.
+        # Abnormal terminations remain independent of maturity and this switch.
+        stop_bad = abnormal_regressed or (options.get("stop_on_score_regression", True) and score_regressed)
+        self.bad_evals = self.bad_evals + 1 if stop_bad else 0
         reason = None
         if options["early_stop"]:
             if self.bad_evals >= emergency["consecutive_evals"]:
                 reason = "validation_regression"
-            elif eligible and self.target_evals >= options["target_consecutive_evals"] and self.stagnant_evals >= options["target_consecutive_evals"]:
+            elif (options.get("stop_on_target", True) and eligible and
+                  self.target_evals >= options["target_consecutive_evals"] and
+                  self.stagnant_evals >= options["target_consecutive_evals"]):
                 reason = "target_met"
             elif eligible and self.stagnant_evals >= options["patience_evals"]:
                 reason = "plateau"
         return {"iteration": iteration, "score": score, "motion_scores": scores,
                 "valid": bool(valid), "target_met": bool(target_met), "eligible": eligible,
+                "endpoint_ok": bool(endpoint_ok), "meaningful_improvement": bool(meaningful),
+                "score_regressed": bool(score_regressed), "abnormal_regressed": bool(abnormal_regressed),
                 "improved": bool(improved), "reason": reason,
                 "stagnant_evals": self.stagnant_evals, "target_evals": self.target_evals}
 

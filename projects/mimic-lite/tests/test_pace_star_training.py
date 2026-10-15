@@ -170,6 +170,29 @@ class PaceStarTrainingTests(unittest.TestCase):
 
         self.assertFalse(policy._should_early_stop_kl(1.0))
 
+    def test_conservative_continuation_kl_band_and_lr_bounds(self):
+        policy = self._policy(
+            adaptive_lr_min=1.0e-6,
+            adaptive_lr_max=1.0e-5,
+            kl_early_stop_multiplier=2.0,
+        )
+        object.__setattr__(policy, "desired_kl", 1.5e-3)
+        object.__setattr__(policy, "lr_policy", 5.0e-6)
+        optimizer = torch.optim.Adam([torch.nn.Parameter(torch.zeros(()))], lr=policy.lr_policy)
+        object.__setattr__(policy, "opt_policy", optimizer)
+        for kl in (7.5e-4, 1.5e-3, 3.0e-3):
+            policy._adapt_policy_lr(kl)
+            self.assertEqual(policy.lr_policy, 5.0e-6)
+            self.assertFalse(policy._should_early_stop_kl(kl))
+        for _ in range(20):
+            policy._adapt_policy_lr(5.0e-4)
+        self.assertEqual(policy.lr_policy, 1.0e-5)
+        for _ in range(20):
+            policy._adapt_policy_lr(4.0e-3)
+        self.assertEqual(policy.lr_policy, 1.0e-6)
+        self.assertEqual(optimizer.param_groups[0]["lr"], 1.0e-6)
+        self.assertTrue(policy._should_early_stop_kl(4.0e-3))
+
     def test_rollout_max_kl_dominates_low_opening_minibatch(self):
         policy = self._policy(
             adaptive_lr_min=1.0e-7,

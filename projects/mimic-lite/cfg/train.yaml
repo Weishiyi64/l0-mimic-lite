@@ -48,17 +48,20 @@ tensorboard:
 training_control:
   early_stop: false
   select_best: false
+  stop_on_target: true  # false keeps target metrics but disables target_met stopping.
+  stop_on_score_regression: true  # false keeps selection guards and abnormal-termination stopping.
   eval_every_iters: 100
   eval_num_envs: 64
   eval_seeds: [42, 123, 2026]
   eval_timeout_s: 1800
   eval_min_free_gpu_mb: 4096  # Additional headroom while training env remains alive.
+  max_train_seconds: 0  # 0 disables the wall-time budget; stop at an update boundary.
   min_iters: 300
   reward_settle_iters: 200
   random_curriculum_settle_iters: 200
   # Required for early stopping with PACE/STAR or another changing distribution.
   distribution_ready_iter: null
-  patience_evals: 5
+  patience_evals: 5  # Core progress; endpoint rejection alone is not stagnation.
   target_consecutive_evals: 3
   min_rel_improvement: 0.01
   completion_rate_min: 0.98

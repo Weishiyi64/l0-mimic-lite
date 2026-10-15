@@ -49,7 +49,8 @@ TRAIN_NUM_ENVS=4096, TOTAL_ITERS=1500 are the defaults. All other training
 settings come from train_pretrained_finetune.sh and source checkpoint.
 Use CONDA_SH, CONDA_ENV, CAPACITY_NUM_ENVS, CHECKPOINT_INTERVAL, etc. to
 apply the existing integrated script's optional environment overrides.
-Reusing --batch-root skips tasks with a successful completion marker.
+Reusing --batch-root skips tasks only when their completion marker, request,
+source hashes and checkpoint files still match.
 EOF
 }
 

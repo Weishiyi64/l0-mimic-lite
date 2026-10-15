@@ -12,7 +12,7 @@ CLI options override environment variables; otherwise built-in defaults apply.
   --gpu ID                    GPU_ID=0 (one physical GPU index or UUID)
   --seed N                    SEED=42
   --conda-sh PATH              CONDA_SH=/home/luvbot/miniconda3/etc/profile.d/conda.sh
-  --conda-env train             CONDA_ENV=active_adaption
+  --conda-env NAME             CONDA_ENV=active_adaption
   --total-iters N             TOTAL_ITERS=500 (optimizer updates)
   --num-envs N                TRAIN_NUM_ENVS=4096
   --prep-num-envs N           PREP_NUM_ENVS=256

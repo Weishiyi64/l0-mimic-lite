@@ -23,6 +23,7 @@ SKIP_PLOTS=false
 SEED="${SEED:-42}"
 PLOT_WINDOW="${PLOT_WINDOW:-11}"
 PLOT_PDF=false
+CHECKPOINT_KIND=latest
 STATE_PYTHON="${MIMIC_LITE_PYTHON:-python3}"
 STATE_TOOL="$SCRIPT_DIR/experiment_state.py"
 
@@ -46,11 +47,12 @@ Usage:
   --seed N                Default 42; included in reuse identity
   --plot-window N         Default 11; included in reuse identity
   --plot-pdf              Also render PDFs
+  --checkpoint KIND       latest (default), best, or last; no fallback if missing
   --dry-run               List selection/results/commands; do not use GPU or modify files
   -h, --help              Show help
 
 Eligible experiments need configs/preparation.json, configs/finetune.yaml,
-configs/evaluation.yaml and train/checkpoint_latest.pt.  Successful experiments
+configs/evaluation.yaml and train/checkpoint_<kind>.pt (default latest). Successful experiments
 are skipped; partially validated experiments are skipped unless --retry-partial.
 
 A 4096 MiB preflight check does NOT guarantee peak-memory safety.  --jobs auto
@@ -72,7 +74,7 @@ while (( $# )); do
     --fail-fast) FAIL_FAST=true; shift ;;
     --no-plots) SKIP_PLOTS=true; shift ;;
     --plot-pdf) PLOT_PDF=true; shift ;;
-    --experiments-dir|--gpus|--gpu|--jobs|--min-free-gpu-mb|--slot-mb|--reserve-mb|--seed|--plot-window)
+    --experiments-dir|--gpus|--gpu|--jobs|--min-free-gpu-mb|--slot-mb|--reserve-mb|--seed|--plot-window|--checkpoint)
       need_value "$@"
       case "$1" in
         --experiments-dir) EXP_ROOT="$2" ;;
@@ -83,11 +85,16 @@ while (( $# )); do
         --reserve-mb) RESERVE_MB="$2" ;;
         --seed) SEED="$2" ;;
         --plot-window) PLOT_WINDOW="$2" ;;
+        --checkpoint) CHECKPOINT_KIND="$2" ;;
       esac
       shift 2 ;;
     *) fail "Unknown option: $1 (try --help)" ;;
   esac
 done
+case "$CHECKPOINT_KIND" in
+  latest|best|last) ;;
+  *) fail '--checkpoint must be latest, best, or last' ;;
+esac
 is_uint "$SEED" || fail "--seed must be nonnegative"
 is_uint "$PLOT_WINDOW" && (( 10#$PLOT_WINDOW > 0 )) || fail "--plot-window must be positive"
 [[ "$JOBS" == auto ]] || { is_uint "$JOBS" && (( 10#$JOBS > 0 )); } || fail "--jobs must be auto or a positive integer"
@@ -127,6 +134,7 @@ fi
 validation_complete() {
   local ex="$1" source="${2:-$1}"
   local -a options=(--exp "$ex" --source "$source" --seed "$SEED" --plot-window "$PLOT_WINDOW")
+  if [[ "$CHECKPOINT_KIND" != latest ]]; then options+=(--checkpoint "$CHECKPOINT_KIND"); fi
   if "$SKIP_PLOTS"; then options+=(--no-plots); fi
   if "$PLOT_PDF"; then options+=(--plot-pdf); fi
   "$STATE_PYTHON" "$STATE_TOOL" matches "${options[@]}"
@@ -161,8 +169,8 @@ invalid=0; complete=0; partial=0
 while IFS= read -r -d '' prep; do
   ex="${prep%/configs/preparation.json}"
   if [[ ! -s "$ex/configs/finetune.yaml" || ! -s "$ex/configs/evaluation.yaml" ||
-        ! -s "$ex/train/checkpoint_latest.pt" ]]; then
-    printf '[INVALID] %s (missing config or tuned PT)\n' "$ex" >&2
+        ! -s "$ex/train/checkpoint_${CHECKPOINT_KIND}.pt" ]]; then
+    printf '[INVALID] %s (missing config or train/checkpoint_%s.pt)\n' "$ex" "$CHECKPOINT_KIND" >&2
     invalid=$((invalid+1)); continue
   fi
   if ! task="$(read_task "$prep")"; then
@@ -202,6 +210,9 @@ if "$DRY_RUN"; then
     state="${CLASSIFICATIONS[$k]}"
     if [[ "$state" == PARTIAL ]] && "$RETRY_PARTIAL"; then state=RETRY_PARTIAL; fi
     printf '[%-13s] %-30s %s\n' "$state" "${TASKS[$k]}" "${EXPS[$k]}"
+    if [[ "$CHECKPOINT_KIND" != latest ]]; then
+      printf '  checkpoint: %s\n' "${EXPS[$k]}/train/checkpoint_${CHECKPOINT_KIND}.pt"
+    fi
   done
   exit 0
 fi
@@ -313,6 +324,7 @@ start_job() {
   logfile="$RUN_DIR/logs/${index}_$(basename "$src").log"
   local -a flags=()
   flags+=(--seed "$SEED" --plot-window "$PLOT_WINDOW")
+  if [[ "$CHECKPOINT_KIND" != latest ]]; then flags+=(--checkpoint "$CHECKPOINT_KIND"); fi
   if "$SKIP_PLOTS"; then flags+=(--no-plots); fi
   if "$PLOT_PDF"; then flags+=(--plot-pdf); fi
   printf '[START] %-30s GPU=%s %s\n' "$task" "${GPU_IDS[$gi]}" "$target"

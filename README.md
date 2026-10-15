@@ -13,6 +13,8 @@
 - [环境安装包索引与版本审计](docs/beginner/local-mjlab/README.md)：安装脚本用途、约束版本及迁移说明。
 - [项目工作流与当前文件定位](docs/beginner/project-review.md)：入口、阶段选择、已有文件和前置条件。
 - [各脚本功能与接口说明](docs/beginner/scripts-guide.md)：逐项解释数据、训练、评测、部署及历史实验脚本。
+- [命令行参数完整参考](docs/beginner/cli-reference.md)：入口、实际帮助输出、Python 参数默认值及 Hydra 配置查询方式。
+- [交付范围与核验记录](docs/beginner/delivery-check.md)：仓库内容、外部数据/模型依赖、检查命令和验证边界。
 - [Dataset 各动作的任务 YAML](docs/beginner/action-tasks.md)：7 条动作的 Task 命名、继承关系与单文件选择。
 - [预训练模型微调完整流程](docs/beginner/pretrained-finetune.md)：集成数据检查、训练、TensorBoard、前后评测、导出、打包及交互式 sim2sim；ACT-0002、ACT-0003 已完成训练验证。
 - [可选早停、择优与冒烟检查](docs/beginner/early-stopping-and-selection.md)：默认关闭，覆盖当前 Task 全部训练动作；统一 latest 模型入口、严格加载和历史模型恢复。
@@ -60,13 +62,13 @@ Stage 2.5 和 Stage 3 是从 Stage 2 出发的不同分支，**不要求先 2.5 
 需要 NVIDIA 驱动、Docker，以及能使用 `--device nvidia.com/gpu=0` 的 NVIDIA Container Toolkit/CDI 配置。每次 GPU 作业前检查 `nvidia-smi`，选择没有其他计算任务的 GPU。
 
 ```bash
-git clone --branch delvel-sc git@github.com:luvbotics/l0_mimic-lite.git
+git clone --branch delvel-sc https://github.com/NewYeYeah/l0-mimic-lite-maintenance.git l0_mimic-lite
 cd l0_mimic-lite
 git rev-parse HEAD
 nvidia-smi
 ```
 
-推荐镜像为 `l0-mimic-lite-mjlab:2.3.2`。已有镜像可直接启动；有归档时先执行 `docker load -i /path/to/image.tar`。自己构建需要名为 `isaaclab:2.3.2` 的基础镜像，或原环境基础镜像归档：
+这是私人维护仓库，克隆需要仓库访问权限；原始上游为 `luvbotics/l0_mimic-lite`。新机器可按[当前 Docker 安装指南](docs/beginner/docker环境构建文档.md)从公开 CUDA 镜像构建。下文的 `docker/mjlab/build.sh` 是另一条历史环境构建路径：镜像名默认 `l0-mimic-lite-mjlab:2.3.2`，需要名为 `isaaclab:2.3.2` 的基础镜像，或原环境基础镜像归档；已有镜像也可直接启动：
 
 ```bash
 TAR_PATH=/absolute/path/to/isaaclab-2.3.2.tar bash docker/mjlab/build.sh
@@ -119,7 +121,7 @@ python -m pip freeze > "$EXP/records/python_packages.txt"
 
 ### 3.1 转换为 50 fps NPZ
 
-转换器针对**已按 L0 骨架导出的 Blender BVH**：单位为米、Z 轴向上；`__0` 为静止单位根节点，`base` 为浮动基座；存在与模型一致的 21 个关节节点。位置通道已经包含 `OFFSET`，非基座节点不应带额外平移动画，旋转按通道顺序解释。普通人体 BVH 应先做机器人重定向。
+转换器针对**已按 L0 骨架导出的 Blender BVH**：单位为米、Z 轴向上；`base` 为浮动基座，可直接作为根节点，也可位于静止单位根节点 `__0` 下；存在与模型一致的 21 个关节节点。已知拼写 `left_eblow_roll_joint` 按名称映射为 `left_elbow_roll_joint` 并写入报告，两种拼写同时出现时拒绝转换。位置通道已经包含 `OFFSET`，非基座节点不应带额外平移动画，旋转按通道顺序解释。普通人体 BVH 应先做机器人重定向。
 
 ```bash
 python projects/mimic-lite/scripts/convert_l0_bvh_to_npz.py \

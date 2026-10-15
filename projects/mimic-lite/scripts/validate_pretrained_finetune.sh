@@ -7,14 +7,16 @@ Usage: bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh [options
 CLI options override environment variables; otherwise built-in defaults apply.
   --task TASK                 TASK=tracking-act-0003-l0 (default EXP selection only)
   --dataset-root PATH         L0_DATASET_ROOT=<repo>/dataset
-  --base-pt PATH              BASE_PT=<repo>/checkpoints/base_o47xcbco/checkpoint_10000.pt
+  --base-pt PATH              BASE_PT; otherwise initialization PT from configs/finetune.yaml
   --exp PATH                  EXP=<repo>/projects/mimic-lite/experiments/<date>_<task>_finetune
   --gpu ID                    GPU_ID=0 (one physical GPU index or UUID)
   --min-free-gpu-mb N          MIN_FREE_GPU_MB=4096 (MiB required before each GPU stage)
   --seed N                    SEED=42
   --conda-sh PATH              CONDA_SH=/home/luvbot/miniconda3/etc/profile.d/conda.sh
-  --conda-env validate             CONDA_ENV=active_adaption
+  --conda-env NAME             CONDA_ENV=active_adaption
   --tuned-pt PATH              TUNED_PT=$EXP/train/checkpoint_latest.pt
+  --checkpoint latest|best|last  Select EXP/train/checkpoint_<kind>.pt;
+                               overrides TUNED_PT env, exclusive with --tuned-pt
   --print-config              Print selected settings without activation or launch
   --plots-only                Create CSV and figures without GPU validation
   --no-plots                  Skip training report generation
@@ -29,6 +31,8 @@ PRINT_CONFIG=false
 PLOTS_ONLY=false
 SKIP_PLOTS=false
 PLOT_PDF=false
+CHECKPOINT_KIND=""
+TUNED_PT_CLI=false
 export PLOT_WINDOW="${PLOT_WINDOW:-11}" PLOT_OUTPUT="${PLOT_OUTPUT:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -46,7 +50,8 @@ while [[ $# -gt 0 ]]; do
     --seed) setting=SEED ;;
     --conda-sh) setting=CONDA_SH ;;
     --conda-env) setting=CONDA_ENV ;;
-    --tuned-pt) setting=TUNED_PT ;;
+    --tuned-pt) setting=TUNED_PT; TUNED_PT_CLI=true ;;
+    --checkpoint) setting=CHECKPOINT_KIND ;;
     --plot-window) setting=PLOT_WINDOW ;;
     --plot-output) setting=PLOT_OUTPUT ;;
     *) echo "Unknown option: $1; use --help." >&2; exit 2 ;;
@@ -58,6 +63,15 @@ while [[ $# -gt 0 ]]; do
   export "$setting"
   shift 2
 done
+if [[ -n "$CHECKPOINT_KIND" ]]; then
+  case "$CHECKPOINT_KIND" in
+    latest|best|last) ;;
+    *) echo '--checkpoint must be latest, best, or last.' >&2; exit 2 ;;
+  esac
+  if "$TUNED_PT_CLI"; then
+    echo 'Cannot combine --checkpoint with --tuned-pt.' >&2; exit 2
+  fi
+fi
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 cd "$ROOT"
 # Edit these defaults here or override them with environment variables / CLI.
@@ -78,12 +92,20 @@ export CFG="$EXP/configs"
 [[ "$MIN_FREE_GPU_MB" =~ ^[1-9][0-9]*$ ]] || {
   echo 'MIN_FREE_GPU_MB must be a positive integer in MiB.' >&2; exit 2;
 }
-export TUNED_PT="${TUNED_PT:-$EXP/train/checkpoint_latest.pt}"
+if [[ -n "$CHECKPOINT_KIND" ]]; then
+  export TUNED_PT="$EXP/train/checkpoint_${CHECKPOINT_KIND}.pt"
+else
+  export TUNED_PT="${TUNED_PT:-$EXP/train/checkpoint_latest.pt}"
+fi
 if "$PRINT_CONFIG"; then
   for setting in TASK L0_DATASET_ROOT BASE_PT EXP GPU_ID MIN_FREE_GPU_MB SEED TUNED_PT PLOT_WINDOW PLOT_OUTPUT; do
     printf '%s=%q\n' "$setting" "${!setting}"
   done
   exit 0
+fi
+if [[ -n "$CHECKPOINT_KIND" && ! -s "$TUNED_PT" ]]; then
+  echo "Selected checkpoint is missing or empty: $TUNED_PT (no fallback)." >&2
+  exit 2
 fi
 # L0_TB_PLOT_HOOK_V1: CPU-only report mode bypasses GPU preflight.
 if "$PLOTS_ONLY"; then

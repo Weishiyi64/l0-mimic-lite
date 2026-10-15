@@ -31,7 +31,7 @@ def fixture():
     validator.write_text('''#!/usr/bin/env bash
 # Supports --no-plots
 set -Eeuo pipefail
-EXP=""; GPU=""; MIN=""; SEED=42; WINDOW=11; PLOTS=true; PDF=false
+EXP=""; GPU=""; MIN=""; SEED=42; WINDOW=11; PLOTS=true; PDF=false; CHECKPOINT=latest
 while (( $# )); do
   case "$1" in
    --exp) EXP="$2"; shift 2;;
@@ -41,6 +41,7 @@ while (( $# )); do
    --seed) SEED="$2"; shift 2;;
    --plot-window) WINDOW="$2"; shift 2;;
    --plot-pdf) PDF=true; shift;;
+   --checkpoint) CHECKPOINT="$2"; shift 2;;
    *) echo "BAD ARG $1" >&2; exit 7;;
   esac
 done
@@ -48,6 +49,7 @@ done
 if [[ -f "$EXP/force_fail" ]]; then echo forced_error; exit 14; fi
 mkdir -p "$EXP/evaluation" "$EXP/bundle" "$EXP/records" "$EXP/videos"
 state_args=(--exp "$EXP" --seed "$SEED" --plot-window "$WINDOW")
+if [[ "$CHECKPOINT" != latest ]]; then state_args+=(--checkpoint "$CHECKPOINT"); fi
 if ! "$PLOTS"; then state_args+=(--no-plots); fi
 if "$PDF"; then state_args+=(--plot-pdf); fi
 python3 "$(dirname "$0")/experiment_state.py" begin "${state_args[@]}"
@@ -254,6 +256,77 @@ def test_invalid_cli():
         assert res.returncode==2
         res=cmd(s,r,e,'--slot-mb','1024',ok=False)
         assert res.returncode==2
+        res=cmd(s,r,e,'--checkpoint','unknown',ok=False)
+        assert res.returncode==2
+        res=cmd(s,r,e,'--checkpoint',ok=False)
+        assert res.returncode==2
+
+
+def test_selected_checkpoint_required_without_latest_fallback():
+    t,s,r,e=fixture()
+    with t:
+        x=add(r,'best only',valid=False)
+        (x/'train/checkpoint_best.pt').write_text('best')
+        e['FAKE_GPU_FORBIDDEN']='1'
+        res=cmd(s,r,e,'--checkpoint','best','--dry-run')
+        assert 'PENDING' in res.stdout and 'checkpoint_best.pt' in res.stdout,res.stdout
+        assert not (r/'.validate_all_runs').exists()
+        assert cmd(s,r,e,'--dry-run',ok=False).returncode==2
+        (x/'train/checkpoint_latest.pt').write_text('latest')
+        (x/'train/checkpoint_best.pt').unlink()
+        (x/'train/checkpoint_best.pt').symlink_to('missing.pt')
+        res=cmd(s,r,e,'--checkpoint','best','--dry-run',ok=False)
+        assert res.returncode==2 and 'checkpoint_best.pt' in res.stderr,res.stderr
+
+
+def test_best_selection_recovery_and_reuse_track_selected_model():
+    t,s,r,e=fixture()
+    with t:
+        x=add(r,'batch/action with spaces')
+        best=x/'train/checkpoint_best_100.pt'; best.write_text('best model')
+        (x/'train/checkpoint_best.pt').symlink_to(best.name)
+        cmd(s,r,e)
+        assert 'COMPLETE' in cmd(s,r,e,'--dry-run').stdout
+        assert 'PARTIAL' in cmd(s,r,e,'--checkpoint','best','--dry-run').stdout
+        res=cmd(s,r,e,'--checkpoint','best','--retry-partial')
+        assert 'PASSED=1' in res.stdout,(res.stdout,res.stderr)
+        recovery=Path((x/'records/.validate_all_recovery_path').read_text().strip())
+        manifest=json.loads((recovery/'records/validation_manifest.json').read_text())
+        assert manifest['inputs']['files']['tuned_checkpoint']['path']==str(best.resolve())
+        e['FAKE_GPU_FORBIDDEN']='1'
+        assert 'skipped=1' in cmd(s,r,e,'--checkpoint','best').stdout
+        (x/'train/checkpoint_latest.pt').write_text('new latest model')
+        assert 'RECOVERED' in cmd(s,r,e,'--checkpoint','best','--dry-run').stdout
+        newer=x/'train/checkpoint_best_200.pt'; newer.write_text('new best model')
+        (x/'train/checkpoint_best.pt').unlink()
+        (x/'train/checkpoint_best.pt').symlink_to(newer.name)
+        assert 'PARTIAL' in cmd(s,r,e,'--checkpoint','best','--dry-run').stdout
+
+
+def test_last_selection_passes_to_validator_and_manifest():
+    t,s,r,e=fixture()
+    with t:
+        x=add(r,'last')
+        last=x/'train/checkpoint_last.pt'; last.write_text('last model')
+        res=cmd(s,r,e,'--checkpoint','last')
+        assert 'PASSED=1' in res.stdout,(res.stdout,res.stderr)
+        manifest=json.loads((x/'records/validation_manifest.json').read_text())
+        assert manifest['inputs']['files']['tuned_checkpoint']['path']==str(last.resolve())
+        assert 'COMPLETE' in cmd(s,r,e,'--checkpoint','last','--dry-run').stdout
+        assert 'PARTIAL' in cmd(s,r,e,'--dry-run').stdout
+
+
+def test_latest_alias_to_best_reuses_same_validation():
+    t,s,r,e=fixture()
+    with t:
+        x=add(r,'same selected model')
+        best=x/'train/checkpoint_best_100.pt'; best.write_text('best model')
+        (x/'train/checkpoint_best.pt').symlink_to(best.name)
+        (x/'train/checkpoint_latest.pt').unlink()
+        (x/'train/checkpoint_latest.pt').symlink_to(best.name)
+        cmd(s,r,e)
+        e['FAKE_GPU_FORBIDDEN']='1'
+        assert 'skipped=1' in cmd(s,r,e,'--checkpoint','best').stdout
 
 
 def test_changed_model_and_config_cannot_reuse_old_results():
@@ -312,6 +385,10 @@ if __name__=='__main__':
     tests=[test_dryrun,test_serial_and_skip,test_auto_multi_gpu_and_one_gpu,
            test_two_gpus,test_interrupt_kills_worker_group,test_low_vram_gates,
            test_partial_retry,test_fail_continue_and_failfast,test_invalid_cli,
+           test_selected_checkpoint_required_without_latest_fallback,
+           test_best_selection_recovery_and_reuse_track_selected_model,
+           test_last_selection_passes_to_validator_and_manifest,
+           test_latest_alias_to_best_reuses_same_validation,
            test_changed_model_and_config_cannot_reuse_old_results,
            test_missing_manifest_and_mutated_output_are_rejected,
            test_seed_and_plot_options_invalidate_reuse,

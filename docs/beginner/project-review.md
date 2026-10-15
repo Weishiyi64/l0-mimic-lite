@@ -6,11 +6,11 @@
 
 本次工作流定位以根目录 [README](../../README.md) 为文档依据，以实际 [scripts](../../projects/mimic-lite/scripts/) 和 [cfg](../../projects/mimic-lite/cfg/) 的接口为准。仓库运行规则见根目录 [AGENTS.md](../../AGENTS.md)。未将旧的专题说明或 `scripts/stage25/README.md` 当作流程依据。
 
-先读[脚本说明](scripts-guide.md)和[动作任务映射](action-tasks.md)，再按[ACT-0002 微调流程](pretrained-finetune.md)执行。命令中的路径均从仓库根目录解释；Hydra 启动后可能切换工作目录，因此数据和 checkpoint 使用绝对路径。
+先读[脚本说明](scripts-guide.md)、[完整参数参考](cli-reference.md)和[动作任务映射](action-tasks.md)，再按[ACT-0002 微调流程](pretrained-finetune.md)执行。命令中的路径均从仓库根目录解释；Hydra 启动后可能切换工作目录，因此数据和 checkpoint 使用绝对路径。当前代码、资产依赖与验证边界见[交付核验](delivery-check.md)。
 
 ## 当前文件位置
 
-2026 年 10 月 12 日在当前工作区观察到：
+以下是 2026 年 10 月 12 日的本机文件快照，不是干净克隆附带的文件清单；数据可由使用者更新，当前验证范围见文末：
 
 | 项目 | 位置与用途 |
 | --- | --- |
@@ -69,6 +69,6 @@ flowchart TD
 
 ## 当前验证范围
 
-动作 Task 的 Hydra 覆盖已修正，并改用独立的空 motion 配置；环境的通用 `local_dataset.yaml` 保留原样。CPU 配置检查已在 `active_adaption` 环境通过，覆盖七个任务与数据描述。训练、奖励和部署实现保持原样。尚未运行 checkpoint 加载、GPU smoke、微调、评测、导出或 sim2sim；源模型与环境的实际兼容性仍需后续验证。
+动作 Task 的 Hydra 覆盖已修正，并改用独立的空 motion 配置；环境的通用 `local_dataset.yaml` 保留原样。后续已运行单动作微调、批次训练和多次 GPU smoke，具体实验与结果见[微调记录](pretrained-finetune.md)和[训练控制记录](early-stopping-and-selection.md#11-允许回撤继续训练以明确条件退出)。2026-10-15 的最新早停修改已通过 CPU 回归及 16 环境、2 次更新的 GPU 检查；完整重训和实际运动质量尚不能由短检查证明。已提交的脚本、Task 和配方不包含本机 dataset、checkpoint 或实验录像。
 
-实际执行时先完成 CPU 配置检查和准备，随后完成 16 环境、2 次更新的 smoke，检查有限 checkpoint，再做正式训练、前后评测及独立 sim2sim。所有修改和产物保留本地；无需 commit、push 或创建远端 PR。
+实际执行时先完成 CPU 配置检查和准备，随后完成 16 环境、2 次更新的 smoke，检查有限 checkpoint，再做正式训练、前后评测及独立 sim2sim。代码与文档提交到私人维护仓库；本机数据和实验产物继续单独保留。并行转换 dataset 时，不应同时在训练/评测中读取正在覆盖的同一动作文件；使用独立转换输出目录，完成后再切换输入。

@@ -1,0 +1,58 @@
+# Transfer recipe: inherit the checked-in recovery configuration, including
+# rewards, motion selection, network, observations and actuators.
+# Set L0_REPO_ROOT and L0_CONTINUE_EXP as in the early-stopping guide, section 9.
+defaults:
+  - l0_act0002_recovery_source
+  - _self_
+
+hydra:
+  job:
+    chdir: true
+  run:
+    dir: ${oc.env:L0_CONTINUE_EXP}/train
+
+exp_name: act0002_adaptive_transfer_latest
+backend: mjlab
+checkpoint_path: ${oc.env:L0_REPO_ROOT}/projects/mimic-lite/experiments/20261014_210122_batch_lower_recovery/tracking-act-0002-l0/train/checkpoint_latest.pt
+checkpoint_load_mode: transfer
+total_iters: 3500  # Fresh optimizer and counters: this experiment runs from 0.
+checkpoint_interval: 50
+upload_interval: 50
+seed: 42
+
+task:
+  num_envs: 4096
+
+algo:
+  # Transfer uses these initial rates instead of restoring the saved optimizer.
+  policy_lr: 5.0e-6
+  critic_lr: 1.0e-4
+  adaptive_lr_min: 1.0e-6
+  adaptive_lr_max: 1.0e-5
+  desired_kl: 1.5e-3
+  kl_early_stop_multiplier: 2.0
+
+training_control:
+  early_stop: true
+  select_best: true
+  stop_on_target: false
+  stop_on_score_regression: false
+  max_train_seconds: 0
+  eval_every_iters: 50
+  eval_num_envs: 64
+  eval_seeds: [42, 123, 2026]
+  # Transfer resets progress: wait for 1200 updates in this experiment.
+  min_iters: 1200
+  patience_evals: 12
+  min_rel_improvement: 0.005
+  endpoint_regression_max: 0.05
+  emergency:
+    abnormal_termination_rate: 0.10
+    relative_score_regression: 0.10
+    consecutive_evals: 2
+
+wandb:
+  name: act0002_adaptive_transfer_latest
+  mode: offline
+  id: null
+  tags: [act0002, transfer_latest, adaptive_lr, no_target_stop]

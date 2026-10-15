@@ -196,7 +196,9 @@ def cli():
     parser.add_argument("action", choices=("begin", "finish", "matches", "outcome", "train-request", "train-marker", "train-matches", "relocate-links"))
     parser.add_argument("--exp", type=Path, required=True)
     parser.add_argument("--source", type=Path)
-    parser.add_argument("--tuned-pt", type=Path)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--tuned-pt", type=Path)
+    selection.add_argument("--checkpoint", choices=("latest", "best", "last"))
     parser.add_argument("--base-pt", type=Path)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no-plots", action="store_true")
@@ -211,6 +213,9 @@ def cli():
     parser.add_argument("--select-best", choices=("true", "false"), default="false")
     parser.add_argument("--control-config", type=Path)
     args = parser.parse_args()
+    if args.checkpoint is not None:
+        source = args.source if args.action == "matches" and args.source else args.exp
+        args.tuned_pt = source / "train" / f"checkpoint_{args.checkpoint}.pt"
     options = dict(tuned_pt=args.tuned_pt, base_pt=args.base_pt, seed=args.seed,
                    plots=not args.no_plots, plot_window=args.plot_window, plot_pdf=args.plot_pdf)
     manifest_path = args.exp / "records/validation_manifest.json"

@@ -212,3 +212,4 @@ scripts/rollout
 checkpoint*.pt
 test/
 *.csv
+!projects/mimic-lite/cfg/recipes/l0_batch_lower_recovery.csv

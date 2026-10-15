@@ -1,6 +1,6 @@
 # 批量训练、TensorBoard 绘图与验证
 
-对应 `feature/early-stop-selection` 的普通 PPO/L0 工作流。Task、奖励、观测、执行器和原有优化配置保持原样；早停、择优均默认关闭。批量训练默认七个已有动作、4096 环境、1500 次更新，批量验证默认串行。脚本中的“训练完成”表示工作流完成并保存有限模型，不表示动作质量达标。
+对应当前 `delvel-sc` 的普通 PPO/L0 通用工作流。通用批量入口保留准备配置中的 Task、奖励、观测、执行器和优化配置；早停、择优均默认关闭。默认七个已有动作、4096 环境、1500 次更新，批量验证默认串行。另有显式修改奖励和预算的[专用恢复批次配方](pretrained-finetune.md#157-七任务共享总时间预算的专用配方)。脚本中的“训练完成”表示工作流完成并保存有限模型，不表示动作质量达标。完整入口参数见[命令行参考](cli-reference.md)。
 
 ## 1 环境与批量训练
 
@@ -119,7 +119,17 @@ bash projects/mimic-lite/scripts/validate_all_pretrained_finetune.sh \
 # 保留中断或来源不符的原结果，在新恢复目录完整重跑。
 bash projects/mimic-lite/scripts/validate_all_pretrained_finetune.sh \
   --experiments-dir "$BATCH" --gpus 0 --jobs 1 --retry-partial
+
+# 显式验证每个实验的 best；先检查选择，再执行。
+bash projects/mimic-lite/scripts/validate_all_pretrained_finetune.sh \
+  --experiments-dir "$BATCH" --checkpoint best --dry-run
+bash projects/mimic-lite/scripts/validate_all_pretrained_finetune.sh \
+  --experiments-dir "$BATCH" --checkpoint best --gpus 0 --jobs 1 --retry-partial
 ```
+
+两个验证入口均支持 `--checkpoint latest|best|last`。不传时沿用原有行为：批量选择 latest，单次验证继续接受 `--tuned-pt` / `TUNED_PT`，否则选择 latest。单次显式 `--checkpoint` 覆盖环境变量 `TUNED_PT`，与命令行 `--tuned-pt` 互斥。best 使用训练控制器的 `train/checkpoint_best.pt`，不重新择优；缺失或链接失效时不退回 latest。批量将该实验列为 INVALID，没有符合条件的实验则退出。只有 best 的实验也可用 `--checkpoint best` 验证，无需 latest。
+
+复用检查使用所选模型的实际路径和 SHA256。已有 latest 验证不能冒充另一个 best 的结果；如果 latest 与 best 实际指向同一文件且其他来源一致，则允许复用。切换到不同模型后，原结果按既有规则列为 PARTIAL，用 `--retry-partial` 在独立恢复目录验证。脚本实现哈希也是来源的一部分，更新验证代码后旧结果可能需要重新验证。
 
 按 `configs/preparation.json` 扫描实际 Task，要求评价配置和选定 PT 存在；排除恢复目录、调度日志和训练归档目录。仅复用同时满足以下条件的结果：
 

@@ -1,0 +1,56 @@
+# Same ACT-0002 task and controls as l0_act0002_adaptive_continue.yaml,
+# initialized from the original base policy with the actor LR at its ceiling.
+# Set L0_REPO_ROOT and L0_BASE_EXP as in the early-stopping guide, section 10.
+defaults:
+  - l0_act0002_recovery_source
+  - _self_
+
+hydra:
+  job:
+    chdir: true
+  run:
+    dir: ${oc.env:L0_BASE_EXP}/train
+
+exp_name: act0002_adaptive_transfer_base
+backend: mjlab
+checkpoint_path: ${oc.env:L0_REPO_ROOT}/checkpoints/base_o47xcbco/checkpoint_10000.pt
+checkpoint_load_mode: transfer
+total_iters: 5000
+checkpoint_interval: 50
+upload_interval: 50
+seed: 42
+
+task:
+  num_envs: 4096
+
+algo:
+  policy_lr: ${algo.adaptive_lr_max}
+  critic_lr: 1.0e-4
+  adaptive_lr_min: 1.0e-6
+  adaptive_lr_max: 1.0e-5
+  desired_kl: 1.5e-3
+  kl_early_stop_multiplier: 2.0
+
+training_control:
+  early_stop: true
+  select_best: true
+  stop_on_target: false
+  stop_on_score_regression: false
+  max_train_seconds: 0
+  eval_every_iters: 50
+  eval_num_envs: 64
+  eval_seeds: [42, 123, 2026]
+  min_iters: 2000
+  patience_evals: 12
+  min_rel_improvement: 0.005
+  endpoint_regression_max: 0.05
+  emergency:
+    abnormal_termination_rate: 0.10
+    relative_score_regression: 0.10
+    consecutive_evals: 2
+
+wandb:
+  name: act0002_adaptive_transfer_base
+  mode: offline
+  id: null
+  tags: [act0002, transfer_base, initial_lr_max, adaptive_lr, no_target_stop]

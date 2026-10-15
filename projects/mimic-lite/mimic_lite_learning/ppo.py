@@ -1302,6 +1302,7 @@ class PPOPolicy(PPOBase):
 
         with ScopedTimer("training.policy.aggregate_infos", sync=False):
             infos = pytree.tree_map(lambda *xs: sum(xs).item() / len(xs), *infos)
+            infos["actor/kl_max"] = max_mean_kl
             infos["actor/lr"] = self.lr_policy
             infos["critic/lr"] = self.lr_critic
             infos["actor/entropy_coef"] = self.entropy_coef

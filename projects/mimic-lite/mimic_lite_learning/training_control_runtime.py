@@ -91,6 +91,7 @@ class TrainingControl:
         self.cfg, self.env = cfg, env.base_env
         self.options = OmegaConf.to_container(cfg.training_control, resolve=True)
         validate_options(self.options)
+        self.started_at = time.monotonic()
         if cfg.task.robot.name != "l0_v2":
             raise ValueError("Optional training control currently supports L0 V2 tasks")
         if cfg.algo._target_ != "mimic_lite_learning.ppo.PPOPolicy":
@@ -301,6 +302,12 @@ class TrainingControl:
             self.stop_reason = "nonfinite"
             self.error = "Core loss, parameter, gradient, or optimizer state contains NaN/Inf"
             return {"early_stop/nonfinite": 1.0}
+        seconds = self.options.get("max_train_seconds", 0)
+        if seconds and self._bad_on_any_rank(time.monotonic() - self.started_at >= seconds):
+            # Finish normally and publish the previously evaluated best. Do not
+            # start another evaluation after the wall-time budget is exhausted.
+            self.stop_reason = "time_budget"
+            return {"early_stop/time_budget": 1.0}
         if self.main:
             self._eligible()  # Track stabilization on every update, not just eval intervals.
         if iteration % self.options["eval_every_iters"] and not last_update:
@@ -322,8 +329,12 @@ class TrainingControl:
             return {"reason": decision["reason"], "metrics": {
                 "selection/score": decision["score"], "selection/best_score": self.decisions.best_score,
                 "selection/valid": float(decision["valid"]),
+                "selection/endpoint_ok": float(decision["endpoint_ok"]),
+                "selection/meaningful_improvement": float(decision["meaningful_improvement"]),
+                "selection/score_regressed": float(decision["score_regressed"]),
                 "selection/eval_seconds": time.perf_counter() - start,
                 "early_stop/eligible": float(decision["eligible"]),
+                "early_stop/abnormal_regressed": float(decision["abnormal_regressed"]),
                 "early_stop/stagnant_evals": decision["stagnant_evals"],
                 "early_stop/target_met": float(decision["target_met"])}}
         return self._communicate(work)
@@ -347,6 +358,9 @@ class TrainingControl:
         status_path = self.directory / "status.json"
         status = json.loads(status_path.read_text()) if status_path.exists() else {}
         status.update(reason=reason, actual_iteration=self.iteration, error=self.error,
+                      max_train_seconds=self.options.get("max_train_seconds", 0),
+                      elapsed_train_seconds=(time.monotonic() - self.started_at
+                                             if hasattr(self, "started_at") else None),
                       early_stop=self.options["early_stop"], select_best=self.options["select_best"],
                       start_iteration=getattr(self, "start_iteration", 0),
                       actual_updates=self.iteration - getattr(self, "start_iteration", 0),

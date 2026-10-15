@@ -66,9 +66,17 @@ python projects/mimic-lite/scripts/train.py \
 
 每个动作的四项物理误差分别除以其初始化基线，再按默认权重 `0.4 / 0.3 / 0.2 / 0.1` 汇总，最后对全部动作等权平均。评分越小越好；分母下限为 `1e-6`，避免基线误差为零。训练 return、PPO loss 和 explained variance 不作为择优主分数。
 
-候选必须在每个动作上满足完成率 ≥98%、异常率 ≤2%，并且双手/头部误差相对此前最佳有效模型不退化超过 5%，才能更新 best。触及单动作异常退化门槛的候选也不替换 best，防止更新参照后掩盖连续退化。没有此前有效模型时，端点约束与初始基线比较。核心评分严格下降就更新 best；“有效改善”则需相对最近有效改善锚点超过 1%，多次小改善可以累计达到这个标准。
+候选必须在每个动作上满足完成率 ≥98%、异常率 ≤2%，并且双手/头部误差相对此前最佳有效模型不退化超过 5%，才能更新 best。触及单动作异常退化门槛的候选也不替换 best，防止更新参照后掩盖连续退化。没有此前有效模型时，端点约束与初始基线比较。通过这些条件且核心评分严格下降才更新 best。
+
+平台期和模型择优使用独立的候选资格与参照。择优比较此前有效 best，并检查全部质量约束；平台期只要求每个动作满足完成/安全条件，核心评分相对独立进展锚点改善超过 `min_rel_improvement`（默认 1%）就更新锚点并清零停滞计数。即使候选因手/头门槛或某个动作相对 best 的评分回撤被拒绝选优，它仍可提供核心指标继续学习的证据。平台期只需保存进展分数，不额外复制一套 checkpoint；该状态随训练 checkpoint 保存。
+
+多次小改善可累计；资格开放前也更新进展锚点。比较对象是历史实质进展，不是上一轮或滑动窗口中的较差模型，因此从低谷反弹到旧水平不会重置 patience。候选始终不合格且核心误差后来真正停滞时，仍可触发 plateau，latest 保留此前有效 best。`endpoint_ok` 和 `meaningful_improvement` 记录在评测历史及 TensorBoard，避免把选优拒绝误读为没有学习进展。核心分数改善不能证明每个关节都改善，最终仍须检查逐动作、逐关节与端点证据。
 
 `target_met` 还要求每个动作的四项误差分别不超过下表。完成、安全、端点条件按动作检查，不以全部动作均值代替。
+
+`training_control.stop_on_target=false` 只关闭 `target_met` 停止分支，仍记录是否达标和连续达标次数，保留平台、严重回撤与非有限停止。默认 `true` 保持旧配方行为；探索性续训配方显式关闭，不能用“已达工程目标”代替验证后续学习能力。
+
+`training_control.stop_on_score_regression=false` 关闭评分回撤的独立停止分支，仍保留该回撤对 best 候选的拒绝条件，以及平台期、异常终止和非有限停止。默认或缺少此参数时为 `true`，保留旧配置的评分回撤停止行为。无需把回撤容忍度改到 100%，也不需要在确认平台期后再打开评分回撤停止：确认平台期本身即可停止。`score_regressed`、`abnormal_regressed` 分别记录在 history；TensorBoard 对应 `selection/score_regressed`、`early_stop/abnormal_regressed`，能区分“误差回撤但继续观察”和“异常终止保护”。
 
 | 目标指标 | 默认门槛 |
 | --- | --- |
@@ -88,11 +96,13 @@ python projects/mimic-lite/scripts/train.py \
 
 | `status.json` 的 reason | 含义 |
 | --- | --- |
-| `target_met` | 已有资格，连续 3 次全部目标达标，且连续 3 次没有 ≥1% 的有效改善 |
-| `plateau` | 已有资格，连续 5 次无有效改善；检查 `target_met` 字段，停滞不代表质量达标 |
-| `validation_regression` | 任意动作异常率 >10% 或物理分数比此前最佳退化 >25%，连续 2 次；不等待课程成熟 |
+| `target_met` | `stop_on_target=true`，已有资格，连续 3 次全部目标达标，且连续 3 次没有 ≥1% 的核心进展 |
+| `plateau` | 已有资格，连续 5 次无满足完成/安全要求的核心进展；端点拒绝本身不等于停滞，停止也不代表质量达标 |
+| `validation_regression` | 任意动作异常率 >10%，或在 `stop_on_score_regression=true` 时物理分数比此前最佳退化 >25%，连续 2 次；不等待课程成熟 |
 | `nonfinite` | 动作、参数、梯度、核心损失或评测物理指标出现 NaN/Inf；返回错误，保留已有有限状态 |
 | `evaluation_error` | 评测失败、超时或输入不兼容；返回错误，查看独立评测日志 |
+| `training_error` | 训练步骤发生异常；返回错误，保留此前有限 checkpoint |
+| `time_budget` | `max_train_seconds>0` 时达到时长预算，在优化更新边界退出；不再启动下一次独立评测 |
 | `budget_exhausted` | 用完本次 `total_iters` 追加更新预算 |
 
 现有 PPO 的 KL minibatch 早停保持原义，与整个训练任务停止无关。
@@ -103,6 +113,9 @@ python projects/mimic-lite/scripts/train.py \
 
 ```yaml
 training_control:
+  stop_on_target: true
+  stop_on_score_regression: true
+  max_train_seconds: 0
   eval_every_iters: 100
   eval_num_envs: 64
   eval_seeds: [42, 123, 2026]
@@ -158,7 +171,7 @@ latest 在运行结束时选择 best 或 last；无有效 best 时回退 last，
 bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh --exp "$EXP"
 ```
 
-该命令无需读取控制状态或传额外标志。它验证 latest 指向的实际模型，生成相同格式的评价、录像、ONNX 和 bundle。MuJoCo 原生窗口交互参数继续见[微调指南第 10.1 节](pretrained-finetune.md#101-mujoco-原生窗口交互式-sim2sim)。若要额外验证末尾状态，直接指定 `--tuned-pt "$EXP/train/checkpoint_last.pt"`，不必替换 latest 文件。
+该命令无需读取控制状态或传额外标志。它验证 latest 指向的实际模型，生成相同格式的评价、录像、ONNX 和 bundle。单次与批量验证均支持 `--checkpoint latest|best|last`；不传保持原行为。单次显式指定此参数与 `--tuned-pt` 互斥，并覆盖环境变量 `TUNED_PT`；best/last 缺失时不会退回 latest。完整示例见[单次验证](pretrained-finetune.md#使用示例)与[批量验证](batch-training-validation.md#4-批量验证复用和部分失败)。MuJoCo 原生窗口交互参数继续见[微调指南第 10.1 节](pretrained-finetune.md#101-mujoco-原生窗口交互式-sim2sim)。若要额外验证末尾状态，可传 `--checkpoint last` 或原有 `--tuned-pt "$EXP/train/checkpoint_last.pt"`，不必替换 latest 文件。
 
 接续最后训练状态时，按微调指南第 13 节提取配置，但把 `RESUME_PT` 设为源实验的 `train/checkpoint_last.pt`，用新目录并显式重新开启需要的控制选项。选 latest/best 是从较早择优状态续训，不等同于接续末尾状态。
 
@@ -273,8 +286,8 @@ from omegaconf import OmegaConf
 folder = Path(os.environ['EXP']) / 'configs'
 overrides = OmegaConf.create({
     'seed': 42,
-    'checkpoint_interval': 25,
-    'upload_interval': 25,
+    'checkpoint_interval': 100,
+    'upload_interval': 100,
     'algo': {
         'policy_lr': 5e-6, 'critic_lr': 1e-4,
         'adaptive_lr_min': 1e-6, 'adaptive_lr_max': 5e-6,
@@ -288,9 +301,9 @@ overrides = OmegaConf.create({
     },
     'training_control': {
         'early_stop': False, 'select_best': False,
-        'eval_every_iters': 25, 'eval_num_envs': 64,
+        'eval_every_iters': 100, 'eval_num_envs': 1024,
         'eval_seeds': [42, 123, 2026],
-        'min_iters': 100, 'patience_evals': 4,
+        'min_iters': 1500, 'patience_evals': 5,
         'target_consecutive_evals': 3, 'min_rel_improvement': 0.005,
         'completion_rate_min': 0.98, 'abnormal_termination_rate_max': 0.02,
         'endpoint_regression_max': 0.05,
@@ -383,3 +396,173 @@ bash projects/mimic-lite/scripts/validate_pretrained_finetune.sh \
 2026-10-14 已按本节命令完成 29 项训练控制 CPU 测试、16 环境 × 2 次更新 smoke，以及 4096 环境 × 2 次更新容量检查；容量检查包含初始化和末尾的 64 环境、三种子真实评测。两个阶段实际日志均为 Actor `5e-6`、Critic `1e-4`，保存模型张量均有限，`reward_ready_iteration=0`、`earliest_static_iteration=100`，best/last/latest 保存正常。记录位于 `projects/mimic-lite/experiments/20261014_ACT0002_pt500_lr_control/records/`，该目录的 `configs/` 已准备好，正式 `train/` 尚未启动。W&B disabled 检查的 checkpoint 实体可能位于 `/tmp/wandb/`，长期留存前应复制实际文件；正式训练使用 offline。
 
 这些学习率、预算和门槛是根据已测退化提出的保守起点，完整 300 次配方的收益需由正式训练与部署验收确认。若当前动作内容、参考接触相位、训练环境数或初始化模型改变，重新校准；尤其不能靠放宽手/头门槛或只看完成率来宣布下肢已恢复。
+
+## 9 ACT-0002：从恢复批次 latest 做 transfer，验证自适应学习率
+
+配置文件为 [`l0_act0002_adaptive_continue.yaml`](../../projects/mimic-lite/cfg/recipes/l0_act0002_adaptive_continue.yaml)。它通过 Hydra 继承已提交的 [`l0_act0002_recovery_source.yaml`](../../projects/mimic-lite/cfg/recipes/l0_act0002_recovery_source.yaml)，该文件冻结了恢复批次 ACT0002 的完整配置，并以 `L0_REPO_ROOT` 参数化原本机路径。干净克隆不再需要历史 `train/cfg.yaml`。初始化仍默认使用恢复批次的 `train/checkpoint_latest.pt`，必须另行提供这个外部模型或用 `checkpoint_path=/absolute/path/model.pt` 覆盖。2026-10-15 核对时 latest 指向 `checkpoint_best_900.pt`，不是最后的 1200 次模型。完整任务配置（奖励、单动作选择、观测、网络和执行器）与源实验保持相同，不另外传 `task/motion=l0/filtered_v1`。启动时记录 latest 的真实路径与哈希，避免以后链接改变后混淆来源。
+
+| 参数 | 本次设置 |
+| --- | --- |
+| 加载方式 | `transfer`，加载 actor/critic 和归一化状态；优化器、训练及早停计数重新初始化 |
+| Actor 初始 LR / 范围 | `5e-6` / `[1e-6, 1e-5]` |
+| Critic LR | `1e-4` |
+| `desired_kl` / KL 小批次早停倍数 | `1.5e-3` / `2.0` |
+| 环境数 / 本次训练预算 | 4096 / 最多 3500 次；新实验从 0 计数 |
+| `stop_on_target` | `false`，保留目标达标日志 |
+| 评测 | 每 50 次，64 环境，种子 `[42,123,2026]` |
+| 平台资格 / patience | 新实验 `min_iters=1200` / 12 次评测 |
+| 有意义改善 | 相对核心进展锚点超过 0.5% |
+| 端点选优门槛 | 沿用 5%；只影响选优与达标，不直接抹掉核心进展 |
+| 评分回撤停止 | `stop_on_score_regression=false`；>10% 的候选仍不能替换 best |
+| 异常终止保护 | 任意动作异常率 >10%，连续两次，全程有效 |
+
+这是在已有动作模型上开始一个新的 transfer 微调实验。新优化器使用配置中的 Actor `5e-6`、Critic `1e-4`，不恢复旧动量或旧学习率；训练迭代、PPO 更新数和早停计数从 0 开始。初始化时重新评测加载的 latest，建立本次归一化评分基线。3500 是预算上限，平台期或异常终止保护仍可提前结束，`target_met` 和单纯评分回撤不会结束训练。
+
+从仓库根目录执行以下完整命令。先做两轮 smoke，再从源实验 latest 启动正式 transfer 训练；两阶段分别检查 GPU，无空闲卡就退出。每次更换新的输出目录。
+
+```bash
+cd /home/luvbot/SC/l0_mimic-lite
+source /home/luvbot/miniconda3/etc/profile.d/conda.sh
+conda activate active_adaption
+set -euo pipefail
+export L0_REPO_ROOT="$PWD"
+export L0_CONTINUE_EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d_%H%M%S)_ACT0002_adaptive_transfer"
+export PYTHONPATH="$PWD/projects/mimic-lite:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
+export CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl
+[[ ! -e "$L0_CONTINUE_EXP" ]]
+mkdir -p "$L0_CONTINUE_EXP/records"
+
+check_gpu() {
+  nvidia-smi || return 1
+  local uuid jobs
+  uuid=$(nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-gpu=uuid --format=csv,noheader) || return 1
+  jobs=$(nvidia-smi --query-compute-apps=gpu_uuid --format=csv,noheader) || return 1
+  [[ "$uuid" == GPU-* && "$uuid" != *$'\n'* && "$jobs" != *"$uuid"* ]] || {
+    echo '所选 GPU 无法确认空闲，停止启动' >&2
+    return 1
+  }
+}
+train=(python projects/mimic-lite/scripts/train.py
+  --config-path ../cfg/recipes --config-name l0_act0002_adaptive_continue)
+
+git rev-parse HEAD > "$L0_CONTINUE_EXP/records/source_commit.txt"
+git status --short > "$L0_CONTINUE_EXP/records/source_status.txt"
+git diff > "$L0_CONTINUE_EXP/records/source.patch"
+cp projects/mimic-lite/cfg/recipes/l0_act0002_adaptive_continue.yaml "$L0_CONTINUE_EXP/records/recipe.yaml"
+source_latest="$L0_REPO_ROOT/projects/mimic-lite/experiments/20261014_210122_batch_lower_recovery/tracking-act-0002-l0/train/checkpoint_latest.pt"
+readlink -f "$source_latest" > "$L0_CONTINUE_EXP/records/initial_checkpoint.txt"
+sha256sum "$(readlink -f "$source_latest")" > "$L0_CONTINUE_EXP/records/initial_checkpoint.sha256"
+"${train[@]}" --cfg job --resolve > "$L0_CONTINUE_EXP/records/finetune_resolved.yaml"
+
+check_gpu
+"${train[@]}" task.num_envs=16 total_iters=2 checkpoint_interval=1 upload_interval=1 \
+  wandb.mode=disabled training_control.eval_every_iters=1 \
+  training_control.eval_num_envs=2 'training_control.eval_seeds=[42]' \
+  hydra.run.dir="$L0_CONTINUE_EXP/smoke" \
+  2>&1 | tee "$L0_CONTINUE_EXP/records/smoke.log"
+
+check_gpu
+"${train[@]}" 2>&1 | tee "$L0_CONTINUE_EXP/records/train.log"
+```
+
+smoke 的预期是 `start_iteration=0`、`actual_updates=2`、`actual_iteration=2`、`reason=budget_exhausted`，checkpoint 有限。它不证明正式训练稳定。正式运行输出在 `$L0_CONTINUE_EXP/train/`，选优后的 `checkpoint_latest.pt` 与可恢复的 `checkpoint_last.pt` 分别保留。
+
+观察 `actor/kl_max`（实际驱动调节的最大小批次 KL）、`actor/kl`（小批次均值）、`actor/lr`（调节后供下一轮使用）、`actor/kl_early_stop` 和 `actor/minibatches_executed`。`[7.5e-4,3e-3]` 是最大 KL 的 LR 不调整区间，不是硬边界。以固定三种子评测的身体/根节点/全关节及手头误差、完成率和异常率检验收益；score 以本次初始化模型为新基线，不能直接与原实验 score 比较。若长期压在 LR 下限且频繁 KL 早停，或物理跟踪变差，即使没有 NaN 也不能判定参数可用。可用同一起点另跑上限仍为 `5e-6`、`desired_kl=0.01` 的对照，保持 transfer 加载方式和修复后的早停规则一致。
+
+2026-10-15 已通过 37 项训练控制与 12 项 PPO 训练 CPU 回归，并将两个 ACT-0004 的既有评测历史回放至 650 次：保持原 5% 端点选优门槛时，不再因仍在改善的核心误差触发假平台。旧 resume 版本曾完成 16 环境、2 次更新 smoke（900→902），记录保留在本地 `projects/mimic-lite/experiments/20261015_ACT0002_adaptive_continue_smoke/records/verification.json`；该历史记录不能代替当前 transfer 配方的验证。
+
+同日早先已验证 transfer 版本：配置解析确认 latest、3500 次预算和 `min_iters=1200`；实际加载后的 actor/critic、观测及价值归一化张量与源模型一致，Muon/AdamW 优化器状态为空，初始更新计数为 0、LR 为 `5e-6/1e-4`。16 环境 × 2 次更新 GPU smoke 从 0→2 正常完成，停止原因 `budget_exhausted`，保存的模型和优化器张量有限。历史记录位于 `projects/mimic-lite/experiments/20261015_ACT0002_adaptive_transfer_smoke/records/verification.json`。随后正式运行 `20261015_144811_ACT0002_adaptive_continue` 在 450 次因评分回撤退出，best 仍为初始化模型；当时评分回撤早停尚未关闭。新规则与复验边界见第 11 节。
+
+## 10 ACT-0002：从 base checkpoint 开始，初始 LR 等于上限
+
+[`l0_act0002_adaptive_from_base.yaml`](../../projects/mimic-lite/cfg/recipes/l0_act0002_adaptive_from_base.yaml) 与第 9 节的 latest 版本使用相同 ACT-0002 恢复任务、奖励和优化器参数范围。初始化模型、Actor 初始 LR、预算与最早平台判断迭代不同，当前实际配置如下。完整任务来源已随 `l0_act0002_recovery_source.yaml` 提交，仍须另行提供 ACT0002 数据与 base PT。
+
+| 参数 | 从 latest 微调 | 从 base 微调 |
+| --- | --- | --- |
+| 初始化 | 恢复批次 ACT-0002 `train/checkpoint_latest.pt` | `checkpoints/base_o47xcbco/checkpoint_10000.pt` |
+| 加载方式 | `transfer` | `transfer` |
+| Actor 初始 LR | `5e-6` | `${algo.adaptive_lr_max}`，当前为 `1e-5` |
+| Actor LR 范围 / Critic LR | `[1e-6,1e-5]` / `1e-4` | 相同 |
+| KL 目标 / 小批次早停倍数 | `1.5e-3` / `2.0` | 相同 |
+| 新实验预算 / 环境数 | 3500 次 / 4096 | 5000 次 / 4096 |
+| 平台判断 | 从第 1200 次起，12 次评测，改善门槛 0.5% | 从第 2000 次起，其余相同 |
+| 达标早停 | `stop_on_target=false` | 相同 |
+| 评分回撤早停 | `stop_on_score_regression=false` | 相同 |
+
+Actor 初值直接引用上限，修改 `algo.adaptive_lr_max` 时会同步改变初值；KL 过高仍可从第一轮开始降 LR，不强行维持高 LR。两份配方均从 0 开始新优化器和早停计数。学习率控制参数更新幅度，不是动作探索噪声；现有规则按 KL 上下调节，不保证随训练单调下降。沿用固定 `entropy_coef_start=entropy_coef_end=0.005` 和 `load_noise_scale=null`，继承各初始化模型的策略标准差。LR 下限非零不等于探索幅度有同样的下限，应同时观察 `actor/mean_std`、逐关节 `actor_std/*`、熵和真实跟踪误差。这次不额外修改熵目标或噪声。
+
+以下命令包含配置留档、两轮 smoke 和正式启动。GPU 有计算任务就退出，待 GPU 空闲后再运行。正式训练始终从 base checkpoint 初始化，不使用 smoke 的输出。
+
+```bash
+cd /home/luvbot/SC/l0_mimic-lite
+source /home/luvbot/miniconda3/etc/profile.d/conda.sh
+conda activate active_adaption
+set -euo pipefail
+export L0_REPO_ROOT="$PWD"
+export L0_BASE_EXP="$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d_%H%M%S)_ACT0002_base_lrmax"
+export PYTHONPATH="$PWD/projects/mimic-lite:$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
+export CUDA_VISIBLE_DEVICES=0 MUJOCO_GL=egl
+
+check_gpu() {
+  nvidia-smi || return 1
+  local uuid jobs
+  uuid=$(nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-gpu=uuid --format=csv,noheader) || return 1
+  jobs=$(nvidia-smi --query-compute-apps=gpu_uuid --format=csv,noheader) || return 1
+  [[ "$uuid" == GPU-* && "$uuid" != *$'\n'* && "$jobs" != *"$uuid"* ]] || {
+    echo '所选 GPU 无法确认空闲，停止启动' >&2
+    return 1
+  }
+}
+check_gpu
+[[ ! -e "$L0_BASE_EXP" ]]
+mkdir -p "$L0_BASE_EXP/records"
+train=(python projects/mimic-lite/scripts/train.py
+  --config-path ../cfg/recipes --config-name l0_act0002_adaptive_from_base)
+git rev-parse HEAD > "$L0_BASE_EXP/records/source_commit.txt"
+git status --short > "$L0_BASE_EXP/records/source_status.txt"
+git diff > "$L0_BASE_EXP/records/source.patch"
+cp projects/mimic-lite/cfg/recipes/l0_act0002_adaptive_from_base.yaml "$L0_BASE_EXP/records/recipe.yaml"
+sha256sum "$L0_REPO_ROOT/checkpoints/base_o47xcbco/checkpoint_10000.pt" > "$L0_BASE_EXP/records/initial_checkpoint.sha256"
+"${train[@]}" --cfg job --resolve > "$L0_BASE_EXP/records/finetune_resolved.yaml"
+
+check_gpu
+"${train[@]}" task.num_envs=16 total_iters=2 checkpoint_interval=1 upload_interval=1 \
+  wandb.mode=disabled training_control.eval_every_iters=1 \
+  training_control.eval_num_envs=2 'training_control.eval_seeds=[42]' \
+  hydra.run.dir="$L0_BASE_EXP/smoke" \
+  2>&1 | tee "$L0_BASE_EXP/records/smoke.log"
+
+check_gpu
+"${train[@]}" 2>&1 | tee "$L0_BASE_EXP/records/train.log"
+```
+
+2026-10-15 早先完成了 CPU 配置解析、真实 base checkpoint 的模块形状/有限性及 transfer 状态过滤检查，并验证从 `lr_max` 开始时调节器的增减分支和上下限，历史记录位于 `projects/mimic-lite/experiments/20261015_ACT0002_base_lrmax_configcheck/verification.json`。随后正式运行 `20261015_151544_ACT0002_base_lrmax` 使用 5000 次预算、`min_iters=2000`，但在 1200 次触发评分回撤早停，best 为 1100 次。两份配方同时改变了初始化模型与初始 LR，不能把最终性能差异单独归因于初始 LR；若要隔离 LR 效果，应在同一 base checkpoint 上再对照 `algo.policy_lr=5e-6`。
+
+## 11 允许回撤继续训练，以明确条件退出
+
+两份 ACT-0002 配方现在明确使用：
+
+```yaml
+training_control:
+  early_stop: true
+  select_best: true
+  stop_on_target: false
+  stop_on_score_regression: false
+  eval_every_iters: 50
+  patience_evals: 12
+  min_rel_improvement: 0.005
+```
+
+每次只做一份固定种子评测，同一报告分别用于严格择优和独立的平台期进展判断。不新增模型池或额外评测。普通跟踪回撤不能单独结束训练；异常率 >10% 连续两次、非有限值或评测错误仍停止。正常停止条件是预算耗尽，或成熟后连续 12 次评测没有超过历史进展锚点 0.5% 的改善。反复退步再恢复到旧水平不会重置计数；只有新的实质进展会重置。
+
+base 配方保留当前 5000 次预算、`min_iters=2000`；latest 配方保留 3500 / 1200。若其他成熟条件已满足且之后完全没有有效进展，最早分别在 2550 / 1750 次触发平台期停止。12 次评测覆盖约 600 次更新的观察预算，首尾评测点间隔为 550 次。评分回撤阈值和端点阈值仍约束 best，不必为了延长训练放宽模型质量要求。
+
+旧 base 运行在 1100、1150、1200 次的评分依次为 0.55399、0.63524、0.61565（越低越好），后两次相对 best 回撤约 14.67%、11.13%；完成率均为 100%，异常率均为 0%。1200 次已有部分恢复，但数据到此结束，不能断言之后必然恢复，也不能据此宣称收敛。分离平台期候选解决“无法入选 best 就被当作停滞”的耦合；关闭评分回撤独立停止才解决这次 1200 次退出。
+
+检验这次假设，优先用第 10 节命令在新目录从同一 base 重跑，保持奖励、LR、环境数和种子不变。观察完整的固定评测误差曲线、完成率、异常率以及 best 是否继续改善；需要核对运动本身时，再对实际 best/last 做录像与逐关节轨迹检查。平台期表示当前规则下没有足够的新进展，持续劣化也可能被归为停滞；预算耗尽仅表示到了上限，两者均不证明运动质量合格或优化已经严格收敛。稳定而缓慢的持续改善可以一直训练到预算。
+
+若改为从旧 `checkpoint_last.pt` 恢复，变更控制配置/实现会使控制指纹失配，重新建立评分基线与择优记录；不会自动继承旧 1100 次 best 的比较历史。旧实验与 best 应独立保留，不能混用两轮归一化 score。
+
+2026-10-15 本次通过 43 项训练控制 CPU 测试、5 项验证模型选择测试；回放两次 ACT-0002 的既有评测历史，新规则不再在 450 / 1200 次因评分回撤停止，best 分别仍为 0 / 1100。16 环境、2 次更新、W&B disabled 的 GPU smoke 已完成初始化、rollout、优化、独立评测与保存，停止原因为 `budget_exhausted`。命令、真实评测、历史回放和 checkpoint 有限性检查留档在 `projects/mimic-lite/experiments/20261015_ACT0002_plateau_selection_check/records/`。尚未启动新的完整训练，因此没有 1200 次之后恢复或收敛的证据；此次未改部署接口，未重跑导出或 sim2sim。
