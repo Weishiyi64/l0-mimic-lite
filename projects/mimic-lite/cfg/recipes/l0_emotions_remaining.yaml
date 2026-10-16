@@ -1,0 +1,14 @@
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+# Complement of primary: currently fearful, sad and satisfied. Newly added
+# groups are included when preparing a NEW batch; prepared batches are frozen.
+# conversion_retries contains conversion reports, not an emotion group.
+batch:
+  name: emotions_remaining
+  include_groups: null
+  exclude_groups: [affectionate, angry, calm, curious, excited, conversion_retries]
+  # 2026-10-15: animated shoulder translations; keep the source for later repair.
+  exclude_motions:
+    - sad/L0_sad_10

@@ -4,6 +4,10 @@
 
 ## 如何查询参数
 
+新增 emotion 入口 `batch_train_emotions_primary.sh` / `batch_train_emotions_remaining.sh` 共用 `train_emotion_batch.py`。完整参数表、默认值和配置见 [Emotion 入口参数](emotion-batch-finetune.md#完整入口参数)。包括 `--recipe`、`--gpu`、`--batch-root`、`--dataset-root`、`--base-pt`、`--prepare-only`、`--run-prepared`；两个 shell 已预设 recipe。可在配方 `batch.exclude_motions` 按 `组名/动作名` 明确排除；其余缺失动作不会自动跳过。修改排除清单后需重新准备新批次。
+
+单动作学习率对照入口 `train_emotion_lr_trial.sh` / `.py` 以及只读模型比较入口 `compare_motion_checkpoints.py` 的全部参数、排队方式和输出定义见 [3e-5 对照与 checkpoint 比较](emotion-batch-finetune.md#3e-5-单动作对照与-checkpoint-比较)。对照保留旧 batch，使用独立目录。
+
 - argparse / Bash 使用 `--选项 值`。布尔开关有两类：`--early-stop false` 需要值；`--no-plots`、`--prepare-only` 等标志不带值。`--headless/--no-headless` 仅在该入口确实支持时使用。
 - Hydra 使用 `键=值`；`--config-path` 相对该 Python 入口解析，绝对路径更明确；`--config-name` 不带 `.yaml`。`--cfg job --resolve` 只合成配置，不启动训练。
 - 某些入口会在 YAML 前打印项目注册消息；重定向的 stdout 适合留档，复用配置时优先使用实际运行生成的 `cfg.yaml`，不要把注册消息当作配置键。

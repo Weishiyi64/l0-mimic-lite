@@ -1,0 +1,14 @@
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+# One independent run per NPZ, except today's explicitly excluded source motions.
+batch:
+  name: emotions_primary
+  include_groups: [affectionate, angry, calm, curious, excited]
+  exclude_groups: []
+  # 2026-10-15: source BVHs cannot currently be converted; keep originals.
+  exclude_motions:
+    - curious/L0_strange_new_1
+    - curious/L0_strange_new_2
+    - curious/L0_strange_new_3

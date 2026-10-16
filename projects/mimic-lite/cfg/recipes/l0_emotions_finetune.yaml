@@ -1,0 +1,20 @@
+# Shared single-motion settings; source task, rewards, actor/critic and early
+# stopping are exactly the adjusted ACT0002 from-base recipe. The batch runner
+# replaces motion_cfgs (not merges it), task/run names and output paths.
+defaults:
+  - l0_act0002_adaptive_from_base
+  - _self_
+
+hydra:
+  run:
+    dir: ${oc.env:L0_EMOTION_EXP}/train
+
+exp_name: emotions_finetune
+wandb:
+  name: emotions_finetune
+  tags: [emotions, transfer_base, independent_motion, adaptive_lr, plateau_stop]
+
+# Full-body motion specialization inherited from the single-motion recipe:
+# arms and neck follow the reference, not random commands. Reward weights stay
+# fixed, including single_support_com=1 and swing_foot_contact=4. Their activity
+# on new motions must be assessed from logs; ACT0002 inactivity is not assumed.

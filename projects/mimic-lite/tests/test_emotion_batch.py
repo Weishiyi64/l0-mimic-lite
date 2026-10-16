@@ -1,0 +1,192 @@
+"""CPU checks for complete group coverage, isolated inputs and independent runs."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from omegaconf import OmegaConf
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import train_emotion_batch as batch
+
+
+class EmotionBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="emotion batch ")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.env = patch.dict(os.environ)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def test_partition_includes_new_groups_once_and_lists_missing_bvh(self):
+        groups = ["affectionate", "angry", "calm", "curious", "excited", "fearful", "sad", "satisfied", "new_group"]
+        for group in groups:
+            folder = self.root / group / "clip"
+            folder.mkdir(parents=True)
+            (folder / "clip.npz").touch()
+            (folder / "clip.bvh").touch()
+        (self.root / "curious/clip/missing.bvh").touch()
+        (self.root / "conversion_retries").mkdir()
+        (self.root / "conversion_retries/report.json").write_text("{}")
+        chosen = []
+        for recipe in batch.RECIPES:
+            cfg = batch.compose_recipe(recipe, self.root / "output")
+            selected, motions, missing = batch.inventory(self.root, cfg.batch)
+            chosen.append({row["key"] for row in motions})
+            self.assertEqual(len(motions), len(selected))
+            self.assertEqual(len(missing), int(recipe.endswith("primary")))
+        self.assertFalse(chosen[0] & chosen[1])
+        self.assertEqual(len(chosen[0] | chosen[1]), len(groups))
+        self.assertIn("new_group/clip", chosen[1])
+
+    def test_missing_required_group_and_duplicate_ids_are_errors(self):
+        selection = OmegaConf.create({"include_groups": ["calm"], "exclude_groups": []})
+        with self.assertRaisesRegex(ValueError, "Missing emotion groups"):
+            batch.inventory(self.root, selection)
+        for folder in ("calm/a", "calm/b"):
+            path = self.root / folder
+            path.mkdir(parents=True)
+            (path / "duplicate.npz").touch()
+        with self.assertRaisesRegex(ValueError, "Duplicate emotion motion ID"):
+            batch.inventory(self.root, selection)
+
+    def test_explicit_exclusion_handles_missing_and_present_npz_without_deleting_sources(self):
+        selection = OmegaConf.create({"include_groups": None, "exclude_groups": [],
+                                      "exclude_motions": ["curious/L0_strange_new_1"]})
+        excluded = self.root / "curious/L0_strange_new_1"
+        excluded.mkdir(parents=True)
+        bvh = excluded / "L0_strange_new_1.bvh"
+        bvh.write_text("preserve source")
+        other = self.root / "calm"
+        other.mkdir()
+        (other / "L0_strange_new_1.npz").touch()
+        (other / "still_missing.bvh").touch()
+        for converted in (False, True):
+            if converted:
+                (excluded / "L0_strange_new_1.npz").touch()
+            _, motions, missing = batch.inventory(self.root, selection)
+            self.assertEqual([m["key"] for m in motions], ["calm/L0_strange_new_1"])
+            self.assertEqual([Path(m["source"]).name for m in missing], ["still_missing.bvh"])
+            self.assertEqual(bvh.read_text(), "preserve source")
+
+    def test_recipes_exclude_only_the_four_requested_motions(self):
+        expected = {"l0_emotions_primary": [f"curious/L0_strange_new_{i}" for i in (1, 2, 3)],
+                    "l0_emotions_remaining": ["sad/L0_sad_10"]}
+        for recipe, excluded in expected.items():
+            cfg = batch.compose_recipe(recipe, self.root / "output")
+            self.assertEqual(list(cfg.batch.exclude_motions), excluded)
+
+    def test_recipes_preserve_controls_and_each_motion_restarts_same_base(self):
+        checkpoint = self.root / "base.pt"
+        configs = []
+        for recipe in batch.RECIPES:
+            template = batch.compose_recipe(recipe, self.root)
+            for key in ("calm/clip_a", "sad/clip_b"):
+                row = {"key": key, "task": "tracking-emotion-" + key.replace("/", "-")}
+                motion = self.root / "inputs" / key / "clip.npz"
+                cfg, evaluation = batch.motion_configs(template, row, motion, 1200, self.root / key, checkpoint)
+                configs.append(cfg)
+                self.assertEqual(cfg.checkpoint_path, str(checkpoint))
+                self.assertEqual(cfg.checkpoint_load_mode, "transfer")
+                self.assertEqual(list(cfg.task.command.motion_cfgs), ["emotion"])
+                self.assertEqual(cfg.task.command.motion_cfgs.emotion.filenames, ["clip.npz"])
+                self.assertTrue(cfg.task.command.use_motion_upper_body)
+                self.assertEqual(cfg.task.command.upper_motion_probability, 1)
+                self.assertEqual(cfg.task.command.rewind_prob, 0)
+                self.assertFalse(cfg.algo.pace_enabled or cfg.algo.star_enabled)
+                self.assertEqual(cfg.total_iters, 5000)
+                self.assertEqual(cfg.algo.policy_lr, cfg.algo.adaptive_lr_max)
+                self.assertEqual((cfg.algo.adaptive_lr_min, cfg.algo.adaptive_lr_max), (1e-6, 1e-5))
+                self.assertEqual(cfg.algo.critic_lr, 1e-4)
+                self.assertEqual(cfg.algo.desired_kl, .0015)
+                self.assertFalse(cfg.training_control.stop_on_target or cfg.training_control.stop_on_score_regression)
+                self.assertEqual(cfg.training_control.min_iters, 2000)
+                self.assertEqual(cfg.training_control.patience_evals, 12)
+                self.assertEqual(cfg.task.reward_weight_schedule, [])
+                for name in ("observation", "input", "robot", "randomization", "l0_action_scaling", "sim"):
+                    self.assertEqual(cfg.task[name], template.task[name])
+                self.assertEqual(evaluation.task.max_episode_length, 1250)
+                self.assertEqual(evaluation.checkpoint_load_mode, "eval")
+                self.assertFalse(evaluation.training_control.early_stop or evaluation.training_control.select_best)
+        self.assertEqual(configs[0].algo, configs[-1].algo)
+
+    def motion(self, **extra):
+        source = self.root / "source/clip.npz"
+        source.parent.mkdir(exist_ok=True)
+        qpos = np.zeros((5, 28))
+        qpos[:, 3] = 1
+        np.savez(source, qpos=qpos, fps=50., joint_names=batch.canonical_joint_names(), **extra)
+        return {"source": str(source), "key": "calm/clip", "task": "tracking-emotion-calm-clip-l0"}
+
+    def test_snapshot_survives_source_change_and_has_canonical_manifest(self):
+        row = self.motion()
+        destination, frames = batch.snapshot_motion(row, self.root / "output", batch.canonical_joint_names())
+        original = destination.read_bytes()
+        Path(row["source"]).write_bytes(b"user modified dataset")
+        self.assertEqual(destination.read_bytes(), original)
+        self.assertEqual(frames, 5)
+        manifest = json.loads((destination.parent / "manifest.json").read_text())
+        self.assertEqual(manifest["qpos_names"][7:], batch.canonical_joint_names())
+        self.assertEqual(manifest["mjcf"], str(batch.MODEL))
+
+    def test_stale_conversion_is_rejected(self):
+        row = self.motion(source_sha256="old")
+        Path(row["source"]).with_suffix(".bvh").write_text("changed source")
+        with self.assertRaisesRegex(ValueError, "does not match current BVH"):
+            batch.snapshot_motion(row, self.root / "output", batch.canonical_joint_names())
+
+    def test_missing_motion_blocks_before_any_gpu_work(self):
+        with patch.object(batch, "check_gpu") as gpu, patch.object(batch, "run") as run:
+            with self.assertRaisesRegex(ValueError, "Fix ALL inputs"):
+                batch.train_prepared(SimpleNamespace(), {"missing": [{"source": "absent.npz"}]})
+            gpu.assert_not_called()
+            run.assert_not_called()
+
+    def test_modified_prepared_configuration_is_rejected(self):
+        base, config = self.root / "base.pt", self.root / "config.yaml"
+        base.write_bytes(b"base")
+        config.write_text("total_iters: 5000")
+        plan = {"recipe": "test", "checkpoint": str(base), "checkpoint_sha256": batch.sha256(base),
+                "files": {config.name: batch.sha256(config)}}
+        batch.verify_plan(self.root, plan, "test")
+        config.write_text("total_iters: 200")
+        with self.assertRaisesRegex(ValueError, "Prepared input/config changed"):
+            batch.verify_plan(self.root, plan, "test")
+
+    def test_dispatch_skips_only_verified_completion_and_refuses_incomplete(self):
+        args = SimpleNamespace(batch_root=self.root, recipe="test", gpu="0")
+        exp = self.root / "calm/clip"
+        exp.mkdir(parents=True)
+        plan = {"missing": [], "motions": [{"key": "calm/clip", "experiment": str(exp)}]}
+        launches = []
+        def run(command, log):
+            launches.append(command)
+            if "total_iters=2" not in command:
+                (exp / "train").mkdir()
+                (exp / "train/checkpoint_latest.pt").write_bytes(b"trained")
+                batch.write_json(exp / "train/training_control/status.json",
+                                 {"reason": "plateau", "actual_updates": 2550})
+        with patch.object(batch, "verify_plan"), patch.object(batch, "record_source"), \
+             patch.object(batch, "check_gpu") as gpu, patch.object(batch, "finite_checkpoint"), \
+             patch.object(batch, "run", side_effect=run):
+            batch.train_prepared(args, plan)
+            batch.train_prepared(args, plan)
+            self.assertEqual(len(launches), 2)
+            self.assertEqual(gpu.call_count, 2)
+            incomplete = self.root / "sad/clip"
+            (incomplete / "train").mkdir(parents=True)
+            plan["motions"] = [{"key": "sad/clip", "experiment": str(incomplete)}]
+            with self.assertRaisesRegex(FileExistsError, "Incomplete training"):
+                batch.train_prepared(args, plan)
+            self.assertEqual(len(launches), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

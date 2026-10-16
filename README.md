@@ -19,6 +19,7 @@
 - [预训练模型微调完整流程](docs/beginner/pretrained-finetune.md)：集成数据检查、训练、TensorBoard、前后评测、导出、打包及交互式 sim2sim；ACT-0002、ACT-0003 已完成训练验证。
 - [可选早停、择优与冒烟检查](docs/beginner/early-stopping-and-selection.md)：默认关闭，覆盖当前 Task 全部训练动作；统一 latest 模型入口、严格加载和历史模型恢复。
 - [批量训练、绘图与验证](docs/beginner/batch-training-validation.md)：1500 次预算限制、批量控制参数、真实模型来源、结果复用及部分失败重试。
+- [Emotion 分组逐动作微调](docs/beginner/emotion-batch-finetune.md)：两批互补分组、每动作从 base 独立训练、5000 次预算与平台期早停；配置、完整参数和运行指令。
 
 ## 1. 完整流程与阶段含义
 

@@ -14,6 +14,7 @@
 | BVH→NPZ、单动作微调、验证与部署 | [完整微调流程](pretrained-finetune.md)、[动作 Task 映射](action-tasks.md) |
 | 早停、择优和 ACT0002 两份配方 | [训练控制指南](early-stopping-and-selection.md) |
 | 七任务批量运行、结果复用与失败恢复 | [批量工作流](batch-training-validation.md) |
+| Emotion 两批逐动作微调、配置与启动指令 | [Emotion 微调](emotion-batch-finetune.md) |
 
 CLI 参数以各入口的解析器为准；Hydra 配置以 `projects/mimic-lite/cfg/` 为准。新增接口同时维护说明与 `--help`，修改默认值时核对完整参数参考。历史 Stage 2.5 脚本有固定路径与设备，只按其专题说明使用，不作为通用交付入口。
 
@@ -61,3 +62,9 @@ git diff --check
 本机明细保留在 `projects/mimic-lite/experiments/20261015_delivery_check/records/`，包括帮助、CPU、配置等价性和 GPU smoke 记录。可移植配方合成后的训练值与上一版实际配方一致；GPU smoke 使用 16 环境、2 次更新、W&B disabled，并保留独立评测与有限 checkpoint 检查。具体结果见同目录 `verification.json`。
 
 本次交付核验不启动完整 3500/5000 次训练，不重新构建 Docker，也不重跑整套导出、sim2sim 或实机测试；没有修改策略部署接口。短 smoke 与文档一致性不能证明长期收敛或每个动作满足实机质量要求。已有历史运行结果与本次代码核验分开记录。
+
+## Emotion 批次增量核验
+
+新增两批互补分组入口和继承当前从 base 配方的配置；每个动作独立 transfer，5000 次预算，关闭 target/评分回撤停止，保留平台期与异常保护。批量验证接受 `tracking-emotion-*`，原 ACT 行为不变。新增 8 项 CPU 回归、43 项训练控制回归、17 项批量验证模拟通过；40 份已有 NPZ 的配置和单动作评测清单通过检查，两批各一个 16 环境 × 2 次更新 smoke 均保存有限模型，完整动作评测完成率 100%、异常终止率 0。完整参数、代表动作结果与复查命令见 [Emotion 文档](emotion-batch-finetune.md)。
+
+初始输入和记录保存于 `projects/mimic-lite/experiments/20261015_emotions_delivery_check/`。按后续最新要求，今天将 4 个转换失败动作写入两份配方的 `batch.exclude_motions`，其余动作仍严格检查；新批次为 `20261015_emotions_primary_ready`（22 个）和 `20261015_emotions_remaining_ready`（18 个）。旧的不完整检查清单保留、不用于启动；未修改 dataset。未做本轮 4096 环境容量测试、完整预算训练或部署验收。

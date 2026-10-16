@@ -132,7 +132,7 @@ def test_dryrun():
 def test_serial_and_skip():
     t,s,r,e=fixture()
     with t:
-        x=add(r,'batch_1/action 2')
+        x=add(r,'batch_emotions/calm/motion', 'tracking-emotion-calm-motion-l0')
         y=add(r,'batch_1/action 3','tracking-act-0003-l0')
         res=cmd(s,r,e,'--jobs','1')
         assert 'PASSED=2' in res.stdout, res.stdout

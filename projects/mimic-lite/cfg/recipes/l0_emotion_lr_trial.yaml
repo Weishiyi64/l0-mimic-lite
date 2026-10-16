@@ -1,0 +1,9 @@
+# Overlay on the ACTUAL completed motion's frozen config, applied by
+# scripts/train_emotion_lr_trial.py. The evaluation cadence is reduced while
+# retaining approximately 600 updates of plateau patience.
+algo:
+  policy_lr: 3.0e-5
+  adaptive_lr_max: 3.0e-5
+training_control:
+  eval_every_iters: 100
+  patience_evals: 6

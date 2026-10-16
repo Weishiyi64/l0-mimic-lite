@@ -110,7 +110,7 @@ class PhysicalMetricCapture:
             self.values["feet_contact_count_mean"] = contact.current_contact.float().sum(dim=1).clone()
 
 
-def evaluate_first_episodes(env, policy, horizon: int) -> dict:
+def evaluate_first_episodes(env, policy, horizon: int, observation_callback=None) -> dict:
     from torchrl.envs.utils import ExplorationType, set_exploration_type
     from active_adaptation.learning.modules.vecnorm import VecNorm
 
@@ -127,6 +127,8 @@ def evaluate_first_episodes(env, policy, horizon: int) -> dict:
     try:
         with VecNorm.freeze(), torch.inference_mode(), set_exploration_type(ExplorationType.DETERMINISTIC):
             for _ in range(horizon):
+                if observation_callback is not None:
+                    observation_callback(carry, metrics.active)
                 carry = rollout_policy(carry)
                 if not torch.isfinite(carry["action"]).all():
                     raise FloatingPointError("Non-finite selection-evaluation action")

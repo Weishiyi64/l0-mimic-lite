@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Prepare and run independent emotion-motion fine-tunes through train.py.
+
+Use batch_train_emotions_primary.sh / batch_train_emotions_remaining.sh.
+Preparation copies validated NPZ inputs; it never changes dataset or runs a GPU.
+Every motion starts from the same base PT with fresh optimizer/counters.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+import numpy as np
+import torch
+from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
+
+from prepare_l0_motion_finetune import canonical_joint_names, validate_motion
+from train_batch_lower_recovery import check_gpu, finite_checkpoint, run
+from mimic_lite_learning.training_control import validate_options
+
+PROJECT = Path(__file__).resolve().parents[1]
+ROOT = PROJECT.parents[1]
+SCRIPTS = PROJECT / "scripts"
+MODEL = PROJECT / "mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
+RECIPES = ("l0_emotions_primary", "l0_emotions_remaining")
+
+
+def sha256(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def inventory(root, selection):
+    """Select groups minus explicit motion exclusions; report other missing NPZs."""
+    groups = {p.name for p in root.iterdir() if p.is_dir()}
+    included = selection.include_groups
+    chosen = groups if included is None else set(included)
+    if chosen - groups:
+        raise ValueError(f"Missing emotion groups: {sorted(chosen - groups)}")
+    chosen -= set(selection.exclude_groups)
+    excluded = set(selection.get("exclude_motions", []))
+    for key in excluded:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", key):
+            raise ValueError(f"exclude_motions must use exact group/motion names without extensions: {key}")
+    motions, missing, ids = [], [], set()
+    for group in sorted(chosen):
+        files = sorted((root / group).rglob("*.npz"))
+        for path in files:
+            key = f"{group}/{path.stem}"
+            if key in excluded:
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", key):
+                raise ValueError(f"Group/motion names must use letters, digits, '_' or '-': {key}")
+            task = "tracking-emotion-" + key.replace("/", "-").replace("_", "-").lower() + "-l0"
+            if task in ids:
+                raise ValueError(f"Duplicate emotion motion ID: {key}")
+            ids.add(task)
+            motions.append({"key": key, "group": group, "task": task, "source": str(path.resolve())})
+        for bvh in sorted((root / group).rglob("*.bvh")):
+            if f"{group}/{bvh.stem}" in excluded:
+                continue
+            if not bvh.with_suffix(".npz").is_file():
+                failure = bvh.parent / "conversion_failure.json"
+                reason = (json.loads(failure.read_text()).get("reason", "conversion failed")
+                          if failure.is_file() else "NPZ has not been converted")
+                missing.append({"source": str(bvh.resolve()), "reason": reason})
+        if not files and not list((root / group).rglob("*.bvh")):
+            raise ValueError(f"Empty emotion group: {group}")
+    if not motions:
+        raise ValueError("No emotion NPZ motions found")
+    return sorted(chosen), motions, missing
+
+
+def compose_recipe(recipe, output):
+    os.environ.update(L0_REPO_ROOT=str(ROOT), L0_EMOTION_EXP=str(output))
+    with initialize_config_dir(config_dir=str(PROJECT / "cfg/recipes"), version_base=None):
+        cfg = compose(config_name=recipe, return_hydra_config=True)
+    # Keep only the job/run Hydra fields; runtime interpolations cannot resolve
+    # outside Hydra. Resolving here produces a standalone config for train.py.
+    cfg.hydra = {"job": {"chdir": True}, "run": {"dir": str(output / "train")}}
+    return OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
+
+
+def record_source(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for command, name in ((["git", "rev-parse", "HEAD"], "source_commit.txt"),
+                          (["git", "status", "--short"], "source_status.txt")):
+        (folder / name).write_text(subprocess.check_output(command, cwd=ROOT, text=True))
+    (folder / "launch_command.txt").write_text(shlex.join([sys.executable, *sys.argv]) + "\n")
+
+
+def snapshot_motion(row, output, names):
+    source = Path(row["source"])
+    folder = output / "inputs" / row["key"]
+    folder.mkdir(parents=True)
+    motion = folder / source.name
+    motion.write_bytes(source.read_bytes())
+    frames = validate_motion(motion, names)
+    with np.load(motion, allow_pickle=False) as data:
+        if "joint_names" not in data:
+            raise ValueError(f"{source}: emotion NPZ requires explicit joint_names")
+        if "qvel" in data and not np.isfinite(data["qvel"]).all():
+            raise ValueError(f"{source}: non-finite qvel")
+        bvh = source.with_suffix(".bvh")
+        if bvh.is_file() and "source_sha256" in data and str(data["source_sha256"].item()) != sha256(bvh):
+            raise ValueError(f"{source}: NPZ does not match current BVH; finish conversion first")
+        if "model_xml_sha256" in data and str(data["model_xml_sha256"].item()) != sha256(MODEL):
+            raise ValueError(f"{source}: NPZ was converted against a different MJCF")
+    manifest = {"format_version": 2, "dataset_name": row["task"], "mjcf": str(MODEL),
+                "motions_subdir": ".", "timestep": .02, "qpos_dim": 28, "num_motions": 1,
+                "qpos_names": ["root_x", "root_y", "root_z", "root_qw", "root_qx", "root_qy", "root_qz", *names]}
+    write_json(folder / "manifest.json", manifest)
+    report = source.parent / "reports" / f"{source.stem}.json"
+    if report.is_file():
+        (folder / "conversion_report.json").write_bytes(report.read_bytes())
+    return motion, frames
+
+
+def motion_configs(template, row, motion, frames, output, checkpoint):
+    cfg = OmegaConf.create(OmegaConf.to_container(template, resolve=True))
+    cfg.pop("batch")
+    cfg.task.name = "L0V2Emotion_" + row["key"].replace("/", "_")
+    # Assignment is essential: merging would retain the old ACT0002 motion.
+    cfg.task.command.motion_cfgs = {"emotion": {"path": str(motion.parent), "weight": 1.,
+                                              "full_motion": True, "filenames": [motion.name]}}
+    cfg.checkpoint_path, cfg.checkpoint_load_mode = str(checkpoint), "transfer"
+    cfg.exp_name = cfg.wandb.name = row["task"]
+    cfg.wandb.id = None
+    cfg.hydra.run.dir = str(output / "train")
+    cfg.strict_checkpoint_loading = True
+    evaluation = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
+    evaluation.checkpoint_load_mode = "eval"
+    evaluation.training_control.early_stop = evaluation.training_control.select_best = False
+    evaluation.task.num_envs = cfg.training_control.eval_num_envs
+    evaluation.task.command.start_from_zero = True
+    evaluation.task.max_episode_length = max(int(cfg.task.max_episode_length), frames + 50)
+    evaluation.export_only, evaluation.render_seconds = False, 0
+    evaluation.eval_steps = frames + 50
+    evaluation.eval_output = str(output / "evaluation/rollout.pt")
+    evaluation.eval_summary_output = str(output / "evaluation/summary.json")
+    evaluation.hydra.run.dir = str(output / "evaluation/run")
+    return cfg, evaluation
+
+
+def prepare(args):
+    if args.batch_root.exists():
+        raise FileExistsError("Existing batch directory: use --run-prepared or a new --batch-root")
+    template = compose_recipe(args.recipe, args.batch_root)
+    groups, motions, missing = inventory(args.dataset_root, template.batch)
+    validate_options(OmegaConf.to_container(template.training_control, resolve=True))
+    finite_checkpoint(args.base_pt)
+    state = torch.load(args.base_pt, map_location="cpu", weights_only=False)
+    source = OmegaConf.create(state["cfg"])
+    if source.algo._target_ != template.algo._target_:
+        raise ValueError("Base checkpoint must be the compatible ordinary PPO policy")
+    for key in ("observation", "input", "robot", "randomization", "l0_action_scaling", "sim"):
+        if source.task[key] != template.task[key]:
+            raise ValueError(f"Base checkpoint contract differs: task.{key}")
+    for key in ("actor_hidden_dims", "critic_hidden_dims", "encoder_hidden_dims", "in_keys",
+                "actor_in_keys", "encoder_in_keys", "latent_dim", "layer_norm", "vecnorm"):
+        if source.algo[key] != template.algo[key]:
+            raise ValueError(f"Base checkpoint network differs: algo.{key}")
+    del state
+    records = args.batch_root / "records"
+    record_source(records)
+    OmegaConf.save(template, records / "batch_recipe_resolved.yaml")
+    plan = {"recipe": args.recipe, "groups": groups, "dataset_root": str(args.dataset_root),
+            "checkpoint": str(args.base_pt), "checkpoint_sha256": sha256(args.base_pt),
+            "excluded_motions": sorted(template.batch.get("exclude_motions", [])),
+            "missing": missing, "motions": [], "files": {}}
+    names = canonical_joint_names()
+    for row in motions:
+        motion, frames = snapshot_motion(row, args.batch_root, names)
+        exp = args.batch_root / row["key"]
+        cfg, evaluation = motion_configs(template, row, motion, frames, exp, args.base_pt)
+        configs = exp / "configs"
+        configs.mkdir(parents=True)
+        OmegaConf.save(cfg, configs / "finetune.yaml")
+        OmegaConf.save(evaluation, configs / "evaluation.yaml")
+        report = {**row, "checkpoint": str(args.base_pt), "motion": str(motion),
+                  "motion_sha256": sha256(motion), "frames": frames, "duration_s": (frames - 1) * .02,
+                  "source_algorithm": str(source.algo._target_), "source_command": str(source.task.command._target_),
+                  "status": "configuration prepared; training not launched"}
+        write_json(configs / "preparation.json", report)
+        plan["motions"].append({**report, "experiment": str(exp)})
+        for path in (motion, motion.parent / "manifest.json", *configs.iterdir()):
+            plan["files"][str(path.relative_to(args.batch_root))] = sha256(path)
+    write_json(args.batch_root / "batch_plan.json", plan)
+    print(f"PREPARED {len(motions)} motions in {groups}; excluded={len(plan['excluded_motions'])}; "
+          f"unconverted={len(missing)}: {args.batch_root}", flush=True)
+    for key in plan["excluded_motions"]:
+        print(f"EXCLUDED {key} (recipe exclude_motions)", flush=True)
+    for row in missing:
+        print(f"UNCONVERTED {row['source']}: {row['reason']}", flush=True)
+    return plan
+
+
+def verify_plan(root, plan, recipe):
+    if plan["recipe"] != recipe:
+        raise ValueError("Prepared batch belongs to a different recipe")
+    if sha256(plan["checkpoint"]) != plan["checkpoint_sha256"]:
+        raise ValueError("Base checkpoint changed since preparation")
+    for relative, expected in plan["files"].items():
+        if sha256(root / relative) != expected:
+            raise ValueError(f"Prepared input/config changed: {relative}; prepare a new batch")
+
+
+def train_prepared(args, plan):
+    if plan["missing"]:
+        raise ValueError("Unconverted BVHs are listed in batch_plan.json. Fix ALL inputs and prepare a new batch; "
+                         "no motions will be skipped or trained from this incomplete plan")
+    verify_plan(args.batch_root, plan, args.recipe)
+    # A second dispatcher must not launch or overwrite the same batch.
+    with (args.batch_root / ".batch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        record_source(args.batch_root / "records" / ("launch_" + time.strftime("%Y%m%d_%H%M%S")))
+        outcomes = []
+        for row in plan["motions"]:
+            exp = Path(row["experiment"])
+            marker = exp / "records/training_outcome.json"
+            latest = exp / "train/checkpoint_latest.pt"
+            if marker.is_file():
+                outcome = json.loads(marker.read_text())
+                if sha256(latest) != outcome["latest_sha256"]:
+                    raise ValueError(f"Completed checkpoint changed: {exp}")
+                outcomes.append(outcome)
+                print(f"SKIP completed {row['key']}", flush=True)
+                continue
+            if (exp / "train").exists():
+                raise FileExistsError(f"Incomplete training at {exp}; refusing to overwrite/resume automatically")
+            command = [sys.executable, SCRIPTS / "train.py", "--config-path", exp / "configs",
+                       "--config-name", "finetune"]
+            check_gpu(args.gpu)
+            run([*command, "task.num_envs=16", "total_iters=2", "checkpoint_interval=2", "upload_interval=2",
+                 "training_control.early_stop=false", "training_control.select_best=false", "wandb.mode=disabled",
+                 f"hydra.run.dir={exp / 'smoke'}"], exp / "records/smoke.log")
+            finite_checkpoint(exp / "smoke/checkpoint_latest.pt")
+            check_gpu(args.gpu)
+            run(command, exp / "records/train.log")
+            finite_checkpoint(latest)
+            status = json.loads((exp / "train/training_control/status.json").read_text())
+            if status["reason"] not in ("budget_exhausted", "plateau", "validation_regression"):
+                raise RuntimeError(f"Training failed for {row['key']}: {status}")
+            outcome = {"motion": row["key"], **status, "latest_sha256": sha256(latest)}
+            write_json(marker, outcome)
+            outcomes.append(outcome)
+            write_json(args.batch_root / "outcomes.json", outcomes)
+            print(f"DONE {row['key']}: {status['reason']}, updates={status['actual_updates']}", flush=True)
+        print(f"BATCH_COMPLETE {len(outcomes)} trained; {len(plan['missing'])} unconverted", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recipe", required=True, choices=RECIPES, help="Set by the two batch_train wrappers")
+    parser.add_argument("--gpu", default="0", help="One physical GPU index or UUID (default: 0)")
+    parser.add_argument("--batch-root", type=Path, help="Default: experiments/<timestamp>_<recipe without l0_>")
+    parser.add_argument("--dataset-root", type=Path, default=ROOT / "dataset/emotions",
+                        help="Root containing emotion group directories (default: dataset/emotions)")
+    parser.add_argument("--base-pt", type=Path, default=ROOT / "checkpoints/base_o47xcbco/checkpoint_10000.pt",
+                        help="Same compatible base checkpoint for EVERY motion")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--prepare-only", action="store_true", help="Snapshot inputs/configs on CPU; no training")
+    modes.add_argument("--run-prepared", action="store_true", help="Run frozen --batch-root; skip verified completed motions")
+    args = parser.parse_args()
+    if args.run_prepared and args.batch_root is None:
+        parser.error("--run-prepared requires --batch-root")
+    args.batch_root = (args.batch_root or PROJECT / "experiments" /
+                       (time.strftime("%Y%m%d_%H%M%S") + "_" + args.recipe.removeprefix("l0_"))).expanduser().resolve()
+    args.dataset_root, args.base_pt = args.dataset_root.expanduser().resolve(), args.base_pt.expanduser().resolve()
+    os.environ.update(CUDA_VISIBLE_DEVICES=args.gpu, HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
+                      MIMIC_LITE_LOCAL_ASSETS_ONLY="1", MUJOCO_GL="egl")
+    plan = (json.loads((args.batch_root / "batch_plan.json").read_text()) if args.run_prepared else prepare(args))
+    if not args.prepare_only:
+        train_prepared(args, plan)
+
+
+if __name__ == "__main__":
+    main()

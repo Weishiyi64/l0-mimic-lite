@@ -154,8 +154,8 @@ try:
     with open(sys.argv[1], encoding='utf-8') as f:
         x = json.load(f)
     name = x['task']
-    if not isinstance(name, str) or not name.startswith('tracking-act-') or '/' in name:
-        raise ValueError('not a tracking-act-* experiment')
+    if not isinstance(name, str) or not name.startswith(('tracking-act-', 'tracking-emotion-')) or '/' in name:
+        raise ValueError('not a tracking-act-* or tracking-emotion-* experiment')
     print(name)
 except (OSError, KeyError, ValueError, TypeError) as exc:
     print(f'Invalid preparation.json: {exc}', file=sys.stderr)
