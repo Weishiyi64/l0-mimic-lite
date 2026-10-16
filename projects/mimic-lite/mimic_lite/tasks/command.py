@@ -1574,6 +1574,10 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self._refresh_hybrid_upper_body_obs()
 
     def _setup_hybrid_upper_bodies(self) -> None:
+        from mimic_lite.assets.l0_upper_body_kinematics import (
+            l0_asset_mjcf_path,
+            load_l0_upper_body_kinematics,
+        )
         from mimic_lite.tasks.rewards.track import (
             L0_HYBRID_ARM_JOINT_NAMES,
             L0_HYBRID_NECK_JOINT_NAMES,
@@ -1603,6 +1607,9 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                 f"{L0_HYBRID_PRIV_BODY_NAMES}, missing {missing_bodies}"
             )
         self.hybrid_upper_body_names = list(L0_HYBRID_PRIV_BODY_NAMES)
+        self.hybrid_upper_body_kinematics = load_l0_upper_body_kinematics(
+            l0_asset_mjcf_path(self.asset)
+        )
         overlap = [
             name
             for name in self.hybrid_upper_body_names
@@ -1681,6 +1688,7 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             self.ref_root_quat_future_w,
             arm_joints,
             neck_joints,
+            self.hybrid_upper_body_kinematics,
         )
         dt = float(self.env.step_dt)
         self.ref_hybrid_upper_body_lin_vel_future_w = _finite_diff_lin_vel(

@@ -37,6 +37,29 @@ def resolve_output_path(motion_path: Path, output_path: Path | None) -> Path:
     return output_path.expanduser().resolve()
 
 
+def reorder_joint_outputs(
+    arrays: dict[str, np.ndarray],
+    source_joint_names: list[str],
+    target_joint_names: list[str],
+) -> dict[str, np.ndarray]:
+    """Return motion outputs with joint fields in the policy ABI order."""
+    if len(source_joint_names) != len(set(source_joint_names)):
+        raise ValueError("Motion model contains duplicate joint names")
+    if len(target_joint_names) != len(set(target_joint_names)):
+        raise ValueError("Policy config contains duplicate joint names")
+    if set(source_joint_names) != set(target_joint_names):
+        missing = sorted(set(source_joint_names) - set(target_joint_names))
+        extra = sorted(set(target_joint_names) - set(source_joint_names))
+        raise ValueError(
+            f"Policy and motion joint sets differ: missing={missing}, extra={extra}"
+        )
+    indices = [source_joint_names.index(name) for name in target_joint_names]
+    reordered = dict(arrays)
+    for name in ("joint_pos", "joint_vel"):
+        reordered[name] = arrays[name][:, indices]
+    return reordered
+
+
 class MotionLookup(nn.Module):
     """Return a reference frame selected by a clamped integer time step."""
 
@@ -224,6 +247,7 @@ def export_motion_to_onnx(
     output_path: Path | None = None,
     model_path: Path = DEFAULT_MODEL,
     target_fps: float = 50.0,
+    policy_joint_names: list[str] | None = None,
 ) -> Path:
     motion_path = motion_path.expanduser().resolve()
     output_path = resolve_output_path(motion_path, output_path)
@@ -237,6 +261,9 @@ def export_motion_to_onnx(
     arrays, fps, joint_names, body_names = _load_motion_arrays(
         motion_path, model_path, target_fps
     )
+    if policy_joint_names is not None:
+        arrays = reorder_joint_outputs(arrays, joint_names, policy_joint_names)
+        joint_names = list(policy_joint_names)
     lookup = MotionLookup(arrays).eval()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     torch.onnx.export(
@@ -284,13 +311,29 @@ def _parser() -> argparse.ArgumentParser:
         default=50.0,
         help="FPS used during training and by policy motion-step offsets.",
     )
+    parser.add_argument(
+        "--policy-config",
+        type=Path,
+        help="Exported policy YAML whose policy_joint_names define the motion ABI order.",
+    )
     return parser
 
 
 def main() -> None:
     args = _parser().parse_args()
+    policy_joint_names = None
+    if args.policy_config is not None:
+        import yaml
+
+        with args.policy_config.expanduser().open(encoding="utf-8") as stream:
+            policy_config = yaml.safe_load(stream)
+        policy_joint_names = list(policy_config["policy_joint_names"])
     output_path = export_motion_to_onnx(
-        args.motion_file, args.output_path, args.model, target_fps=args.target_fps
+        args.motion_file,
+        args.output_path,
+        args.model,
+        target_fps=args.target_fps,
+        policy_joint_names=policy_joint_names,
     )
     print(f"Exported motion ONNX: {output_path}")
 

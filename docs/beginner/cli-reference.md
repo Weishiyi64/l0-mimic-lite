@@ -603,11 +603,14 @@ options:
 usage: run_l0_v2_mimic_lite_onnx_mujoco.py [-h] --policy POLICY [--config CONFIG] --motion MOTION
                                            [--model MODEL] [--provider {auto,cpu,cuda}]
                                            [--control-dt CONTROL_DT] [--physics-dt PHYSICS_DT]
+                                           [--tn-motor | --no-tn-motor]
                                            [--duration DURATION] [--headless]
                                            [--realtime | --no-realtime]
-                                           [--randomization | --no-randomization] [--seed SEED]
+                                           [--randomization | --no-randomization]
+                                           [--reference-ghost | --no-reference-ghost]
+                                           [--reference-ghost-color R G B A] [--seed SEED]
 
-Run a native MimicLite L0 V2 policy ONNX in standalone MuJoCo.
+Run a native MimicLite L0 policy ONNX in standalone V5 MuJoCo.
 
 options:
   -h, --help            show this help message and exit
@@ -619,10 +622,16 @@ options:
   --provider {auto,cpu,cuda}
   --control-dt CONTROL_DT
   --physics-dt PHYSICS_DT
+  --tn-motor, --no-tn-motor
+                        Apply the L0 V5 training torque-speed envelopes
   --duration DURATION   Seconds; 0 runs until viewer closes/motion continues clamped
   --headless
   --realtime, --no-realtime
   --randomization, --no-randomization
+  --reference-ghost, --no-reference-ghost
+                        Overlay the reference pose as a translucent second robot in the viewer
+  --reference-ghost-color R G B A
+                        RGBA color for the reference ghost
   --seed SEED           Random seed; omitted uses fresh entropy on every run.
 ```
 
@@ -635,10 +644,13 @@ options:
 | `--provider` | `'auto'；可选 ('auto', 'cpu', 'cuda')` |
 | `--control-dt` | `None` |
 | `--physics-dt` | `None` |
+| `--tn-motor` | `True` |
 | `--duration` | `0.0` |
 | `--headless` | `False` |
 | `--realtime` | `True` |
 | `--randomization` | `True` |
+| `--reference-ghost` | `False` |
+| `--reference-ghost-color` | `(0.15, 0.75, 1.0, 0.35)` |
 | `--seed` | `None` |
 
 ## deploy/validate_monolithic_sim2sim.py

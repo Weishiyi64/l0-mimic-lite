@@ -59,6 +59,10 @@ class L0V5AssetTests(unittest.TestCase):
             self.assertIn(actuator.effort_limit,
                           {spec["effort"] for spec in MOTOR_SPECS.values()})
 
+    def test_mjlab_runtime_asset_retains_v5_mjcf_source(self):
+        runtime_cfg = L0_V5_WBC_PD_CFG.mjlab()
+        self.assertEqual(Path(runtime_cfg.source_mjcf_path), L0_V5_MJCF)
+
     def test_terminal_tn_drop_is_zero_and_finite(self):
         for table in MOTOR_TABLES.values():
             speed = torch.tensor(

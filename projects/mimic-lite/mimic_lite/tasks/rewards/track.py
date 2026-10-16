@@ -8,6 +8,11 @@ from active_adaptation.utils.math import (
     quat_mul,
     quat_rotate,
 )
+from mimic_lite.assets.l0_upper_body_kinematics import (
+    L0UpperBodyKinematics,
+    l0_asset_mjcf_path,
+    load_l0_upper_body_kinematics,
+)
 
 from typing import List, Sequence, TYPE_CHECKING
 
@@ -77,8 +82,8 @@ def _axis_quaternion(angle: torch.Tensor, axis: int) -> torch.Tensor:
     return quaternion
 
 
-# Same XML offsets as l0_hand_endpoint / l0_head_ori. Used to FK the three
-# hybrid links that motion npz files do not store.
+# Names for the three upper-body links synthesized when motion NPZ files do not
+# store them. Their geometry comes from the active asset's MJCF.
 L0_HYBRID_PRIV_BODY_NAMES = (
     "left_elbow_roll_link",
     "right_elbow_roll_link",
@@ -103,8 +108,9 @@ def fk_l0_elbow_roll_pose(
     root_pos_w: torch.Tensor,
     root_quat_w: torch.Tensor,
     arm_joints: torch.Tensor,
+    kinematics: L0UpperBodyKinematics,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Elbow-roll poses from the existing hand-endpoint kinematic chain."""
+    """Elbow-roll poses from the active L0 MJCF kinematic chain."""
     if arm_joints.shape[-2:] != (2, 3):
         raise ValueError(f"arm_joints must end with (2, 3), got {tuple(arm_joints.shape)}")
     dtype = root_pos_w.dtype
@@ -112,28 +118,35 @@ def fk_l0_elbow_roll_pose(
     batch_shape = root_pos_w.shape[:-1]
     root_quat_sides = root_quat_w.unsqueeze(-2).expand(*batch_shape, 2, 4)
     shoulder_pos_root = torch.tensor(
-        [[0.0, 0.093516, 0.13032], [0.0, -0.093516, 0.13032]],
+        [item.pos for item in kinematics.shoulder_pitch],
         device=device,
         dtype=dtype,
     ).expand(*batch_shape, 2, 3)
     shoulder_quat_root = torch.tensor(
-        [
-            [0.9925459137065508, -0.1218712812127138, 0.0, 0.0],
-            [0.9925459137065508, 0.1218712812127138, 0.0, 0.0],
-        ],
+        [item.quat for item in kinematics.shoulder_pitch],
         device=device,
         dtype=dtype,
     ).expand(*batch_shape, 2, 4)
     shoulder_roll_offset = torch.tensor(
-        [[0.0, 0.0499, 0.0], [0.0, -0.0499, 0.0]],
+        [item.pos for item in kinematics.shoulder_roll],
         device=device,
         dtype=dtype,
     ).expand(*batch_shape, 2, 3)
+    shoulder_roll_fixed_quat = torch.tensor(
+        [item.quat for item in kinematics.shoulder_roll],
+        device=device,
+        dtype=dtype,
+    ).expand(*batch_shape, 2, 4)
     elbow_offset = torch.tensor(
-        [[0.0, 0.065, 0.0], [0.0, -0.065, 0.0]],
+        [item.pos for item in kinematics.elbow_roll],
         device=device,
         dtype=dtype,
     ).expand(*batch_shape, 2, 3)
+    elbow_fixed_quat = torch.tensor(
+        [item.quat for item in kinematics.elbow_roll],
+        device=device,
+        dtype=dtype,
+    ).expand(*batch_shape, 2, 4)
 
     shoulder_pos_w = root_pos_w.unsqueeze(-2) + quat_rotate(
         root_quat_sides, shoulder_pos_root
@@ -145,14 +158,16 @@ def fk_l0_elbow_roll_pose(
     shoulder_roll_pos_w = shoulder_pos_w + quat_rotate(
         shoulder_quat_w, shoulder_roll_offset
     )
+    shoulder_roll_quat_w = quat_mul(shoulder_quat_w, shoulder_roll_fixed_quat)
     shoulder_roll_quat_w = quat_mul(
-        shoulder_quat_w, _axis_quaternion(arm_joints[..., 1], axis=0)
+        shoulder_roll_quat_w, _axis_quaternion(arm_joints[..., 1], axis=0)
     )
     elbow_pos_w = shoulder_roll_pos_w + quat_rotate(
         shoulder_roll_quat_w, elbow_offset
     )
+    elbow_quat_w = quat_mul(shoulder_roll_quat_w, elbow_fixed_quat)
     elbow_quat_w = quat_mul(
-        shoulder_roll_quat_w, _axis_quaternion(arm_joints[..., 2], axis=0)
+        elbow_quat_w, _axis_quaternion(arm_joints[..., 2], axis=0)
     )
     return elbow_pos_w, elbow_quat_w
 
@@ -161,24 +176,33 @@ def fk_l0_neck_roll_pose(
     root_pos_w: torch.Tensor,
     root_quat_w: torch.Tensor,
     neck_joints: torch.Tensor,
+    kinematics: L0UpperBodyKinematics,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Neck-roll pose from the existing head-orientation yaw/pitch/roll chain."""
+    """Neck-roll pose from the active L0 MJCF yaw/pitch/roll chain."""
     if neck_joints.shape[-1] != 3:
         raise ValueError(f"neck_joints must end with 3, got {tuple(neck_joints.shape)}")
     dtype = root_pos_w.dtype
     device = root_pos_w.device
-    yaw = _axis_quaternion(neck_joints[..., 0], axis=2)
-    pitch = _axis_quaternion(neck_joints[..., 1], axis=1)
-    roll = _axis_quaternion(neck_joints[..., 2], axis=0)
-    yaw_quat = quat_mul(root_quat_w, yaw)
-    pitch_quat = quat_mul(yaw_quat, pitch)
-    neck_quat_w = quat_mul(pitch_quat, roll)
-    yaw_offset = torch.tensor([0.0, 0.0, 0.17767], device=device, dtype=dtype)
-    pitch_offset = torch.tensor([0.0, 0.0, 0.025], device=device, dtype=dtype)
-    roll_offset = torch.tensor([0.0, 0.0, 0.048], device=device, dtype=dtype)
+    yaw_offset = torch.tensor(kinematics.neck_yaw.pos, device=device, dtype=dtype)
+    pitch_offset = torch.tensor(kinematics.neck_pitch.pos, device=device, dtype=dtype)
+    roll_offset = torch.tensor(kinematics.neck_roll.pos, device=device, dtype=dtype)
+    yaw_fixed = torch.tensor(kinematics.neck_yaw.quat, device=device, dtype=dtype)
+    pitch_fixed = torch.tensor(kinematics.neck_pitch.quat, device=device, dtype=dtype)
+    roll_fixed = torch.tensor(kinematics.neck_roll.quat, device=device, dtype=dtype)
+
     neck_pos_w = root_pos_w + quat_rotate(root_quat_w, yaw_offset.expand_as(root_pos_w))
+    yaw_quat = quat_mul(root_quat_w, yaw_fixed.expand_as(root_quat_w))
+    yaw_quat = quat_mul(yaw_quat, _axis_quaternion(neck_joints[..., 0], axis=2))
     neck_pos_w = neck_pos_w + quat_rotate(yaw_quat, pitch_offset.expand_as(root_pos_w))
+    pitch_quat = quat_mul(yaw_quat, pitch_fixed.expand_as(root_quat_w))
+    pitch_quat = quat_mul(
+        pitch_quat, _axis_quaternion(neck_joints[..., 1], axis=1)
+    )
     neck_pos_w = neck_pos_w + quat_rotate(pitch_quat, roll_offset.expand_as(root_pos_w))
+    neck_quat_w = quat_mul(pitch_quat, roll_fixed.expand_as(root_quat_w))
+    neck_quat_w = quat_mul(
+        neck_quat_w, _axis_quaternion(neck_joints[..., 2], axis=0)
+    )
     return neck_pos_w, neck_quat_w
 
 
@@ -187,13 +211,14 @@ def fk_l0_hybrid_priv_bodies(
     root_quat_w: torch.Tensor,
     arm_joints: torch.Tensor,
     neck_joints: torch.Tensor,
+    kinematics: L0UpperBodyKinematics,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """World poses for left elbow, right elbow, and neck roll."""
     elbow_pos_w, elbow_quat_w = fk_l0_elbow_roll_pose(
-        root_pos_w, root_quat_w, arm_joints
+        root_pos_w, root_quat_w, arm_joints, kinematics
     )
     neck_pos_w, neck_quat_w = fk_l0_neck_roll_pose(
-        root_pos_w, root_quat_w, neck_joints
+        root_pos_w, root_quat_w, neck_joints, kinematics
     )
     pos_w = torch.cat((elbow_pos_w, neck_pos_w.unsqueeze(-2)), dim=-2)
     quat_w = torch.cat((elbow_quat_w, neck_quat_w.unsqueeze(-2)), dim=-2)
@@ -369,6 +394,9 @@ class l0_head_ori_exp(TrackReward, namespace="mimic_lite"):
         self.sigma = float(sigma)
         self.body_index_asset = body_indices[0]
         self.neck_joint_indices_tracking = neck_joint_indices
+        self.upper_body_kinematics = load_l0_upper_body_kinematics(
+            l0_asset_mjcf_path(self.command_manager.asset)
+        )
 
     def _compute(self):
         neck_joint_pos = self.command_manager.ref_joint_pos[
@@ -379,6 +407,7 @@ class l0_head_ori_exp(TrackReward, namespace="mimic_lite"):
             self.command_manager.ref_root_pos_future_w[:, ref_step],
             self.command_manager.ref_root_quat_future_w[:, ref_step],
             neck_joint_pos,
+            self.upper_body_kinematics,
         )
         robot_head_quat_w = self.command_manager.asset.data.body_link_quat_w[
             :, self.body_index_asset
@@ -433,35 +462,14 @@ class _l0_hand_endpoint_tracking(TrackReward, namespace="mimic_lite"):
         self.sigma = float(sigma)
         self.hand_body_indices_asset = body_indices
         self.arm_joint_indices_tracking = arm_joint_indices
-
-        # Side order is left, right. Values come from l0_v2.xml. The tracked
-        # body origin is at the elbow joint, so the final offset reaches the
-        # physical end of the terminal link and makes elbow roll observable.
-        dtype = torch.float32
-        self.shoulder_pos_root = torch.tensor(
-            [[0.0, 0.093516, 0.13032], [0.0, -0.093516, 0.13032]],
-            device=self.device,
-            dtype=dtype,
+        self.upper_body_kinematics = load_l0_upper_body_kinematics(
+            l0_asset_mjcf_path(self.command_manager.asset)
         )
-        self.shoulder_quat_root = torch.tensor(
-            [
-                [0.9925459137065508, -0.1218712812127138, 0.0, 0.0],
-                [0.9925459137065508, 0.1218712812127138, 0.0, 0.0],
-            ],
+        self.endpoint_offset = torch.tensor(
+            self.upper_body_kinematics.endpoint_offset,
             device=self.device,
-            dtype=dtype,
+            dtype=torch.float32,
         )
-        self.shoulder_roll_offset = torch.tensor(
-            [[0.0, 0.0499, 0.0], [0.0, -0.0499, 0.0]],
-            device=self.device,
-            dtype=dtype,
-        )
-        self.elbow_offset = torch.tensor(
-            [[0.0, 0.065, 0.0], [0.0, -0.065, 0.0]],
-            device=self.device,
-            dtype=dtype,
-        )
-        self.endpoint_offset = self.elbow_offset.clone()
 
     def _target_endpoint_pose(self) -> tuple[torch.Tensor, torch.Tensor]:
         arm_pos = self.command_manager.ref_joint_pos[
@@ -472,6 +480,7 @@ class _l0_hand_endpoint_tracking(TrackReward, namespace="mimic_lite"):
             self.command_manager.ref_root_pos_future_w[:, ref_step],
             self.command_manager.ref_root_quat_future_w[:, ref_step],
             arm_pos,
+            self.upper_body_kinematics,
         )
         endpoint_pos_w = elbow_pos_w + quat_rotate(
             elbow_quat_w,

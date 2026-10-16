@@ -89,6 +89,29 @@ def _yaw_quaternion(q: np.ndarray) -> np.ndarray:
     return np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
 
 
+def _append_reference_ghost(
+    model: mujoco.MjModel,
+    reference_data: mujoco.MjData,
+    option: mujoco.MjvOption,
+    perturb: mujoco.MjvPerturb,
+    scene: mujoco.MjvScene,
+    color: list[float] | tuple[float, float, float, float],
+) -> None:
+    """Append translucent reference geoms to a MuJoCo viewer scene."""
+    first_ghost_geom = scene.ngeom
+    mujoco.mjv_addGeoms(
+        model,
+        reference_data,
+        option,
+        perturb,
+        mujoco.mjtCatBit.mjCAT_DYNAMIC,
+        scene,
+    )
+    ghost_rgba = np.asarray(color, dtype=np.float32)
+    for geom_index in range(first_ghost_geom, scene.ngeom):
+        scene.geoms[geom_index].rgba[:] = ghost_rgba
+
+
 def action_to_position_target(
     action: np.ndarray, scale: np.ndarray, offset: np.ndarray
 ) -> np.ndarray:
@@ -473,6 +496,7 @@ def run(args: argparse.Namespace) -> None:
     cfg = _load_config(args.policy, motion.joint_names, args.config)
     model = mujoco.MjModel.from_xml_path(str(args.model))
     data = mujoco.MjData(model)
+    reference_data = mujoco.MjData(model) if args.reference_ghost else None
     control_dt = cfg["control_dt"] if args.control_dt is None else args.control_dt
     model.opt.timestep = cfg["physics_dt"] if args.physics_dt is None else args.physics_dt
     steps_per_control = int(round(control_dt / model.opt.timestep))
@@ -564,6 +588,13 @@ def run(args: argparse.Namespace) -> None:
     )
 
     viewer = None
+    ghost_option = None
+    ghost_perturb = None
+    if args.reference_ghost:
+        ghost_option = mujoco.MjvOption()
+        mujoco.mjv_defaultOption(ghost_option)
+        ghost_perturb = mujoco.MjvPerturb()
+        mujoco.mjv_defaultPerturb(ghost_perturb)
     if not args.headless:
         from mujoco import viewer as mujoco_viewer
 
@@ -643,13 +674,40 @@ def run(args: argparse.Namespace) -> None:
             previous_action = action.copy()
             control_index += 1
             if viewer is not None:
+                if args.reference_ghost:
+                    ghost_ref = motion.sample_index(control_index)
+                    reference_data.qpos[root_qpos : root_qpos + 3] = (
+                        ghost_ref["body_pos_w"][root_motion_index]
+                    )
+                    reference_data.qpos[root_qpos + 3 : root_qpos + 7] = (
+                        ghost_ref["body_quat_w"][root_motion_index]
+                    )
+                    reference_data.qpos[qpos_ids] = ghost_ref["joint_pos"]
+                    mujoco.mj_forward(model, reference_data)
+                    with viewer.lock():
+                        viewer.user_scn.ngeom = 0
+                        _append_reference_ghost(
+                            model,
+                            reference_data,
+                            ghost_option,
+                            ghost_perturb,
+                            viewer.user_scn,
+                            args.reference_ghost_color,
+                        )
                 viewer.sync()
             if args.realtime:
                 deadline = start_wall + control_index * control_dt
                 time.sleep(max(0.0, deadline - time.monotonic()))
     finally:
         if viewer is not None:
+            if args.reference_ghost:
+                with viewer.lock():
+                    viewer.user_scn.ngeom = 0
+                viewer.sync()
             viewer.close()
+            # The passive viewer owns a render thread. Let it release the user
+            # scene before reference_data and model leave scope.
+            time.sleep(0.1)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -669,6 +727,20 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--realtime", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--randomization", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--reference-ghost",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Overlay the reference pose as a translucent second robot in the viewer",
+    )
+    parser.add_argument(
+        "--reference-ghost-color",
+        type=float,
+        nargs=4,
+        metavar=("R", "G", "B", "A"),
+        default=(0.15, 0.75, 1.0, 0.35),
+        help="RGBA color for the reference ghost",
+    )
     parser.add_argument(
         "--seed",
         type=int,

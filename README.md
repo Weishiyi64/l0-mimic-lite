@@ -633,10 +633,12 @@ PY
 export MOTION_NPZ="$NPZ/L0_hello1.npz"  # 换成要执行的动作
 python projects/mimic-lite/scripts/deploy/export_motion_to_onnx.py \
   --motion-file "$MOTION_NPZ" --model "$MODEL" --target-fps 50 \
+  --policy-config "$EXP/onnx/policy.yaml" \
   --output-path "$EXP/onnx/reference_motion.onnx"
 ```
 
 策略 ONNX 是控制器；motion ONNX 是参考轨迹。换动作时重新导出 motion，并重新生成部署包。
+V5 的 MJCF 关节顺序与策略 ABI 不同，`--policy-config` 会按名称把 motion 的关节字段重排为策略顺序；不要省略。
 
 ## 9. sim2sim 与参考影子录像
 
@@ -659,7 +661,7 @@ bash projects/mimic-lite/scripts/deploy/prepare_monolithic_deploy.sh \
 | `native_policy_deploy.onnx` | 两输入策略中间产物 |
 | `native_motion_deploy.onnx` | 独立仿真与影子显示使用的完整参考 |
 
-**当前打包器固定使用旧 PD**，从导出 YAML 读取 action scale，不会自动迁移新 PD checkpoint 的增益。本文主线使用仓库当前旧 PD。其他 PD 策略需先对齐资产、导出 YAML 和部署配置。
+打包器从策略同名导出 YAML 按关节名读取并重排 PD、默认关节角和 action scale，不再内置旧 V2 PD。V5 bundle 因此使用实际导出策略的 V5 增益；任何关节缺失、重复或正则多重匹配都会直接拒绝打包。
 
 核对本次 PD 和动作缩放：
 
@@ -753,7 +755,7 @@ Windows 无 Bash 时，可依次直接调用 `export_motion_to_onnx.py`、`prepa
 | Stage 2 缺少一类角色 | 检查数据覆盖与 Stage 1 能力，重新分层，不伪造标签 |
 | checkpoint 模块加载失败 | 核对 PPO-ROA / PPO、输入名称、维度、load mode；不要忽略加载警告 |
 | 部署拒绝 `command_short` | 按 8.2 适配导出副本并做数值校验 |
-| PD 检查不通过 | checkpoint 与固定旧 PD 打包器不一致，先恢复兼容配置 |
+| PD 检查不通过 | checkpoint 导出 YAML 与资产或部署关节集合不一致，先核对实际导出配置 |
 | 没有参考影子 | 使用 `deploy`、`native_motion_deploy.onnx` 和 `--reference-ghost` |
 | GUI / EGL 错误 | 先用 headless；录像仍需要可用 OpenGL/EGL 和容器设备暴露 |
 | 视频停在末帧 | 超过时长后参考钳制到末帧，从 motion 元数据读取 `duration_s` |

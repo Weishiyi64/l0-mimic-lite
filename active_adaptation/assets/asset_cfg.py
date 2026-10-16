@@ -39,6 +39,7 @@ elif aa.get_backend() == "mjlab":
 
     @dataclass
     class EntityCfg(_EntityCfg):
+        source_mjcf_path: Optional[str | Path] = None
         joint_symmetry_mapping: Optional[Dict[str, Tuple[int, str]]] = None
         spatial_symmetry_mapping: Optional[Dict[str, str]] = None
         joint_names_simulation: Optional[List[str]] = None
@@ -538,6 +539,7 @@ class AssetCfg:
         return EntityCfg(
             init_state=self.init_state.mjlab(),
             spec_fn=lambda: spec,
+            source_mjcf_path=self.mjcf_path,
             articulation=EntityArticulationInfoCfg(
                 actuators=tuple(
                     actuator.mjlab()

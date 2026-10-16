@@ -22,6 +22,12 @@ algo:
   policy_lr: 3.0e-5
   adaptive_lr_max: 3.0e-5
 
+training_control:
+  # Selection evaluation runs beside the paused 4096-env training process.
+  # Keep its auxiliary environment small enough to avoid the 2.20-GiB
+  # allocation failure observed at iteration 1600 on the 16-GiB RTX 4080.
+  eval_num_envs: 16
+
 wandb:
   name: emotions_finetune
   tags: [emotions, transfer_base, independent_motion, adaptive_lr, plateau_stop]

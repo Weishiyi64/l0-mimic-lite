@@ -86,11 +86,36 @@ def selected_history(history: deque[np.ndarray]) -> np.ndarray:
     return np.concatenate([newest[index] for index in HISTORY_STEPS])[None].astype(np.float32)
 
 
-def _axis_quaternion(angle: float, axis: int) -> np.ndarray:
-    quat = np.zeros(4, dtype=np.float64)
-    quat[0] = np.cos(0.5 * angle)
-    quat[axis + 1] = np.sin(0.5 * angle)
-    return quat
+def _required_mujoco_id(
+    model: mujoco.MjModel, object_type: mujoco.mjtObj, name: str
+) -> int:
+    object_id = mujoco.mj_name2id(model, object_type, name)
+    if object_id < 0:
+        raise ValueError(f"MuJoCo model has no required object {name!r}")
+    return object_id
+
+
+def _append_reference_ghost(
+    model: mujoco.MjModel,
+    reference_data: mujoco.MjData,
+    option: mujoco.MjvOption,
+    perturb: mujoco.MjvPerturb,
+    scene: mujoco.MjvScene,
+    color: list[float] | tuple[float, float, float, float],
+) -> None:
+    """Append translucent reference geoms to a viewer or renderer scene."""
+    first_ghost_geom = scene.ngeom
+    mujoco.mjv_addGeoms(
+        model,
+        reference_data,
+        option,
+        perturb,
+        mujoco.mjtCatBit.mjCAT_DYNAMIC,
+        scene,
+    )
+    ghost_rgba = np.asarray(color, dtype=np.float32)
+    for geom_index in range(first_ghost_geom, scene.ngeom):
+        scene.geoms[geom_index].rgba[:] = ghost_rgba
 
 
 def run(args: argparse.Namespace) -> None:
@@ -119,12 +144,18 @@ def run(args: argparse.Namespace) -> None:
             model, mujoco.mjtObj.mjOBJ_BODY, "right_elbow_roll_link"
         ),
     ])
-    hand_endpoint_offsets = np.asarray(
-        [[0.0, 0.065, 0.0], [0.0, -0.065, 0.0]], dtype=np.float64
+    hand_endpoint_offsets = np.stack(
+        [
+            model.geom_pos[
+                _required_mujoco_id(
+                    model,
+                    mujoco.mjtObj.mjOBJ_GEOM,
+                    f"{side}_elbow_roll_link_collision",
+                )
+            ].copy()
+            for side in ("left", "right")
+        ]
     )
-    neck_joint_indices = [joint_names.index(name) for name in (
-        "neck_yaw_joint", "neck_pitch_joint", "neck_roll_joint"
-    )]
     effort = np.maximum(
         np.abs(model.actuator_forcerange[actuator_ids, 0]),
         np.abs(model.actuator_forcerange[actuator_ids, 1]),
@@ -217,6 +248,11 @@ def run(args: argparse.Namespace) -> None:
     record_camera = None
     ghost_option = None
     ghost_perturb = None
+    if args.reference_ghost:
+        ghost_option = mujoco.MjvOption()
+        mujoco.mjv_defaultOption(ghost_option)
+        ghost_perturb = mujoco.MjvPerturb()
+        mujoco.mjv_defaultPerturb(ghost_perturb)
     if args.record:
         video_path = args.record_path
         if video_path is None:
@@ -233,11 +269,6 @@ def run(args: argparse.Namespace) -> None:
         record_camera.distance = 2.5
         record_camera.azimuth = 135.0
         record_camera.elevation = -20.0
-        if args.reference_ghost:
-            ghost_option = mujoco.MjvOption()
-            mujoco.mjv_defaultOption(ghost_option)
-            ghost_perturb = mujoco.MjvPerturb()
-            mujoco.mjv_defaultPerturb(ghost_perturb)
     control_index = 0
     start_wall = time.monotonic()
     while (steps is None or control_index < steps) and (
@@ -295,16 +326,13 @@ def run(args: argparse.Namespace) -> None:
         joint_error = data.qpos[qpos_ids] - ref["joint_pos"]
         joint_squared_error_sum += np.square(joint_error)
         joint_absolute_error_sum += np.abs(joint_error)
-        yaw, pitch, roll = (
-            float(ref["joint_pos"][index]) for index in neck_joint_indices
-        )
-        target_head_quat = _quat_multiply(
-            _quat_multiply(
-                _quat_multiply(ref_quat, _axis_quaternion(yaw, 2)),
-                _axis_quaternion(pitch, 1),
-            ),
-            _axis_quaternion(roll, 0),
-        )
+        reference_data.qpos[root_qpos : root_qpos + 3] = ref["body_pos_w"][
+            root_motion_index
+        ]
+        reference_data.qpos[root_qpos + 3 : root_qpos + 7] = ref_quat
+        reference_data.qpos[qpos_ids] = ref["joint_pos"]
+        mujoco.mj_forward(model, reference_data)
+        target_head_quat = _quat_normalize(reference_data.xquat[head_body_id].copy())
         robot_head_quat = _quat_normalize(data.xquat[head_body_id].copy())
         head_angle_error = 2.0 * np.arccos(
             np.clip(abs(float(np.dot(target_head_quat, robot_head_quat))), 0.0, 1.0)
@@ -312,12 +340,6 @@ def run(args: argparse.Namespace) -> None:
         head_angle_squared_error_sum += head_angle_error * head_angle_error
         head_angle_absolute_error_sum += head_angle_error
         head_angle_max_error = max(head_angle_max_error, head_angle_error)
-        reference_data.qpos[root_qpos : root_qpos + 3] = ref["body_pos_w"][
-            root_motion_index
-        ]
-        reference_data.qpos[root_qpos + 3 : root_qpos + 7] = ref_quat
-        reference_data.qpos[qpos_ids] = ref["joint_pos"]
-        mujoco.mj_forward(model, reference_data)
         robot_hand_positions = np.stack([
             data.xpos[body_id]
             + _quat_to_matrix(data.xquat[body_id]) @ endpoint_offset
@@ -416,6 +438,17 @@ def run(args: argparse.Namespace) -> None:
             raise RuntimeError(f"Simulation became non-finite at control step {control_index}")
         control_index += 1
         if viewer is not None:
+            if args.reference_ghost:
+                with viewer.lock():
+                    viewer.user_scn.ngeom = 0
+                    _append_reference_ghost(
+                        model,
+                        reference_data,
+                        ghost_option,
+                        ghost_perturb,
+                        viewer.user_scn,
+                        args.reference_ghost_color,
+                    )
             viewer.sync()
             if args.realtime:
                 deadline = start_wall + control_index * control_dt
@@ -423,21 +456,24 @@ def run(args: argparse.Namespace) -> None:
         if video_writer is not None and renderer is not None and record_camera is not None:
             renderer.update_scene(data, camera=record_camera)
             if args.reference_ghost:
-                first_ghost_geom = renderer.scene.ngeom
-                mujoco.mjv_addGeoms(
+                _append_reference_ghost(
                     model,
                     reference_data,
                     ghost_option,
                     ghost_perturb,
-                    mujoco.mjtCatBit.mjCAT_DYNAMIC,
                     renderer.scene,
+                    args.reference_ghost_color,
                 )
-                ghost_rgba = np.asarray(args.reference_ghost_color, dtype=np.float32)
-                for geom_index in range(first_ghost_geom, renderer.scene.ngeom):
-                    renderer.scene.geoms[geom_index].rgba[:] = ghost_rgba
             video_writer.append_data(renderer.render())
     if viewer is not None:
+        if args.reference_ghost:
+            with viewer.lock():
+                viewer.user_scn.ngeom = 0
+            viewer.sync()
         viewer.close()
+        # launch_passive owns a render thread; allow it to release the user
+        # scene before reference_data and model leave scope.
+        time.sleep(0.1)
     if video_writer is not None:
         video_writer.close()
     if renderer is not None:
@@ -571,7 +607,7 @@ def main() -> None:
         "--reference-ghost",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Overlay the reference pose as a translucent second robot in recordings",
+        help="Overlay the reference pose as a translucent second robot in the viewer and recordings",
     )
     parser.add_argument(
         "--reference-ghost-color",

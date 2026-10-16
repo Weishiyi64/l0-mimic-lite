@@ -123,12 +123,14 @@ class EmotionBatchTests(unittest.TestCase):
                 self.assertEqual(cfg.algo.critic_lr, 1e-4)
                 self.assertEqual(cfg.algo.desired_kl, .0015)
                 self.assertFalse(cfg.training_control.stop_on_target or cfg.training_control.stop_on_score_regression)
+                self.assertEqual(cfg.training_control.eval_num_envs, 16)
                 self.assertEqual(cfg.training_control.min_iters, 2000)
                 self.assertEqual(cfg.training_control.patience_evals, 12)
                 self.assertEqual(cfg.task.reward_weight_schedule, [])
                 for name in ("observation", "input", "robot", "randomization", "l0_action_scaling", "sim"):
                     self.assertEqual(cfg.task[name], template.task[name])
                 self.assertEqual(evaluation.task.max_episode_length, 1250)
+                self.assertEqual(evaluation.task.num_envs, 16)
                 self.assertEqual(evaluation.checkpoint_load_mode, "eval")
                 self.assertFalse(evaluation.training_control.early_stop or evaluation.training_control.select_best)
                 self.assertEqual(

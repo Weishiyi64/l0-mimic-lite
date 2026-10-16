@@ -8,8 +8,8 @@ Build an unchanged-ROS2-controller deployment bundle from MimicLite ONNX files.
 Usage:
   prepare_monolithic_deploy.sh POLICY.onnx MOTION.onnx OUTPUT_DIR
 
-POLICY.yaml must be beside POLICY.onnx. Its exported policy_joint_names and
-action_scale are validated and copied into the generated rl_config.yaml.
+POLICY.yaml must be beside POLICY.onnx. Its exported joint order, PD gains,
+default joint angles, and action_scale are validated and copied into rl_config.yaml.
 
 Output:
   OUTPUT_DIR/policy.onnx

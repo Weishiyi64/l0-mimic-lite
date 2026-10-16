@@ -50,6 +50,20 @@ def _value_infos(values: list[onnx.ValueInfoProto]) -> dict[str, onnx.ValueInfoP
     return {value.name: value for value in values}
 
 
+def _rename_graph_value(model: onnx.ModelProto, old: str, new: str) -> None:
+    """Rename a public graph value and every node reference to it."""
+    for value in [*model.graph.input, *model.graph.output, *model.graph.value_info]:
+        if value.name == old:
+            value.name = new
+    for node in model.graph.node:
+        for index, name in enumerate(node.input):
+            if name == old:
+                node.input[index] = new
+        for index, name in enumerate(node.output):
+            if name == old:
+                node.output[index] = new
+
+
 def _wrap_fixed_batch(model: onnx.ModelProto) -> None:
     """Wrap the original rank-1 graph without changing its internal math."""
     graph = model.graph
@@ -107,9 +121,12 @@ def prepare_policy(source: Path, output: Path, opset: int) -> None:
     source_model = onnx.load(str(source))
     source_inputs = _value_infos(list(source_model.graph.input))
     source_outputs = _value_infos(list(source_model.graph.output))
-    if set(source_inputs) != set(POLICY_INPUT_DIMS):
+    command_input = "command_short" if "command_short" in source_inputs else "command"
+    expected_source_inputs = {"policy", command_input}
+    if set(source_inputs) != expected_source_inputs:
         raise ValueError(
-            f"Policy inputs must be {sorted(POLICY_INPUT_DIMS)}, got {sorted(source_inputs)}"
+            "Policy inputs must be ['policy', 'command'] or "
+            f"['policy', 'command_short'], got {sorted(source_inputs)}"
         )
     if set(source_outputs) != set(POLICY_OUTPUT_DIMS):
         raise ValueError(
@@ -117,6 +134,8 @@ def prepare_policy(source: Path, output: Path, opset: int) -> None:
         )
 
     model = source_model
+    if command_input == "command_short":
+        _rename_graph_value(model, "command_short", "command")
     current_opset = next(
         item.version for item in model.opset_import if item.domain in ("", "ai.onnx")
     )
@@ -145,7 +164,10 @@ def prepare_policy(source: Path, output: Path, opset: int) -> None:
         name: rng.standard_normal(dim, dtype=np.float32)
         for name, dim in POLICY_INPUT_DIMS.items()
     }
-    source_result = _session(source).run(None, unbatched)[0]
+    source_feed = dict(unbatched)
+    if command_input == "command_short":
+        source_feed["command_short"] = source_feed.pop("command")
+    source_result = _session(source).run(None, source_feed)[0]
     deploy_result = _session(output).run(
         None, {name: value[None] for name, value in unbatched.items()}
     )[0]

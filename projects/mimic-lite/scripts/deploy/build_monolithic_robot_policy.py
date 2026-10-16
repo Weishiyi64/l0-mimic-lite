@@ -13,7 +13,7 @@ import torch
 from onnx import compose
 from torch import nn
 
-from monolithic_policy_config import load_policy_action_scale
+from monolithic_policy_config import load_policy_deploy_config
 
 
 HISTORY_STEPS = (0, 1, 2, 3, 4, 8, 16)
@@ -216,6 +216,22 @@ class ClockMotion(nn.Module):
         return self.root_pos[index], self.root_quat[index], clock, self.root_quat[index]
 
 
+def joint_reorder_indices(
+    source_joint_names: list[str], target_joint_names: tuple[str, ...]
+) -> list[int]:
+    """Return strict name-based indices from a motion ABI to the controller ABI."""
+    if len(source_joint_names) != len(set(source_joint_names)):
+        raise ValueError("Duplicate joint names in motion metadata")
+    missing = sorted(set(target_joint_names) - set(source_joint_names))
+    extra = sorted(set(source_joint_names) - set(target_joint_names))
+    if missing or extra:
+        raise ValueError(
+            "Motion/controller joint set mismatch; "
+            f"missing={missing}, extra={extra}"
+        )
+    return [source_joint_names.index(name) for name in target_joint_names]
+
+
 def load_motion(
     path: Path,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -223,6 +239,13 @@ def load_motion(
     meta = {item.key: item.value for item in model.metadata_props}
     frames = int(meta["num_frames"])
     body_names = meta["body_names"].split(",")
+    if "joint_names" not in meta:
+        raise ValueError(f"{path}: motion ONNX metadata has no joint_names")
+    source_joint_names = meta["joint_names"].split(",")
+    try:
+        joint_indices = joint_reorder_indices(source_joint_names, JOINT_ORDER)
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
     root_index = body_names.index("base_link")
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w = [], [], [], [], []
@@ -232,8 +255,8 @@ def load_motion(
             session.run(None, {"time_step": np.array([[index]], np.float32)}),
             strict=True,
         ))
-        joint_pos.append(values["joint_pos"][0])
-        joint_vel.append(values["joint_vel"][0])
+        joint_pos.append(values["joint_pos"][0, joint_indices])
+        joint_vel.append(values["joint_vel"][0, joint_indices])
         root_pos.append(values["body_pos_w"][0, root_index])
         root_quat.append(values["body_quat_w"][0, root_index])
         root_ang_vel_w.append(values["body_ang_vel_w"][0, root_index])
@@ -244,9 +267,15 @@ def load_motion(
 
 
 def export(args: argparse.Namespace) -> None:
-    action_scale = load_policy_action_scale(args.policy_config, JOINT_ORDER)
+    deploy_config = load_policy_deploy_config(args.policy_config, JOINT_ORDER)
     joint_order_text = repr(list(JOINT_ORDER))
-    action_scale_text = "[" + ", ".join(f"{value:.10g}" for value in action_scale) + "]"
+    def format_values(values: list[float]) -> str:
+        return "[" + ", ".join(f"{value:.17g}" for value in values) + "]"
+
+    action_scale_text = format_values(deploy_config.action_scale)
+    kp_text = format_values(deploy_config.joint_kp)
+    kd_text = format_values(deploy_config.joint_kd)
+    default_joint_pos_text = format_values(deploy_config.default_joint_pos)
     joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w = load_motion(args.motion)
     adapter = MonolithicInputAdapter(
         joint_pos, joint_vel, root_pos, root_quat, root_ang_vel_w
@@ -300,7 +329,8 @@ def export(args: argparse.Namespace) -> None:
         "frame_stack_indices": "0,-1,-2,-3,-4,-8,-16",
         "single_obs_layout": "root_pos:3,root_quat:4,time_step:1,anchor_ori:6,base_ang_vel:3,joint_pos:21,joint_vel:21,actions:21",
         "embedded_motion": args.motion.name,
-        "action_scale_source": args.policy_config.name,
+        "controller_config_source": args.policy_config.name,
+        "joint_order": ",".join(JOINT_ORDER),
     }.items():
         merged.metadata_props.append(onnx.StringStringEntryProto(key=key, value=value))
     onnx.checker.check_model(merged)
@@ -314,9 +344,9 @@ def export(args: argparse.Namespace) -> None:
   pub_imitationref_joint_states: false
   joint_order_isaac: {joint_order_text}
   joint_order_mj: {joint_order_text}
-  kps: [11.843525, 11.843525, 11.843525, 11.843525, 21.476259, 5.448969, 11.843525, 11.843525, 11.843525, 11.843525, 21.476259, 5.448969, 0.690872, 0.690872, 0.690872, 0.690872, 0.690872, 0.690872, 5.448969, 5.448969, 5.448969]
-  kds: [1.884956, 1.884956, 1.884956, 1.884956, 4.101663, 1.040676, 1.884956, 1.884956, 1.884956, 1.884956, 4.101663, 1.040676, 0.109956, 0.109956, 0.109956, 0.109956, 0.109956, 0.109956, 0.867230, 0.867230, 0.867230]
-  default_joint_angles: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  kps: {kp_text}
+  kds: {kd_text}
+  default_joint_angles: {default_joint_pos_text}
   action_scale: {action_scale_text}
   policy_frequency: 50
   lowlevel_frequency: 500

@@ -214,11 +214,11 @@ python projects/mimic-lite/scripts/deploy/export_motion_to_onnx.py \
 
 ### deploy/build_monolithic_robot_policy.py
 
-构建控制器需要的一输入策略图和动作图，并生成 `rl_config.yaml`。参数为 `--policy`、`--policy-config`、`--motion`、`--policy-output`、`--motion-output`、`--config-output`。从同名导出 YAML 读取关节顺序和 action scale。由标准包装 shell 调用。
+构建控制器需要的一输入策略图和动作图，并生成 `rl_config.yaml`。参数为 `--policy`、`--policy-config`、`--motion`、`--policy-output`、`--motion-output`、`--config-output`。从同名导出 YAML 按关节名读取并重排 PD、默认关节角和 action scale；motion ONNX 也按元数据中的关节名重排为控制器顺序。由标准包装 shell 调用。
 
 ### deploy/monolithic_policy_config.py
 
-供打包器导入的辅助模块，不是独立命令行程序。读取并按控制器关节名重排 action scale，拒绝缺失、重复、非有限或非正的缩放值。遇到其校验错误应核对导出 YAML，不要绕过断言。
+供打包器导入的辅助模块，不是独立命令行程序。读取并按控制器关节名解析 action scale、PD 和默认关节角，拒绝缺失、重复、非有限、非法增益或正则多重匹配。遇到其校验错误应核对导出 YAML，不要绕过断言。
 
 ### deploy/prepare_monolithic_deploy.sh
 
@@ -230,7 +230,7 @@ bash projects/mimic-lite/scripts/deploy/prepare_monolithic_deploy.sh \
   "$EXP/onnx/policy.onnx" "$EXP/onnx/reference_motion.onnx" "$EXP/bundle"
 ```
 
-要求策略同名 YAML 存在。生成 `policy.onnx`、`motion.onnx`、`rl_config.yaml` 和两个 `native_*_deploy.onnx` 中间文件。部署策略接口为 `obs[1,560] → actions[1,21]`，与原生双输入接口不同。它不生成 TensorRT engine；配置中的 `.trt` 文件名只是后续预期文件名。当前打包器使用固定旧 PD，应按根 README 第 9.1 节检查 PD 和 action scale。
+要求策略同名 YAML 存在。生成 `policy.onnx`、`motion.onnx`、`rl_config.yaml` 和两个 `native_*_deploy.onnx` 中间文件。部署策略接口为 `obs[1,560] → actions[1,21]`，与原生双输入接口不同。它不生成 TensorRT engine；配置中的 `.trt` 文件名只是后续预期文件名。打包器从 YAML 复制实际策略的 PD、默认角和 action scale，仍应按根 README 第 9.1 节逐项核对。
 
 ### deploy/sim2sim.sh
 
@@ -247,7 +247,7 @@ bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
 
 ### deploy/run_l0_v2_mimic_lite_onnx_mujoco.py
 
-`sim2sim.sh native` 调用的原生 runner，输入 `--policy` 和 `--motion`；可选 `--provider auto|cpu|cuda`、`--model`、`--control-dt`、`--physics-dt`、`--duration`。标准原生接口是 `policy[399] + command[240] → action[21]`。通常通过 shell 调用；它与 monolithic runner 的录像和参数集合不同，应分别查看 `native --help`、`deploy --help`。
+`sim2sim.sh native` 调用的原生 runner，输入 `--policy` 和 `--motion`；可选 `--provider auto|cpu|cuda`、`--model`、`--control-dt`、`--physics-dt`、`--duration`。传入 `--reference-ghost` 后，MuJoCo viewer 会同时显示白色策略机器人和青色半透明参考机器人；`--reference-ghost-color R G B A` 可调整颜色。标准原生接口是 `policy[399] + command[240] → action[21]`。通常通过 shell 调用；它与 monolithic runner 的录像和参数集合不同，应分别查看 `native --help`、`deploy --help`。
 
 ### deploy/validate_monolithic_sim2sim.py
 

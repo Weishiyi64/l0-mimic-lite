@@ -392,7 +392,7 @@ print('PD_AND_ACTION_SCALE_PASS')
 PY
 ```
 
-当前打包器使用固定旧 PD，核对失败时先查资产与部署差异，不继续声称接口一致。bundle 含 `policy.onnx`、`motion.onnx`、`rl_config.yaml` 和两个 native 中间文件；本地 sim2sim 不需要 TensorRT engine。
+打包器从导出 YAML 按关节名复制实际策略的 PD、默认角和 action scale；核对失败时先查资产、关节集合与导出配置差异，不继续声称接口一致。bundle 含 `policy.onnx`、`motion.onnx`、`rl_config.yaml` 和两个 native 中间文件；本地 sim2sim 不需要 TensorRT engine。
 
 ## 10 独立 sim2sim 与参考影子
 
@@ -460,7 +460,7 @@ MUJOCO_GL=glfw bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
   --reference-ghost --reference-ghost-color 0.15 0.75 1.0 0.35
 ```
 
-上述参数接在同一条 sim2sim 命令后使用。当前 `--reference-ghost` 只叠加到录制视频，原生 viewer 窗口中只显示实际机器人。无桌面的 SSH 会话可以使用第 10 节的 `--headless --no-realtime --record`；原生窗口需要有效的桌面 `DISPLAY` 和 OpenGL 上下文，浏览器远程查看训练环境则使用第 7.1 节。
+上述参数接在同一条 sim2sim 命令后使用。`deploy` 和 `native` viewer 均支持 `--reference-ghost`：白色为实际策略机器人，青色半透明为参考机器人。无桌面的 SSH 会话可以使用第 10 节的 `--headless --no-realtime --record`；原生窗口需要有效的桌面 `DISPLAY` 和 OpenGL 上下文，浏览器远程查看训练环境则使用第 7.1 节。
 
 该 deploy 入口的 ONNX 推理使用 CPUExecutionProvider，仿真使用独立 MuJoCo，PT play 则使用 MJLab/CUDA。两者分别用于检查训练环境行为和导出后的部署行为，观察时继续核对关节顺序、缩放、控制周期及动作跟踪证据。
 
@@ -1071,8 +1071,8 @@ bash projects/mimic-lite/scripts/train_batch_lower_recovery.sh \
 |---|---|---|
 | policy_type、policy_name、motion_name | 控制器类型及加载文件名 | 部署控制器约定 |
 | joint_order_isaac、joint_order_mj | 策略输出与机器人关节顺序 | policy.yaml，并核对 motion 的关节名称 |
-| kps、kds | 各关节 PD 增益 | 打包器内固定的旧 PD 数组；验证流程与导出 YAML 逐关节核对，不会自动从 YAML 复制 |
-| default_joint_angles | 动作偏移的基准姿态 | 打包器内固定的 21 个零值，必须与实际模型一致 |
+| kps、kds | 各关节 PD 增益 | 从 policy.yaml 的 joint_kp/joint_kd 按关节名解析并复制 |
+| default_joint_angles | 动作偏移的基准姿态 | 从 policy.yaml 的 default_joint_pos 按关节名解析并复制 |
 | action_scale | 策略输出到关节角偏移的缩放 | policy.yaml 的 action_scale |
 | num_single_obs、frame_stack | 输入维度及历史组织方式 | 模型接口和部署适配器 |
 | command_config、observation_config | 输入字段、顺序及语义 | 训练观测配置和适配器 |
