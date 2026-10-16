@@ -34,6 +34,8 @@ def interpolate_tn_torque(speed: torch.Tensor, table: TnTable) -> torch.Tensor:
         ratio = (speed_abs - left_speed) / max(right_speed - left_speed, 1.0e-9)
         segment = left_torque + ratio * (right_torque - left_torque)
         result = torch.where(mask, segment, result)
+    # A repeated terminal speed represents an instantaneous drop to zero.
+    result = torch.where(speed_abs >= float(table.max_speed), 0.0, result)
     return result.clamp_min(0.0)
 
 

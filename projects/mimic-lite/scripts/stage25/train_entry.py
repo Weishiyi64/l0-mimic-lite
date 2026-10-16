@@ -1,6 +1,5 @@
 """Launch canonical training with runtime PD and transfer-initialization gates."""
 import json
-import math
 from pathlib import Path
 import sys
 
@@ -19,22 +18,22 @@ def install_checks(*args, **kwargs):
     result = original_init(*args, **kwargs)
     import torch
     import active_adaptation.helpers as helpers
-    from mimic_lite.assets.l0_v2 import L0_V2_CFG, L0_V2_JOINT_NAMES
+    from mimic_lite.assets.l0_v2 import L0_V2_JOINT_NAMES
+    from mimic_lite.assets.l0_v5 import L0_V5_WBC_PD_CFG
     import re
 
     nominal = {}
     for name in L0_V2_JOINT_NAMES:
-        matches = [a for a in L0_V2_CFG.actuators.values() if re.fullmatch(a.joint_names_expr, name)]
+        matches = [a for a in L0_V5_WBC_PD_CFG.actuators.values() if re.fullmatch(a.joint_names_expr, name)]
         assert len(matches) == 1
         a = matches[0]
-        ratio = 3.0 if 'ankle' in name else 2.5
-        # Kd/Kp removes the gain-armature choice and independently checks zeta.
-        assert math.isclose(a.damping / a.stiffness, 2 * ratio / (5 * 2 * math.pi), rel_tol=1e-6)
+        assert a.stiffness > 0 and a.damping > 0
         nominal[name] = {'kp': float(a.stiffness), 'kd': float(a.damping)}
     original_make = helpers.make_env_policy
 
     def checked_make(cfg, *make_args, **make_kwargs):
         global LIVE_POLICY, RUN_DIRECTORY
+        assert cfg.task.robot.name == 'l0_v5_wbc_pd'
         env, policy = original_make(cfg, *make_args, **make_kwargs)
         LIVE_POLICY = policy
         RUN_DIRECTORY = Path.cwd()

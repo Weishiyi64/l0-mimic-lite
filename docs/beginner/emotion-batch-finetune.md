@@ -26,9 +26,9 @@
 | 设置 | 值 |
 | --- | --- |
 | 初始化 | 同一 base PT，`checkpoint_load_mode=transfer`，严格核对权重加载 |
-| 后端 / 环境数 / 种子 | MJLab / 4096 / 42 |
+| 后端 / 环境数 / 种子 | MJLab / 8192 / 42；16-GiB RTX 4080 使用 `--num-envs 4096` |
 | 最大预算 | 5000 次优化更新；无额外墙钟时间截断 |
-| Actor 初始 LR / 范围 | `1e-5`（等于上限）/ `[1e-6, 1e-5]` |
+| Actor 初始 LR / 范围 | `3e-5`（等于上限）/ `[1e-6, 3e-5]` |
 | Critic LR | 固定 `1e-4` |
 | `desired_kl` / PPO KL 停止倍数 | `1.5e-3` / `2.0` |
 | 定期评测 | 每 50 次更新，64 环境，种子 `[42,123,2026]`，从开头覆盖完整动作 |
@@ -62,6 +62,30 @@ bash projects/mimic-lite/scripts/batch_train_emotions_primary.sh \
 ```
 
 每个未排除的 NPZ 产生一个任务；同组重复动作名、过期 BVH 转换或不匹配的模型哈希会报错。检查 50 Hz、规范关节顺序、有限 qpos 与归一化根四元数，再复制 NPZ 到实验目录并生成 manifest，不改动 dataset。之后 dataset 的变化不会混入已准备批次。
+
+正式训练的完整逐更新标量统一写入
+`<batch-root>/tensorboard/<情绪组>/<动作名>/`，smoke 日志保留在各动作自己的
+`smoke/tensorboard/`，不会混入正式曲线。批次运行后只需启动一次：
+
+```bash
+tensorboard --logdir "$BATCH_ROOT/tensorboard" --host 127.0.0.1 --port 6007
+```
+
+TensorBoard 的 Runs 列表会显示 `fearful/L0_AfraidToLeave` 等对应动作名，可选择任意或全部动作叠加比较同名曲线。
+
+只训练一个动作时，用精确的 `组名/动作名` 选择，不带扩展名。例如 V5
+`L0_AfraidToLeave`：
+
+```bash
+python projects/mimic-lite/scripts/train_emotion_batch.py \
+  --recipe l0_emotions_remaining \
+  --motion fearful/L0_AfraidToLeave \
+  --num-envs 4096 \
+  --dataset-root "$PWD/dataset/emotions_v5" \
+  --base-pt "$PWD/checkpoints/base_o47xcbco/checkpoint_10000.pt" \
+  --gpu 0 \
+  --batch-root "$PWD/projects/mimic-lite/experiments/$(date +%Y%m%d_%H%M%S)_v5_afraid_to_leave_4096"
+```
 
 只准备、查看清单而不启动 GPU：
 
@@ -98,6 +122,8 @@ bash projects/mimic-lite/scripts/batch_train_emotions_primary.sh \
 | `--batch-root` | `experiments/<时间戳>_emotions_primary` 或 `_emotions_remaining`；新准备拒绝已有目录 |
 | `--dataset-root` | 仓库的 `dataset/emotions`，其下一级为组 |
 | `--base-pt` | 仓库的 `checkpoints/base_o47xcbco/checkpoint_10000.pt`，必须兼容当前完整配方 |
+| `--motion` | 可选的精确 `组名/动作名`；只准备并训练这一个动作 |
+| `--num-envs` | 正式训练环境数；配方默认 8192，smoke 始终使用 16；本机 RTX 4080 已实测需覆盖为 4096 |
 | `--prepare-only` | 仅 CPU 输入检查、快照、完整配置及待补清单 |
 | `--run-prepared` | 必须指定 `--batch-root`；与 `--prepare-only` 互斥 |
 

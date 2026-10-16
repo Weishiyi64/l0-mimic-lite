@@ -1,0 +1,138 @@
+{
+  "l0": {
+    "status": "passed",
+    "mirror_plane_normal": [
+      0.0,
+      0.9999999658324061,
+      0.0002614099970227498
+    ],
+    "tilt_deg": 0.01497768972251485,
+    "mirrored_pose_samples": 17,
+    "max_joint_origin_mirror_error_mm": 0.00010789281385254295,
+    "max_rotation_matrix_mirror_error": 1.741745588165408e-08,
+    "pairs": [
+      {
+        "link": "shoulder_pitch_link",
+        "mass_difference_g": 9.999999994736442e-06,
+        "local_com_mirror_error_mm": 0.009709999999999986,
+        "inertia_mirror_relative_percent": 0.017929446773056402
+      },
+      {
+        "link": "shoulder_roll_link",
+        "mass_difference_g": 0.0,
+        "local_com_mirror_error_mm": 0.0487,
+        "inertia_mirror_relative_percent": 0.3873877035723583
+      },
+      {
+        "link": "elbow_roll_link",
+        "mass_difference_g": 2.9999999998087112e-05,
+        "local_com_mirror_error_mm": 0.00031016124838541455,
+        "inertia_mirror_relative_percent": 0.0
+      },
+      {
+        "link": "hip_pitch_link",
+        "mass_difference_g": 0.0,
+        "local_com_mirror_error_mm": 3.3166247901804255e-05,
+        "inertia_mirror_relative_percent": 0.0
+      },
+      {
+        "link": "hip_roll_link",
+        "mass_difference_g": 0.0070300000000189655,
+        "local_com_mirror_error_mm": 0.004029218286466904,
+        "inertia_mirror_relative_percent": 0.03407312549447801
+      },
+      {
+        "link": "hip_yaw_link",
+        "mass_difference_g": 9.99999993922529e-06,
+        "local_com_mirror_error_mm": 0.037047369677211825,
+        "inertia_mirror_relative_percent": 0.0493852912993239
+      },
+      {
+        "link": "knee_link",
+        "mass_difference_g": 0.0001199999999368373,
+        "local_com_mirror_error_mm": 0.013218055832828163,
+        "inertia_mirror_relative_percent": 0.0248720111246439
+      },
+      {
+        "link": "ankle_pitch_link",
+        "mass_difference_g": 0.0,
+        "local_com_mirror_error_mm": 0.0020100248754681685,
+        "inertia_mirror_relative_percent": 0.008999700928932824
+      },
+      {
+        "link": "ankle_roll_link",
+        "mass_difference_g": 0.00024999999997943334,
+        "local_com_mirror_error_mm": 0.036889052576611056,
+        "inertia_mirror_relative_percent": 0.026112601789320254
+      }
+    ]
+  },
+  "l0_auto_charge": {
+    "status": "passed",
+    "mirror_plane_normal": [
+      0.0,
+      0.9999999658324061,
+      0.0002614099970227498
+    ],
+    "tilt_deg": 0.01497768972251485,
+    "mirrored_pose_samples": 17,
+    "max_joint_origin_mirror_error_mm": 0.00010789281385254295,
+    "max_rotation_matrix_mirror_error": 1.741745588165408e-08,
+    "pairs": [
+      {
+        "link": "shoulder_pitch_link",
+        "mass_difference_g": 9.999999994736442e-06,
+        "local_com_mirror_error_mm": 0.009709999999999986,
+        "inertia_mirror_relative_percent": 0.017929446773056402
+      },
+      {
+        "link": "shoulder_roll_link",
+        "mass_difference_g": 0.0,
+        "local_com_mirror_error_mm": 0.0487,
+        "inertia_mirror_relative_percent": 0.3873877035723583
+      },
+      {
+        "link": "elbow_roll_link",
+        "mass_difference_g": 2.9999999998087112e-05,
+        "local_com_mirror_error_mm": 0.00031016124838541455,
+        "inertia_mirror_relative_percent": 0.0
+      },
+      {
+        "link": "hip_pitch_link",
+        "mass_difference_g": 0.0,
+        "local_com_mirror_error_mm": 3.3166247901804255e-05,
+        "inertia_mirror_relative_percent": 0.0
+      },
+      {
+        "link": "hip_roll_link",
+        "mass_difference_g": 0.0070300000000189655,
+        "local_com_mirror_error_mm": 0.004029218286466904,
+        "inertia_mirror_relative_percent": 0.03407312549447801
+      },
+      {
+        "link": "hip_yaw_link",
+        "mass_difference_g": 9.99999993922529e-06,
+        "local_com_mirror_error_mm": 0.037047369677211825,
+        "inertia_mirror_relative_percent": 0.0493852912993239
+      },
+      {
+        "link": "knee_link",
+        "mass_difference_g": 0.0001199999999368373,
+        "local_com_mirror_error_mm": 0.013218055832828163,
+        "inertia_mirror_relative_percent": 0.0248720111246439
+      },
+      {
+        "link": "ankle_pitch_link",
+        "mass_difference_g": 0.0,
+        "local_com_mirror_error_mm": 0.0020100248754681685,
+        "inertia_mirror_relative_percent": 0.008999700928932824
+      },
+      {
+        "link": "ankle_roll_link",
+        "mass_difference_g": 0.00024999999997943334,
+        "local_com_mirror_error_mm": 0.036889052576611056,
+        "inertia_mirror_relative_percent": 0.026112601789320254
+      }
+    ]
+  }
+}

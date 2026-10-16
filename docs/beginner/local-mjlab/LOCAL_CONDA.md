@@ -108,7 +108,7 @@ $ROOT/
 
 ```bash
 cd "$ROOT"
-export MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
+export MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
 export BVH="$ROOT/dataset/ACT-0001"
 export NPZ="$ROOT/dataset/npz_50fps"
 export L0_TRAIN_DATASET="$ROOT/dataset/train_dataset"

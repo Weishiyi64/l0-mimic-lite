@@ -27,8 +27,17 @@ class TnMotorTable:
             raise ValueError("TN speed and torque samples must have the same length")
         if self.speed[0] != 0.0 or self.max_speed != self.speed[-1]:
             raise ValueError("TN speed samples must span from zero to max_speed")
-        if any(right <= left for left, right in zip(self.speed, self.speed[1:])):
-            raise ValueError("TN speed samples must be strictly increasing")
+        for index, (left, right) in enumerate(zip(self.speed, self.speed[1:])):
+            terminal_drop = (
+                index == len(self.speed) - 2
+                and right == left
+                and self.torque[-1] == 0.0
+            )
+            if right < left or (right == left and not terminal_drop):
+                raise ValueError(
+                    "TN speeds must increase; only a terminal zero-torque "
+                    "vertical drop may repeat the final speed"
+                )
 
 
 FILE_DIR = Path(__file__).parent

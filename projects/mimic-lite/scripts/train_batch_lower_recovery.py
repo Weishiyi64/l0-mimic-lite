@@ -105,7 +105,7 @@ def audit_reference_limits(motion_path, manifest_path, factor, output):
     import numpy as np
     manifest = json.loads(manifest_path.read_text())
     names = manifest['qpos_names'][7:]
-    model = mujoco.MjModel.from_xml_path(str(PROJECT / 'mimic_lite/assets/l0_v2/xmls/l0_v2.xml'))
+    model = mujoco.MjModel.from_xml_path(str(ROOT / 'l0_v5_description/mjcf/l0.xml'))
     with np.load(motion_path, allow_pickle=False) as data:
         q = data['qpos'][:, 7:]
     rows = []
@@ -130,7 +130,7 @@ def audit_reference_limits(motion_path, manifest_path, factor, output):
     hard = [(r['joint'], r['hard_violation_max_rad']) for r in rows if r['hard_violation_max_rad'] > 1e-6]
     if hard:
         print(f'REFERENCE_LIMIT_MISMATCH {motion_path.name}: {hard}. '
-              'Reference and physical limits are unchanged; exact tracking is not feasible within these ranges.', flush=True)
+              'The source reference exceeds V5 physical limits; exact tracking is not feasible within these ranges.', flush=True)
 
 
 def prepare(task, changes, args):

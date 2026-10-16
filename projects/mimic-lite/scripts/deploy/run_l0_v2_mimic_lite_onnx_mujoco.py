@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run a native MimicLite L0 V2 policy ONNX in standalone MuJoCo."""
+"""Run a native MimicLite L0 policy ONNX in standalone V5 MuJoCo."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import runpy
 import time
 from collections import deque
 from pathlib import Path
@@ -19,12 +20,10 @@ import onnxruntime as ort
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_MODEL = (
-    SCRIPT_DIR.parent.parent
-    / "mimic_lite"
-    / "assets"
-    / "l0_v2"
-    / "xmls"
-    / "l0_v2_sim2sim.xml"
+    SCRIPT_DIR.parents[3]
+    / "l0_v5_description"
+    / "mjcf"
+    / "l0.xml"
 )
 MOTION_OUTPUTS = (
     "joint_pos",
@@ -34,6 +33,15 @@ MOTION_OUTPUTS = (
     "body_lin_vel_w",
     "body_ang_vel_w",
 )
+
+_V5 = runpy.run_path(
+    str(SCRIPT_DIR.parents[3] / "l0_v5_description/l0_constants.py")
+)
+TN_TABLES = {
+    name: (curve["speed"], curve["torque"])
+    for name, curve in _V5["MOTOR_TN_TABLES"].items()
+}
+JOINT_MOTORS = _V5["JOINT_MOTORS"]
 
 
 def _quat_normalize(q: np.ndarray) -> np.ndarray:
@@ -97,6 +105,29 @@ def pd_torque(
 ) -> np.ndarray:
     torque = stiffness * (target - joint_pos) - damping * joint_vel
     return np.clip(torque, -effort_limit, effort_limit)
+
+
+def clip_torque_by_speed(
+    torque: np.ndarray,
+    joint_vel: np.ndarray,
+    joint_names: list[str],
+    effort_limit: np.ndarray,
+) -> np.ndarray:
+    """Apply the V5 training torque-speed envelope by canonical joint name."""
+    available = np.empty_like(torque)
+    for index, joint_name in enumerate(joint_names):
+        try:
+            speeds, torques = TN_TABLES[JOINT_MOTORS[joint_name]]
+        except KeyError as exc:
+            raise ValueError(
+                f"No L0 V5 TN motor table for joint: {joint_name}"
+            ) from exc
+        available[index] = np.interp(
+            abs(joint_vel[index]), speeds, torques,
+            left=torques[0], right=0.0,
+        )
+    available = np.minimum(available, np.abs(effort_limit))
+    return np.clip(torque, -available, available)
 
 
 def match_onnx_input_rank(values: np.ndarray, declared_shape: list[Any]) -> np.ndarray:
@@ -464,8 +495,13 @@ def run(args: argparse.Namespace) -> None:
     )
     policy = _session(args.policy, args.provider)
     input_names = [item.name for item in policy.get_inputs()]
-    if set(input_names) != {"policy", "command"}:
-        raise ValueError(f"Expected policy inputs policy/command, got {input_names}")
+    command_inputs = [name for name in input_names if name != "policy"]
+    if "policy" not in input_names or len(command_inputs) != 1:
+        raise ValueError(
+            "Expected policy plus one command input, "
+            f"got {input_names}"
+        )
+    command_input_name = command_inputs[0]
     output_names = [item.name for item in policy.get_outputs()]
     if "action" not in output_names:
         raise ValueError(f"Policy ONNX has no action output: {output_names}")
@@ -570,7 +606,9 @@ def run(args: argparse.Namespace) -> None:
                 )
             feed = {
                 "policy": match_onnx_input_rank(policy_values, input_shapes["policy"]),
-                "command": match_onnx_input_rank(command_values, input_shapes["command"]),
+                command_input_name: match_onnx_input_rank(
+                    command_values, input_shapes[command_input_name]
+                ),
             }
             action = np.asarray(policy.run(["action"], feed)[0]).reshape(-1)
             if action.shape != (len(motion.joint_names),) or not np.all(np.isfinite(action)):
@@ -588,7 +626,7 @@ def run(args: argparse.Namespace) -> None:
                 delayed_action = previous_action if substep < delay else action
                 applied_action += alpha * (delayed_action - applied_action)
                 target = action_to_position_target(applied_action, cfg["scale"], cfg["offset"])
-                data.ctrl[actuator_ids] = pd_torque(
+                torque = pd_torque(
                     target,
                     data.qpos[qpos_ids],
                     data.qvel[qvel_ids],
@@ -596,6 +634,11 @@ def run(args: argparse.Namespace) -> None:
                     cfg["kd"],
                     effort,
                 )
+                if args.tn_motor:
+                    torque = clip_torque_by_speed(
+                        torque, data.qvel[qvel_ids], motion.joint_names, effort
+                    )
+                data.ctrl[actuator_ids] = torque
                 mujoco.mj_step(model, data)
             previous_action = action.copy()
             control_index += 1
@@ -618,6 +661,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--provider", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--control-dt", type=float)
     parser.add_argument("--physics-dt", type=float)
+    parser.add_argument(
+        "--tn-motor", action=argparse.BooleanOptionalAction, default=True,
+        help="Apply the L0 V5 training torque-speed envelopes",
+    )
     parser.add_argument("--duration", type=float, default=0.0, help="Seconds; 0 runs until viewer closes/motion continues clamped")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--realtime", action=argparse.BooleanOptionalAction, default=True)

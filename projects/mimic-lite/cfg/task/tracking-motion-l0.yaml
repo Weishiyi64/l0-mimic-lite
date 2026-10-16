@@ -7,7 +7,7 @@ defaults:
   - _self_
 
 # Common full-body motion specialization. Stage-I defaults remain unchanged.
-name: L0V2TrackMotion
+name: L0V5TrackMotion
 num_envs: 256
 
 command:

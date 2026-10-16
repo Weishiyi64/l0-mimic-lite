@@ -1,6 +1,6 @@
 # AGENTS.md — L0 Mimic-Lite
 
-This repository trains L0 V2 whole-body motion-imitation policies with
+This repository trains L0 V5 whole-body motion-imitation policies with
 PyTorch, Hydra, `active_adaptation`, and MJLab. Training behavior and exported
 sim-to-sim behavior are both acceptance criteria.
 
@@ -28,10 +28,12 @@ sim-to-sim behavior are both acceptance criteria.
 
 ## Project contract
 
-- Robot and actuator source: `projects/mimic-lite/mimic_lite/assets/l0_v2.py`;
-  training MJCF: `l0_v2/xmls/l0_v2.xml`; standalone rehearsal MJCF:
-  `l0_v2/xmls/l0_v2_sim2sim.xml`.
-- Canonical policy joint order: the 21 actuated joints in `L0_V2_JOINT_NAMES`.
+- Robot and actuator source: `projects/mimic-lite/mimic_lite/assets/l0_v5.py`;
+  training and standalone rehearsal MJCF: `l0_v5_description/mjcf/l0.xml`.
+  New training defaults to `l0_v5_wbc_pd`; the explicit upper-body-PD rollback
+  is `l0_v5_zero_upper_pd`. Both remain V5 dynamics.
+- Canonical policy joint order: the 21 actuated joints in the legacy-named
+  `L0_V2_JOINT_NAMES` compatibility constant.
   The `floating_base` free joint is outside the policy interface. Resolve all
   qpos, qvel, actuator, dataset, and deployment mappings by joint name.
 - Default command semantics: `HybridRandomJointTracking` follows motion data
@@ -47,7 +49,8 @@ sim-to-sim behavior are both acceptance criteria.
   action path samples 1--3 physics-substep delay and smoothing coefficient
   `[0.8, 1.0]`.
 - Actuators are explicit PD motors with the effort, velocity, armature,
-  friction, and TN torque-speed envelopes defined in `l0_v2.py`.
+  friction, and TN torque-speed envelopes defined in `l0_v5.py`, sourced from
+  `l0_v5_description/l0_constants.py`.
 - Canonical native export is `projects/mimic-lite/scripts/play.py`; canonical
   unchanged-controller packaging is
   `projects/mimic-lite/scripts/deploy/prepare_monolithic_deploy.sh`; canonical

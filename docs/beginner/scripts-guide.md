@@ -45,7 +45,7 @@ python projects/mimic-lite/scripts/convert_l0_v2_qpos_dataset.py \
 
 分别选择 affectionate / angry / calm / curious / excited，以及其他组。共用 `train_emotion_batch.py`，从同一 base PT 为每个动作启动独立的标准 `train.py`；沿用最新从 base 配方的 5000 次预算、自适应 LR、平台期早停和择优设置。配方 `batch.exclude_motions` 明确排除本次不训练的动作；其余动作缺少 NPZ 就拒绝正式训练，输入复制到实验目录后固定，不修改 dataset。
 
-`--prepare-only` 只准备配置，`--run-prepared --batch-root DIR` 运行完整清单；其余参数为 `--gpu`、`--batch-root`、`--dataset-root`、`--base-pt`。Python 入口另需 `--recipe`，shell 已分别设置。配置、四个明确排除动作、默认值及两批串行命令见 [Emotion 微调指南](emotion-batch-finetune.md)。
+`--prepare-only` 只准备配置，`--run-prepared --batch-root DIR` 运行完整清单；`--motion 组名/动作名` 可只训练一个精确动作；其余参数为 `--gpu`、`--batch-root`、`--dataset-root`、`--base-pt`。Python 入口另需 `--recipe`，shell 已分别设置。配置、四个明确排除动作、默认值及两批串行命令见 [Emotion 微调指南](emotion-batch-finetune.md)。
 
 ### prepare_l0_motion_finetune.py
 

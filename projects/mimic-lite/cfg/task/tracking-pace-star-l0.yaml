@@ -3,7 +3,7 @@ defaults:
   - /task/tracking-base-l0@_here_
   - _self_
 
-name: L0V2TrackPaceStar
+name: L0V5TrackPaceStar
 
 # This task is isolated from tracking-base-l0. Stage I continues to use
 # tracking-base-l0; Stage II points motion_role_path at the stratification JSON.

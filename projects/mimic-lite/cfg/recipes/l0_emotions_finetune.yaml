@@ -10,6 +10,19 @@ hydra:
     dir: ${oc.env:L0_EMOTION_EXP}/train
 
 exp_name: emotions_finetune
+task:
+  # Formal single-GPU emotion runs.  The dispatcher still performs its
+  # mandatory 16-env / 2-iteration smoke before launching this configuration.
+  # This production default requires more than the local 16-GiB RTX 4080; use
+  # train_emotion_batch.py --num-envs 4096 on that card.
+  num_envs: 8192
+
+algo:
+  # Emotion fine-tunes start at the adaptive ceiling requested for subsequent
+  # runs.  The lower bound and critic LR remain inherited from the base recipe.
+  policy_lr: 3.0e-5
+  adaptive_lr_max: 3.0e-5
+
 wandb:
   name: emotions_finetune
   tags: [emotions, transfer_base, independent_motion, adaptive_lr, plateau_stop]

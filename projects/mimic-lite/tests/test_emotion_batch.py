@@ -76,6 +76,20 @@ class EmotionBatchTests(unittest.TestCase):
             self.assertEqual([Path(m["source"]).name for m in missing], ["still_missing.bvh"])
             self.assertEqual(bvh.read_text(), "preserve source")
 
+    def test_exact_single_motion_selection_ignores_other_clips(self):
+        for key in ("fearful/L0_AfraidToLeave", "fearful/L0_fear_7", "sad/L0_sad_1"):
+            folder = self.root / key
+            folder.mkdir(parents=True)
+            (folder / f"{folder.name}.npz").touch()
+        selection = OmegaConf.create({"include_groups": None, "exclude_groups": [],
+                                      "exclude_motions": []})
+        groups, motions, missing = batch.inventory(
+            self.root, selection, "fearful/L0_AfraidToLeave"
+        )
+        self.assertEqual(groups, ["fearful"])
+        self.assertEqual([row["key"] for row in motions], ["fearful/L0_AfraidToLeave"])
+        self.assertEqual(missing, [])
+
     def test_recipes_exclude_only_the_four_requested_motions(self):
         expected = {"l0_emotions_primary": [f"curious/L0_strange_new_{i}" for i in (1, 2, 3)],
                     "l0_emotions_remaining": ["sad/L0_sad_10"]}
@@ -100,10 +114,12 @@ class EmotionBatchTests(unittest.TestCase):
                 self.assertTrue(cfg.task.command.use_motion_upper_body)
                 self.assertEqual(cfg.task.command.upper_motion_probability, 1)
                 self.assertEqual(cfg.task.command.rewind_prob, 0)
+                self.assertEqual(cfg.task.robot.name, "l0_v5_wbc_pd")
+                self.assertEqual(cfg.task.num_envs, 8192)
                 self.assertFalse(cfg.algo.pace_enabled or cfg.algo.star_enabled)
                 self.assertEqual(cfg.total_iters, 5000)
                 self.assertEqual(cfg.algo.policy_lr, cfg.algo.adaptive_lr_max)
-                self.assertEqual((cfg.algo.adaptive_lr_min, cfg.algo.adaptive_lr_max), (1e-6, 1e-5))
+                self.assertEqual((cfg.algo.adaptive_lr_min, cfg.algo.adaptive_lr_max), (1e-6, 3e-5))
                 self.assertEqual(cfg.algo.critic_lr, 1e-4)
                 self.assertEqual(cfg.algo.desired_kl, .0015)
                 self.assertFalse(cfg.training_control.stop_on_target or cfg.training_control.stop_on_score_regression)
@@ -115,6 +131,10 @@ class EmotionBatchTests(unittest.TestCase):
                 self.assertEqual(evaluation.task.max_episode_length, 1250)
                 self.assertEqual(evaluation.checkpoint_load_mode, "eval")
                 self.assertFalse(evaluation.training_control.early_stop or evaluation.training_control.select_best)
+                self.assertEqual(
+                    cfg.tensorboard.log_dir,
+                    str(self.root / "tensorboard" / key),
+                )
         self.assertEqual(configs[0].algo, configs[-1].algo)
 
     def motion(self, **extra):
@@ -135,6 +155,19 @@ class EmotionBatchTests(unittest.TestCase):
         manifest = json.loads((destination.parent / "manifest.json").read_text())
         self.assertEqual(manifest["qpos_names"][7:], batch.canonical_joint_names())
         self.assertEqual(manifest["mjcf"], str(batch.MODEL))
+
+    def test_snapshot_preserves_v5_model_qpos_order_for_named_fk(self):
+        model_order = list(reversed(batch.canonical_joint_names()))
+        row = self.motion()
+        source = Path(row["source"])
+        with np.load(source, allow_pickle=False) as data:
+            qpos = data["qpos"].copy()
+        np.savez(source, qpos=qpos, fps=50., joint_names=model_order)
+        destination, _ = batch.snapshot_motion(
+            row, self.root / "output", batch.canonical_joint_names()
+        )
+        manifest = json.loads((destination.parent / "manifest.json").read_text())
+        self.assertEqual(manifest["qpos_names"][7:], model_order)
 
     def test_stale_conversion_is_rejected(self):
         row = self.motion(source_sha256="old")
@@ -179,6 +212,10 @@ class EmotionBatchTests(unittest.TestCase):
             batch.train_prepared(args, plan)
             batch.train_prepared(args, plan)
             self.assertEqual(len(launches), 2)
+            self.assertIn(
+                f"tensorboard.log_dir={exp / 'smoke/tensorboard'}",
+                launches[0],
+            )
             self.assertEqual(gpu.call_count, 2)
             incomplete = self.root / "sad/clip"
             (incomplete / "train").mkdir(parents=True)

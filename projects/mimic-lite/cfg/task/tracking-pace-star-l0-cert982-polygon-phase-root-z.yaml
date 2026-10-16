@@ -3,7 +3,7 @@ defaults:
   - /task/tracking-pace-star-l0-cert982-polygon@_here_
   - _self_
 
-name: L0V2TrackPaceStarCert982PolygonPhaseRootZ
+name: L0V5TrackPaceStarCert982PolygonPhaseRootZ
 
 # Stage-II-only swing clearance hardening. Heights are measured at the lowest
 # surface of the four foot collision capsules. The 2 cm activation threshold

@@ -1,0 +1,20 @@
+{
+  "status": "passed",
+  "joint_count": 21,
+  "actuator_groups": 8,
+  "checks": [
+    "user ratings and motor counts",
+    "one actuator per joint",
+    "effort/velocity model and solver limits",
+    "output-shaft armature",
+    "WBC-compatible upper-body PD and explicit V5 zero-PD rollback",
+    "correct model TN selection",
+    "CPU curve interpolation, vertical endpoints, symmetry, torque caps and 55-rpm plateau",
+    "leg deployment metadata"
+  ],
+  "not_tested": [
+    "Isaac Lab runtime/PhysX",
+    "CUDA graphs",
+    "image digitization beyond raster precision"
+  ]
+}

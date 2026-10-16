@@ -1,0 +1,51 @@
+{
+  "status": "passed_with_documented_runtime_limits",
+  "checks": [
+    "conversion_check.json",
+    "auto_charge_conversion_check.json",
+    "motor_config_check.json",
+    "symmetry_check.json",
+    "actuator_runtime_check.json"
+  ],
+  "lidar_frame": {
+    "name": "lidar_link",
+    "joint": "lidar_joint",
+    "parent": "base_link",
+    "xyz": [
+      0.06065573,
+      0,
+      -0.00309846
+    ],
+    "rpy": [
+      0.00542551,
+      0.00038247,
+      0.00171642
+    ]
+  },
+  "notes": [
+    "Eight decimal places; symmetry rotation tolerance updated to 2e-7 for accumulated rounding.",
+    "Existing left/right COM and inertia differences retained.",
+    "Both feet use the L0 V2 four-capsule layout in URDF training imports and MJCF simulation.",
+    "Default L0_CFG uses the original WBC arm/neck position PD with V5 limits; L0_ZERO_UPPER_PD_CFG is the V5-only rollback.",
+    "Isaac Lab/PhysX full runtime not tested; isolated actuator CUDA checks passed."
+  ],
+  "sha256": {
+    "__init__.py": "b81e5019fed3ce2321c22827f41a56c3bf3ce09d8c0ffb9c94861c3d07a1d2a6",
+    "articulation_graph.py": "3bc99460bfa7b777c55b9fad3df5e94c315967cee6ae1151bd5aa4f59dea9e40",
+    "l0.py": "ed123010bbafb351ae00f2ae98d4f80cf882e5df3bba0e96be799ff1dcd2e69d",
+    "l0_constants.py": "53bfff804b94aaa2f42dc48f1844e6486102d98dc4bbd41a25da27fd64501bdc",
+    "mjcf/l0.xml": "5ace97e2329cb232b3757751f1e9e0272e9b3e6e5a2858a6ab41d3ac1e594a17",
+    "mjcf/l0_auto_charge.xml": "727da34405f7caac0d45adb9442cd7b41b31e81a4d77cf0c469886dbe95e4e27",
+    "motor_tn.py": "0b353147db59173a3afdff0c4872d35baea2b8a4b76c0a981c0ac53c7b1cf6bb",
+    "tn_actuator.py": "9e298fcf62c49d19c2e827a041ca13deeac556746d02bae6d1f668188716151d",
+    "tools/check_actuator_runtime.py": "82fb26b0e08f7392973807ced54a82398ae2ad361b4c30a7134cd2801fac567d",
+    "tools/check_conversion.py": "14314ee4512453527b14851cce9181354ff28cd0b1752b8a9acf057be4fd6b92",
+    "tools/check_motor_config.py": "c3e960b939a5aba0d3105f57842fb0a718dc31bad85a92e67d9b2310a853a1dc",
+    "tools/check_symmetry.py": "e86c3be8a2e459abfe3b775b7f07a2a2eddb1b9b18fa19eea8e92469db21a6a8",
+    "tools/plot_tn_comparison.py": "a906bc3ef1e979565e7d809ec5b99304e5187944630da765ae5500a00739bd14",
+    "tools/sync_mjcf_dynamics.py": "fa43de1297f101845ebad00eb9d8e20bbedf25a753213c56f8de2106821394d5",
+    "urdf/l0.urdf": "ddb181597819adfced5afb203258cf33a01d16b09e916b5d13293ba504cfc918",
+    "urdf/l0_auto_charge.urdf": "ee8755b8caea19be3a415416c34c39a0d4d28595fc91ffe50c8d9eef4aafc41e",
+    "urdf_spawn.py": "d195565fb7ca3bddafbfdc3707aa3d2a087a81be4b84251790b8ab417b386f33"
+  }
+}

@@ -54,7 +54,9 @@ class ReferenceCoMTests(unittest.TestCase):
         self.assertEqual(same.flatten().tolist(), [True, False, False, False, False])
 
     def test_fk_matches_mujoco_with_rotated_root_and_joint_poses(self):
-        model = mujoco.MjModel.from_xml_path(str(ROOT / 'mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml'))
+        model = mujoco.MjModel.from_xml_path(
+            str(ROOT.parents[1] / 'l0_v5_description/mjcf/l0.xml')
+        )
         rng = np.random.default_rng(42)
         qpos = np.tile(model.qpos0, (20, 1)).astype(np.float32)
         for joint in range(model.njnt):

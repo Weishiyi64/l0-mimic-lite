@@ -51,8 +51,8 @@ export BVH="$L0_TRAIN_DATASET/$ACTION.bvh"
 export BASE_PT="$ROOT/checkpoints/base_o47xcbco/checkpoint_10000.pt"
 export EXP="$ROOT/projects/mimic-lite/experiments/$(date +%Y%m%d)_${ACTION_ID}_finetune"
 export CFG="$EXP/configs"
-export MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
-export SIM_MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml"
+export MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
+export SIM_MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
 export MUJOCO_GL=egl
 
@@ -118,7 +118,7 @@ python projects/mimic-lite/scripts/prepare_l0_motion_finetune.py \
   --num-envs 256 --total-iters 500
 ```
 
-这一步在 CPU 上读取文件和合成配置，不创建仿真、不训练、不导出。它检查实际 NPZ 的 `qpos[T,28]`、50 fps、有限值、根四元数，以及存在时的 `joint_names`；要求 PT 含 `cfg` 和 `policy`，算法为当前普通 PPO、机器人为 L0 V2、命令为兼容的 L0 command。
+这一步在 CPU 上读取文件和合成配置，不创建仿真、不训练、不导出。它检查实际 NPZ 的 `qpos[T,28]`、50 fps、有限值、根四元数，以及存在时的 `joint_names`；要求 PT 含 `cfg` 和 `policy`，算法为当前普通 PPO，初始化 checkpoint 可来自原 L0 V2 或 V5 WBC-PD，目标训练环境始终切换为 V5。
 
 若源模型是 PPO-ROA，应先按根 README 第 4.5 节用标准 student 转换入口得到普通 PPO PT，再准备微调。准备脚本不会伪造网络配置或关闭严格权重加载。文件存在、名称匹配和 ONNX 可以推理，都不能证明 `.pt` 内部兼容。
 
@@ -428,7 +428,7 @@ bash projects/mimic-lite/scripts/deploy/sim2sim.sh deploy \
 
 ```bash
 export BUNDLE="$EXP/bundle"
-export SIM_MODEL="$PWD/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml"
+export SIM_MODEL="$PWD/l0_v5_description/mjcf/l0.xml"
 export MIMIC_LITE_PYTHON="$(command -v python)"
 
 test -s "$BUNDLE/policy.onnx"

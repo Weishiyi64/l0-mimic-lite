@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = ROOT / 'projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml'
+MODEL = ROOT / 'l0_v5_description/mjcf/l0.xml'
 MODULES = [
     'numpy', 'torch', 'torchrl', 'tensordict', 'warp', 'mujoco', 'mujoco_warp',
     'mjlab', 'hydra', 'omegaconf', 'active_adaptation', 'mimic_lite',
@@ -39,7 +39,12 @@ def main() -> int:
     errors: list[str] = []
     for name in MODULES:
         try:
-            importlib.import_module(name)
+            module = importlib.import_module(name)
+            # mimic_lite modules resolve backend-specific assets at import
+            # time.  This validator is specifically for the local MJLab
+            # profile, so initialize that backend before importing them.
+            if name == 'active_adaptation':
+                module.set_backend('mjlab')
         except Exception as exc:
             errors.append(f'import {name}: {type(exc).__name__}: {exc}')
     for name in ('torch', 'mjlab', 'warp-lang', 'mujoco', 'mujoco-warp',

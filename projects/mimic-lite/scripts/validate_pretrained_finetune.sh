@@ -123,8 +123,8 @@ if "$PLOTS_ONLY"; then
   exit 0
 fi
 
-export MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
-export SIM_MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml"
+export MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
+export SIM_MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
 export MUJOCO_GL=egl
 export CUDA_VISIBLE_DEVICES="$GPU_ID"

@@ -169,7 +169,7 @@ DATA_DIR=/mnt/ssd/robot_motions GPU=0 \
 ```bash
 cd /workspace/l0_mimic-lite
 export ROOT="$PWD"
-export MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
+export MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
 export BVH=/workspace/data/ACT-0001
 export NPZ=/workspace/data/npz_50fps
 export L0_TRAIN_DATASET=/workspace/data/train_dataset

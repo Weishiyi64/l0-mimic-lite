@@ -92,8 +92,12 @@ class TrainingControl:
         self.options = OmegaConf.to_container(cfg.training_control, resolve=True)
         validate_options(self.options)
         self.started_at = time.monotonic()
-        if cfg.task.robot.name != "l0_v2":
-            raise ValueError("Optional training control currently supports L0 V2 tasks")
+        if cfg.task.robot.name not in (
+            "l0_v2",
+            "l0_v5_wbc_pd",
+            "l0_v5_zero_upper_pd",
+        ):
+            raise ValueError("Optional training control requires a supported L0 asset")
         if cfg.algo._target_ != "mimic_lite_learning.ppo.PPOPolicy":
             raise ValueError("Training control requires ordinary PPO; convert PPO-ROA before finetuning")
         stages = cfg.algo.get("stages", [""])

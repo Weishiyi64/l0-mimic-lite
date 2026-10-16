@@ -5,7 +5,7 @@ Experiment: `20260928_stage25_stance_upper_1k`.
 These source inputs were synchronized from the K0504 training snapshot. The
 runtime changes are now in `mimic_lite/tasks/command.py` and
 `mimic_lite/tasks/rewards/stance.py`; the original nominal PD settings are
-already present in `mimic_lite/assets/l0_v2.py`. Checkpoints, generated motion
+already present in `mimic_lite/assets/l0_v5.py`. Checkpoints, generated motion
 data and logs remain outside Git.
 
 To reconstruct the run on K0504 from a clean checkout at
@@ -22,7 +22,7 @@ cp /data/home/zsj/stage3_blender_k16190jj_20260917/source_inputs/k16190jj_checkp
 sha256sum "$EXP/source_inputs/k16190jj_checkpoint_10000.pt"
 # Expected: b85469dba25d4fe66489f4dbda547d284fa18fb2a8ec3a67e3b30ca6423a7dca
 python "$EXP/inputs/build_data.py" \
-  --model "$REPO/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml" \
+  --model "$REPO/l0_v5_description/mjcf/l0.xml" \
   --source /data/home/zsj/stage3_blender_k16190jj_20260917/source_inputs/blender \
   --output "$EXP/stance_data"
 bash "$EXP/inputs/pipeline.sh"

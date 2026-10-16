@@ -15,12 +15,10 @@ from torch import nn
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_MODEL = (
-    SCRIPT_DIR.parent.parent
-    / "mimic_lite"
-    / "assets"
-    / "l0_v2"
-    / "xmls"
-    / "l0_v2.xml"
+    SCRIPT_DIR.parents[3]
+    / "l0_v5_description"
+    / "mjcf"
+    / "l0.xml"
 )
 DEFAULT_OUTPUT_DIR = SCRIPT_DIR.parent.parent / "motion_onnx_cfg"
 OUTPUT_NAMES = (

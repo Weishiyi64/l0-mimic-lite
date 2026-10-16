@@ -187,8 +187,8 @@ task:
       - -1.5
       - 1.5
       neck_pitch_joint:
-      - -0.41
-      - 0.26
+      - -0.34
+      - 0.165
       neck_roll_joint:
       - -0.28
       - 0.28
@@ -400,7 +400,7 @@ task:
       body_names: base_link
       min_steps: 10
       threshold: 0.08
-  name: L0V2TrackACT0002
+  name: L0V5TrackACT0002
   project: mimic_lite
   shared:
     root_body_name: base_link
@@ -468,11 +468,11 @@ task:
     terrain_only_collision:
       enabled: true
       geom_names_expr:
-      - .*_(shoulder_roll|elbow_roll)_link_collision
+      - .*_(shoulder_roll|elbow_roll)_link_collision(?:_[0-9]+)?
       terrain_geom_names_expr:
       - terrain.*
   robot:
-    name: l0_v2
+    name: l0_v5_wbc_pd
   input:
     action:
       _target_: mimic_lite.JointPosition

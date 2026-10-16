@@ -280,7 +280,7 @@ def export(args: argparse.Namespace) -> None:
         native,
         [("adapter_policy", "native_policy"), ("adapter_command", "native_command")],
         outputs=["native_action"],
-        name="MimicLiteL0V2MonolithicDeploy",
+        name="MimicLiteL0V5MonolithicDeploy",
     )
     for node in merged.graph.node:
         for index, name in enumerate(node.output):

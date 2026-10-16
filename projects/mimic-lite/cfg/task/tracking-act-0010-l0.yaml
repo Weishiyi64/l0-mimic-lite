@@ -5,7 +5,7 @@ defaults:
 
 # Jump motion: baseline full-body tracking, without labeled flight objectives.
 # Evaluate takeoff, landing and reference contact before adopting this policy.
-name: L0V2TrackACT0010
+name: L0V5TrackACT0010
 
 command:
   motion_cfgs:

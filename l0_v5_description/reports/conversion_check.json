@@ -1,0 +1,25 @@
+{
+  "status": "passed",
+  "mujoco_version": "3.8.0",
+  "urdf_sha256": "ddb181597819adfced5afb203258cf33a01d16b09e916b5d13293ba504cfc918",
+  "xml_sha256": "5ace97e2329cb232b3757751f1e9e0272e9b3e6e5a2858a6ab41d3ac1e594a17",
+  "errors": [],
+  "links": 22,
+  "revolute_joints": 21,
+  "collision_geoms": 25,
+  "total_mass_kg": 17.03301815,
+  "max_xml_inertia_error": 4.705509088279158e-09,
+  "max_compiled_inertia_error": 4.705509088279158e-09,
+  "fk_samples": 9,
+  "max_fk_error": 2.10717172703114e-08,
+  "max_self_contacts_in_samples": 10,
+  "max_self_contact_force_N": 1407982.6185516606,
+  "smoke_steps": 100,
+  "runtime_warnings": [],
+  "limitations": [
+    "Velocity limits require controller enforcement; no direct MJCF hinge velocity cap.",
+    "Mesh collision uses MuJoCo convex geometry, not arbitrary concave STL surfaces.",
+    "Smoke test is not a stability or full-range collision-clearance certification.",
+    "Isaac Lab Python settings are inherited and were not runtime-tested."
+  ]
+}

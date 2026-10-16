@@ -7,6 +7,7 @@ import argparse
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+import runpy
 import time
 
 import imageio.v2 as imageio
@@ -32,36 +33,22 @@ from run_l0_v2_mimic_lite_onnx_mujoco import (
 
 HISTORY_STEPS = (0, 1, 2, 3, 4, 8, 16)
 
-# Torque-speed envelopes used by the L0 V2 MJLab asset during training.  Values
-# are (joint speed [rad/s], available torque [Nm]).
+# Use the same V5 motor assignment and digitized TN curves as training.
+_V5 = runpy.run_path(
+    str(Path(__file__).resolve().parents[4] / "l0_v5_description/l0_constants.py")
+)
 TN_TABLES = {
-    "RS06": ((0.0, 26.18, 53.407), (36.0, 36.0, 0.0)),
-    "DM4340P": ((0.0, 3.768, 10.472), (27.0, 9.0, 0.0)),
-    "DM4310P": ((0.0, 12.566, 47.124), (12.5, 12.5, 0.0)),
-    "PA431040": (
-        (0.0, 5.235987756, 5.759586532, 6.283185307, 6.806784083,
-         7.330382858, 7.853981634, 8.37758041, 8.482300165, 8.58701992),
-        (24.5, 24.5, 22.0, 20.3, 18.2, 16.3, 13.7, 8.4, 4.8, 0.0),
-    ),
-    "EC2806": ((0.0, 0.31, 10.79, 15.5, 19.58, 21.666), (12.0, 12.0, 9.0, 6.0, 3.0, 0.0)),
-    "RS05": ((0.0, 7.33, 50.265), (5.5, 5.5, 0.0)),
+    name: (curve["speed"], curve["torque"])
+    for name, curve in _V5["MOTOR_TN_TABLES"].items()
 }
+JOINT_MOTORS = _V5["JOINT_MOTORS"]
 
 
 def _motor_type(joint_name: str) -> str:
-    if "hip_pitch" in joint_name or "knee" in joint_name:
-        return "RS06"
-    if "hip_roll" in joint_name:
-        return "DM4340P"
-    if "hip_yaw" in joint_name:
-        return "DM4310P"
-    if "ankle_pitch" in joint_name:
-        return "PA431040"
-    if "ankle_roll" in joint_name or joint_name.startswith("neck_"):
-        return "EC2806"
-    if "shoulder" in joint_name or "elbow" in joint_name:
-        return "RS05"
-    raise ValueError(f"No L0 V2 TN motor table for joint: {joint_name}")
+    try:
+        return JOINT_MOTORS[joint_name]
+    except KeyError as exc:
+        raise ValueError(f"No L0 V5 TN motor table for joint: {joint_name}") from exc
 
 
 def clip_torque_by_speed(
@@ -548,7 +535,7 @@ def main() -> None:
     parser.add_argument(
         "--model",
         type=Path,
-        default=root / "mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml",
+        default=root.parents[1] / "l0_v5_description/mjcf/l0.xml",
     )
     parser.add_argument("--duration", type=float, default=5.0)
     parser.add_argument(
@@ -569,7 +556,7 @@ def main() -> None:
     parser.add_argument("--max-action-alpha", type=float, default=1.0)
     parser.add_argument(
         "--tn-motor", action=argparse.BooleanOptionalAction, default=True,
-        help="Apply the L0 V2 training torque-speed envelopes",
+        help="Apply the L0 V5 training torque-speed envelopes",
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--randomization", action=argparse.BooleanOptionalAction, default=False)

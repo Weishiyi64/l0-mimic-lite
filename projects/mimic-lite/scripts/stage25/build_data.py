@@ -75,7 +75,7 @@ def build(model_path,source,destination):
     for knee in [0,15,30,45,60]:
         name=f'knee_{knee:02d}'
         metadata={'format_version':2,
-                  'mjcf':'/data/home/zsj/l0_mimic-lite/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml',
+                  'mjcf':str(model.resolve()),
                   'qpos_dim':28,'qpos_names':['root_x','root_y','root_z','root_qw','root_qx','root_qy','root_qz']+names,
                   'dataset_name':'stage25_'+name,'motions_subdir':'motions','fps':50.0,'timestep':.02,
                   'num_motions':45,'total_frames':sum(v['frames'] for f,v in manifest['files'].items() if f.startswith(name+'/')),

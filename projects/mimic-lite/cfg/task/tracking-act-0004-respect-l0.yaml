@@ -4,7 +4,7 @@ defaults:
   - _self_
 
 # ACT-0004 contains two distinct motions; do not sample the squat/stand clip here.
-name: L0V2TrackACT0004Respect
+name: L0V5TrackACT0004Respect
 
 command:
   motion_cfgs:

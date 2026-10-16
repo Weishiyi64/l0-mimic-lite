@@ -48,7 +48,12 @@ def canonical_joint_names() -> list[str]:
     raise ValueError("Asset is missing L0_V2_JOINT_NAMES")
 
 
-def validate_motion(path: Path, joint_names: list[str]) -> int:
+def validate_motion(
+    path: Path,
+    joint_names: list[str],
+    *,
+    allow_joint_reorder: bool = False,
+) -> int:
     with np.load(path, allow_pickle=False) as motion:
         qpos = np.asarray(motion["qpos"])
         if qpos.ndim != 2 or qpos.shape[1] != 28 or len(qpos) < 2:
@@ -59,8 +64,16 @@ def validate_motion(path: Path, joint_names: list[str]) -> int:
             float(np.asarray(motion["fps"]).reshape(-1)[0]), 50.0
         ):
             raise ValueError(f"{path}: expected explicit fps=50")
-        if "joint_names" in motion and motion["joint_names"].tolist() != joint_names:
-            raise ValueError(f"{path}: joint_names differ from L0_V2_JOINT_NAMES")
+        if "joint_names" in motion:
+            actual_joint_names = motion["joint_names"].tolist()
+            if actual_joint_names != joint_names and not (
+                allow_joint_reorder
+                and len(actual_joint_names) == len(joint_names)
+                and set(actual_joint_names) == set(joint_names)
+            ):
+                raise ValueError(
+                    f"{path}: joint_names differ from the canonical L0 joint set"
+                )
         if not np.allclose(np.linalg.norm(qpos[:, 3:7], axis=1), 1.0, atol=1e-3):
             raise ValueError(f"{path}: root quaternions must be normalized wxyz")
         return len(qpos)
@@ -132,15 +145,16 @@ def main() -> None:
     source = OmegaConf.create(OmegaConf.to_container(OmegaConf.create(state["cfg"]), resolve=True))
     if source.algo._target_ != "mimic_lite_learning.ppo.PPOPolicy":
         raise ValueError("Expected ordinary PPO; convert PPO-ROA student through the canonical converter first")
-    if source.task.robot.name != "l0_v2":
-        raise ValueError("Checkpoint robot must be l0_v2")
+    if source.task.robot.name not in ("l0_v2", "l0_v5_wbc_pd"):
+        raise ValueError("Checkpoint robot must be the original L0 V2 or V5 WBC-PD asset")
     if source.task.command._target_ not in (
         "mimic_lite.HybridRandomJointTracking", "mimic_lite.ProgressiveL0Tracking"
     ):
         raise ValueError("Checkpoint uses an unsupported L0 command")
 
-    # Preserve source network, observation groups/order, critic dimensions,
-    # actuator settings, scaling, randomization and reward groups.
+    # Preserve the source network, observation groups/order, critic dimensions,
+    # action scaling, randomization and reward groups.  Robot/simulator physics
+    # are deliberately replaced with the selected V5 task below.
     cfg = OmegaConf.merge(OmegaConf.load(PROJECT_DIR / "cfg/train.yaml"), source)
     OmegaConf.set_struct(cfg, False)
     cfg.pop("defaults", None)
@@ -153,6 +167,10 @@ def main() -> None:
     cfg.training_control.select_best = False
     cfg.task.name = selected.name
     cfg.task.num_envs = args.num_envs
+    # Transfer network state and policy ABI, never the checkpoint's V2 physics.
+    # The original action scaling remains unchanged for actor compatibility.
+    cfg.task.robot = selected.robot
+    cfg.task.sim = selected.sim
     for key in COMMAND_FIELDS:
         cfg.task.command[key] = selected.command[key]
     for key, value in (

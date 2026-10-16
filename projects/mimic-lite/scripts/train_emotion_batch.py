@@ -31,7 +31,7 @@ from mimic_lite_learning.training_control import validate_options
 PROJECT = Path(__file__).resolve().parents[1]
 ROOT = PROJECT.parents[1]
 SCRIPTS = PROJECT / "scripts"
-MODEL = PROJECT / "mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
+MODEL = ROOT / "l0_v5_description/mjcf/l0.xml"
 RECIPES = ("l0_emotions_primary", "l0_emotions_remaining")
 
 
@@ -45,14 +45,23 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
 
 
-def inventory(root, selection):
+def inventory(root, selection, only_motion=None):
     """Select groups minus explicit motion exclusions; report other missing NPZs."""
+    if only_motion is not None and not re.fullmatch(
+        r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", only_motion
+    ):
+        raise ValueError("--motion must use the exact group/motion name without an extension")
     groups = {p.name for p in root.iterdir() if p.is_dir()}
     included = selection.include_groups
     chosen = groups if included is None else set(included)
     if chosen - groups:
         raise ValueError(f"Missing emotion groups: {sorted(chosen - groups)}")
     chosen -= set(selection.exclude_groups)
+    if only_motion is not None:
+        requested_group = only_motion.split("/", 1)[0]
+        if requested_group not in chosen:
+            raise ValueError(f"Requested motion group is outside this recipe: {requested_group}")
+        chosen = {requested_group}
     excluded = set(selection.get("exclude_motions", []))
     for key in excluded:
         if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", key):
@@ -62,6 +71,8 @@ def inventory(root, selection):
         files = sorted((root / group).rglob("*.npz"))
         for path in files:
             key = f"{group}/{path.stem}"
+            if only_motion is not None and key != only_motion:
+                continue
             if key in excluded:
                 continue
             if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", key):
@@ -72,7 +83,8 @@ def inventory(root, selection):
             ids.add(task)
             motions.append({"key": key, "group": group, "task": task, "source": str(path.resolve())})
         for bvh in sorted((root / group).rglob("*.bvh")):
-            if f"{group}/{bvh.stem}" in excluded:
+            key = f"{group}/{bvh.stem}"
+            if (only_motion is not None and key != only_motion) or key in excluded:
                 continue
             if not bvh.with_suffix(".npz").is_file():
                 failure = bvh.parent / "conversion_failure.json"
@@ -110,7 +122,9 @@ def snapshot_motion(row, output, names):
     folder.mkdir(parents=True)
     motion = folder / source.name
     motion.write_bytes(source.read_bytes())
-    frames = validate_motion(motion, names)
+    # V5's MJCF qpos order differs from the policy ABI.  Keep qpos in model
+    # order for FK; the dataset loader later selects policy joints by name.
+    frames = validate_motion(motion, names, allow_joint_reorder=True)
     with np.load(motion, allow_pickle=False) as data:
         if "joint_names" not in data:
             raise ValueError(f"{source}: emotion NPZ requires explicit joint_names")
@@ -121,9 +135,10 @@ def snapshot_motion(row, output, names):
             raise ValueError(f"{source}: NPZ does not match current BVH; finish conversion first")
         if "model_xml_sha256" in data and str(data["model_xml_sha256"].item()) != sha256(MODEL):
             raise ValueError(f"{source}: NPZ was converted against a different MJCF")
+        motion_joint_names = data["joint_names"].tolist()
     manifest = {"format_version": 2, "dataset_name": row["task"], "mjcf": str(MODEL),
                 "motions_subdir": ".", "timestep": .02, "qpos_dim": 28, "num_motions": 1,
-                "qpos_names": ["root_x", "root_y", "root_z", "root_qw", "root_qx", "root_qy", "root_qz", *names]}
+                "qpos_names": ["root_x", "root_y", "root_z", "root_qw", "root_qx", "root_qy", "root_qz", *motion_joint_names]}
     write_json(folder / "manifest.json", manifest)
     report = source.parent / "reports" / f"{source.stem}.json"
     if report.is_file():
@@ -134,7 +149,7 @@ def snapshot_motion(row, output, names):
 def motion_configs(template, row, motion, frames, output, checkpoint):
     cfg = OmegaConf.create(OmegaConf.to_container(template, resolve=True))
     cfg.pop("batch")
-    cfg.task.name = "L0V2Emotion_" + row["key"].replace("/", "_")
+    cfg.task.name = "L0V5Emotion_" + row["key"].replace("/", "_")
     # Assignment is essential: merging would retain the old ACT0002 motion.
     cfg.task.command.motion_cfgs = {"emotion": {"path": str(motion.parent), "weight": 1.,
                                               "full_motion": True, "filenames": [motion.name]}}
@@ -142,6 +157,10 @@ def motion_configs(template, row, motion, frames, output, checkpoint):
     cfg.exp_name = cfg.wandb.name = row["task"]
     cfg.wandb.id = None
     cfg.hydra.run.dir = str(output / "train")
+    # A batch-level TensorBoard root makes every motion a named run, e.g.
+    # fearful/L0_AfraidToLeave, so all formal curves can be compared at once.
+    batch_root = output.parents[1]
+    cfg.tensorboard.log_dir = str(batch_root / "tensorboard" / row["key"])
     cfg.strict_checkpoint_loading = True
     evaluation = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
     evaluation.checkpoint_load_mode = "eval"
@@ -161,14 +180,22 @@ def prepare(args):
     if args.batch_root.exists():
         raise FileExistsError("Existing batch directory: use --run-prepared or a new --batch-root")
     template = compose_recipe(args.recipe, args.batch_root)
-    groups, motions, missing = inventory(args.dataset_root, template.batch)
+    if args.num_envs is not None:
+        if args.num_envs <= 0:
+            raise ValueError("--num-envs must be positive")
+        template.task.num_envs = args.num_envs
+    groups, motions, missing = inventory(args.dataset_root, template.batch, args.motion)
     validate_options(OmegaConf.to_container(template.training_control, resolve=True))
     finite_checkpoint(args.base_pt)
     state = torch.load(args.base_pt, map_location="cpu", weights_only=False)
     source = OmegaConf.create(state["cfg"])
     if source.algo._target_ != template.algo._target_:
         raise ValueError("Base checkpoint must be the compatible ordinary PPO policy")
-    for key in ("observation", "input", "robot", "randomization", "l0_action_scaling", "sim"):
+    if source.task.robot.name not in ("l0_v2", "l0_v5_wbc_pd"):
+        raise ValueError("Base checkpoint must use the original L0 V2 or V5 WBC-PD asset")
+    if template.task.robot.name != "l0_v5_wbc_pd":
+        raise ValueError("Emotion fine-tune target must use V5 WBC-PD")
+    for key in ("observation", "input", "randomization", "l0_action_scaling"):
         if source.task[key] != template.task[key]:
             raise ValueError(f"Base checkpoint contract differs: task.{key}")
     for key in ("actor_hidden_dims", "critic_hidden_dims", "encoder_hidden_dims", "in_keys",
@@ -180,6 +207,7 @@ def prepare(args):
     record_source(records)
     OmegaConf.save(template, records / "batch_recipe_resolved.yaml")
     plan = {"recipe": args.recipe, "groups": groups, "dataset_root": str(args.dataset_root),
+            "selected_motion": args.motion,
             "checkpoint": str(args.base_pt), "checkpoint_sha256": sha256(args.base_pt),
             "excluded_motions": sorted(template.batch.get("exclude_motions", [])),
             "missing": missing, "motions": [], "files": {}}
@@ -248,6 +276,7 @@ def train_prepared(args, plan):
             check_gpu(args.gpu)
             run([*command, "task.num_envs=16", "total_iters=2", "checkpoint_interval=2", "upload_interval=2",
                  "training_control.early_stop=false", "training_control.select_best=false", "wandb.mode=disabled",
+                 f"tensorboard.log_dir={exp / 'smoke/tensorboard'}",
                  f"hydra.run.dir={exp / 'smoke'}"], exp / "records/smoke.log")
             finite_checkpoint(exp / "smoke/checkpoint_latest.pt")
             check_gpu(args.gpu)
@@ -273,6 +302,10 @@ def main():
                         help="Root containing emotion group directories (default: dataset/emotions)")
     parser.add_argument("--base-pt", type=Path, default=ROOT / "checkpoints/base_o47xcbco/checkpoint_10000.pt",
                         help="Same compatible base checkpoint for EVERY motion")
+    parser.add_argument("--motion",
+                        help="Train only one exact group/motion key, for example fearful/L0_AfraidToLeave")
+    parser.add_argument("--num-envs", type=int,
+                        help="Override the formal training environment count; smoke remains 16 environments")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--prepare-only", action="store_true", help="Snapshot inputs/configs on CPU; no training")
     modes.add_argument("--run-prepared", action="store_true", help="Run frozen --batch-root; skip verified completed motions")

@@ -123,8 +123,8 @@ task:
       - -1.5
       - 1.5
       neck_pitch_joint:
-      - -0.41
-      - 0.26
+      - -0.34
+      - 0.165
       neck_roll_joint:
       - -0.28
       - 0.28
@@ -339,7 +339,7 @@ task:
       flight_min_steps: 15
       flight_threshold: 0.12
       landing_grace_steps: 5
-  name: L0V2TrackPaceStarCert982PolygonPhaseRootZ
+  name: L0V5TrackPaceStarCert982PolygonPhaseRootZ
   project: mimic_lite
   shared:
     root_body_name: base_link
@@ -407,11 +407,11 @@ task:
     terrain_only_collision:
       enabled: true
       geom_names_expr:
-      - .*_(shoulder_roll|elbow_roll)_link_collision
+      - .*_(shoulder_roll|elbow_roll)_link_collision(?:_[0-9]+)?
       terrain_geom_names_expr:
       - terrain.*
   robot:
-    name: l0_v2
+    name: l0_v5_wbc_pd
   input:
     action:
       _target_: mimic_lite.JointPosition
@@ -992,7 +992,7 @@ algo:
   star_resample_ratio: 0.1
   freeze_vecnorm: true
 headless: true
-exp_name: L0V2TrackPaceStarCert982PolygonPhaseRootZ-mimic_lite_ppo
+exp_name: L0V5TrackPaceStarCert982PolygonPhaseRootZ-mimic_lite_ppo
 backend: mjlab
 device: cuda:0
 app:

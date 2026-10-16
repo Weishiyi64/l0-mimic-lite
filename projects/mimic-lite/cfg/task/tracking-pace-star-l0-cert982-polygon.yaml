@@ -3,7 +3,7 @@ defaults:
   - /task/tracking-pace-star-l0@_here_
   - _self_
 
-name: L0V2TrackPaceStarCert982Polygon
+name: L0V5TrackPaceStarCert982Polygon
 
 # Stage-II settings based on ot6w667c. Global root-position termination is
 # disabled so horizontal drift does not end training. The checkpoint and

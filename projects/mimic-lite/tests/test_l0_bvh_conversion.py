@@ -137,6 +137,25 @@ class L0BvhConversionTests(unittest.TestCase):
         saved = json.loads((output / 'reports/known_motion.json').read_text())
         self.assertEqual(saved['warnings'], report['warnings'])
 
+    def test_large_model_migration_height_shift_requires_explicit_limit(self):
+        path, output, model, _ = self.fixture()
+        # Move the exported root 0.1155 m lower relative to the model's feet,
+        # matching the deliberate V2-to-V5 neutral-height migration.
+        lines = path.read_text().splitlines()
+        first_frame = next(i for i, line in enumerate(lines) if line.startswith('Frame Time:')) + 1
+        for i in range(first_frame, len(lines)):
+            values = lines[i].split()
+            values[2] = str(float(values[2]) - .1155)
+            lines[i] = ' '.join(values)
+        path.write_text('\n'.join(lines) + '\n')
+        with self.assertRaisesRegex(ValueError, 'max-root-z-shift'):
+            converter.convert(path, output, model, 'test-model', 50.)
+        report = converter.convert(
+            path, output, model, 'test-model', 50., max_root_z_shift=.15
+        )
+        self.assertLessEqual(abs(report['root_z_alignment_m']), .15)
+        self.assertEqual(report['max_root_z_shift_m'], .15)
+
 
 if __name__ == '__main__':
     unittest.main()

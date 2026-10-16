@@ -32,7 +32,7 @@ class AdaptiveRecipeTests(unittest.TestCase):
                 for cfg in (base, continued):
                     OmegaConf.resolve(cfg)
                     self.assertEqual(cfg.backend, "mjlab")
-                    self.assertEqual(cfg.task.robot.name, "l0_v2")
+                    self.assertEqual(cfg.task.robot.name, "l0_v5_wbc_pd")
                     self.assertEqual(cfg.checkpoint_load_mode, "transfer")
                     self.assertFalse(cfg.training_control.stop_on_target)
                     self.assertFalse(cfg.training_control.stop_on_score_regression)

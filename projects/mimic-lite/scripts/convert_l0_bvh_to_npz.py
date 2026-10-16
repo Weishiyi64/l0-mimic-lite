@@ -116,9 +116,11 @@ def sole_heights(model, qpos):
     return np.asarray(result)
 
 
-def convert(path, output, model, model_hash, fps):
+def convert(path, output, model, model_hash, fps, max_root_z_shift=0.02):
     if not np.isfinite(fps) or fps <= 0:
         raise ValueError('fps must be finite and positive')
+    if not np.isfinite(max_root_z_shift) or max_root_z_shift < 0:
+        raise ValueError('max_root_z_shift must be finite and nonnegative')
     nodes, dt, source_frames = parse(path)
     aliases = {}
     for source, canonical in JOINT_NAME_ALIASES.items():
@@ -182,8 +184,11 @@ def convert(path, output, model, model_hash, fps):
     qpos[:,3:7] = slerp(time,source_time,source_qpos[:,3:7])
     heights = sole_heights(model,qpos)
     z_shift = -float(heights[0].min())
-    if abs(z_shift) >= .02:
-        raise ValueError(f'unexpected first-frame floor alignment: {z_shift} m')
+    if abs(z_shift) > max_root_z_shift:
+        raise ValueError(
+            f'unexpected first-frame floor alignment: {z_shift} m exceeds '
+            f'--max-root-z-shift={max_root_z_shift} m'
+        )
     qpos[:,2] += z_shift
     heights += z_shift
     qvel = np.empty((len(time),model.nv))
@@ -213,7 +218,8 @@ def convert(path, output, model, model_hash, fps):
                   root_convention='identity___0' if '__0' in nodes else 'base',joint_name_aliases=aliases,
                   source_fps=1/dt,source_duration_s=float(source_time[-1]),fps=fps,frames=len(time),
                   sampled_duration_s=float(time[-1]),end_time_difference_s=float(time[-1]-source_time[-1]),
-                  temporal_scale=1.,root_z_alignment_m=z_shift,min_sole_height_m=float(heights.min()),
+                  temporal_scale=1.,root_z_alignment_m=z_shift,
+                  max_root_z_shift_m=max_root_z_shift,min_sole_height_m=float(heights.min()),
                   max_sole_height_m=float(heights.max()),max_off_axis_residual_deg=max(x['max_off_axis_residual_deg'] for x in mapping),
                   joint_limits_clipped=False,ocp_optimized=False,contact_certified=False,
                   warnings=warnings,joint_mapping=mapping,npz_sha256=hashlib.sha256(filename.read_bytes()).hexdigest())
@@ -226,9 +232,11 @@ def main():
     parser.add_argument('--input', type=Path, required=True, help='One BVH or a directory of BVHs (non-recursive)')
     parser.add_argument('--output', type=Path, required=True, help='Output directory; existing motion files are rejected')
     parser.add_argument('--model', type=Path,
-                        default=Path(__file__).resolve().parents[1] / 'mimic_lite/assets/l0_v2/xmls/l0_v2.xml',
+                        default=Path(__file__).resolve().parents[3] / 'l0_v5_description/mjcf/l0.xml',
                         help='L0 MJCF; defaults to the model shipped in this repository')
     parser.add_argument('--fps', type=float, default=50., help='Target frame rate; motion speed is preserved')
+    parser.add_argument('--max-root-z-shift', type=float, default=.02,
+                        help='Reject a larger absolute first-frame floor-alignment shift (metres; default: 0.02)')
     args = parser.parse_args()
     if not np.isfinite(args.fps) or args.fps <= 0:
         raise ValueError('fps must be finite and positive')
@@ -250,7 +258,7 @@ def main():
     model_hash = hashlib.sha256(model_path.read_bytes()).hexdigest()
     results = []
     for path in sources:
-        report = convert(path,output,model,model_hash,args.fps)
+        report = convert(path,output,model,model_hash,args.fps,args.max_root_z_shift)
         results.append(report)
         print(f'{path.name}: {report["source_frames"]} -> {report["frames"]} frames, '
               f'{report["sampled_duration_s"]:.2f}s @ {args.fps:g} fps, warnings={len(report["warnings"])}',flush=True)

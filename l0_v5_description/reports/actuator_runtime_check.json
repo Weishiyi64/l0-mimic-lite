@@ -1,0 +1,68 @@
+{
+  "status": "passed",
+  "device": "cuda",
+  "max_torque_difference": 0.0,
+  "runs": [
+    {
+      "motor": "PA35-10-8",
+      "mode": "motor",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "PA35-10-8",
+      "mode": "tn",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "RS06",
+      "mode": "motor",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "RS06",
+      "mode": "tn",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "4310-10-40",
+      "mode": "motor",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "4310-10-40",
+      "mode": "tn",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "4310-10-20.25",
+      "mode": "motor",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "4310-10-20.25",
+      "mode": "tn",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "PJ2S-48XX22A",
+      "mode": "motor",
+      "steps": 24,
+      "partial_reset": true
+    },
+    {
+      "motor": "PJ2S-48XX22A",
+      "mode": "tn",
+      "steps": 24,
+      "partial_reset": true
+    }
+  ],
+  "scope": "Actual actuator/delay/TN methods with IdealPD equation adapter; not Isaac Lab/PhysX runtime or articulation-wide CUDA graph."
+}

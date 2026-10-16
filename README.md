@@ -1,6 +1,6 @@
 # L0 Mimic-Lite：从 BVH 到训练、ONNX 和 sim2sim
 
-本项目为 **L0 V2、21 个关节**训练动作跟踪策略。训练和 play 使用 MJLab，部署验证使用独立 MuJoCo + ONNX Runtime。本文面向第一次接触项目的人，命令以 **Linux + Bash + NVIDIA GPU** 为主；Windows 可做 BVH 转换和独立 sim2sim，训练建议在 Linux 服务器运行。
+本项目为 **L0 V5、21 个关节**训练动作跟踪策略。原 L0 V2 WBC checkpoint 仅作为网络初始化；新训练默认使用 V5 动力学、电机限幅和 `l0_v5_wbc_pd` 上肢位置控制兼容配置。训练和 play 使用 MJLab，部署验证使用独立 MuJoCo + ONNX Runtime。本文面向第一次接触项目的人，命令以 **Linux + Bash + NVIDIA GPU** 为主；Windows 可做 BVH 转换和独立 sim2sim，训练建议在 Linux 服务器运行。
 
 本文对应 `luvbotics/l0_mimic-lite` 的 `devel-sc` 分支，基于私人维护仓库的 `delvel-sc` 分支发布，早期开发基于 `devel_zsj`。仓库提供代码、配置、机器人模型和环境构建脚本；`dataset/`、`checkpoints/` 及实验产物由 Git 和 Docker 构建上下文排除，需要在本机另行准备。本文示例使用本地已有的 `dataset/ACT-*/` BVH/NPZ 和 `checkpoints/base_o47xcbco/checkpoint_10000.pt`。复现历史 run 还需要对应数据集、完整配置和 GPU/随机种子记录。
 
@@ -101,8 +101,8 @@ set -euo pipefail
 export ROOT="$PWD"
 export DATA=/absolute/path/to/motions
 export EXP="$ROOT/projects/mimic-lite/experiments/$(date +%Y%m%d)_bvh_reproduce"
-export MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml"
-export SIM_MODEL="$ROOT/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml"
+export MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
+export SIM_MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
 export BVH="$DATA/motion_luvbot"
 export NPZ="$DATA/motion_luvbot_npz_50fps"
 export L0_TRAIN_DATASET="$DATA/motion_luvbot_dataset"
@@ -129,6 +129,10 @@ python projects/mimic-lite/scripts/convert_l0_bvh_to_npz.py \
   --input "$BVH" --output "$NPZ" --model "$MODEL" --fps 50
 ```
 
+从旧 V2 骨架高度迁移到 V5 时，首帧落地通常需要约 0.116 m 的固定
+基座高度修正。此时应显式增加 `--max-root-z-shift 0.15`；默认 0.02 m
+安全阈值保持不变，避免普通转换静默接受异常骨架。
+
 `--input` 可以是单个 BVH 或目录，目录模式不递归。脚本只依赖 NumPy 和 MuJoCo，使用 CPU；已有同名输出时拒绝覆盖。
 
 ```text
@@ -143,7 +147,7 @@ NPZ 含 `qpos[T,28]`、`qvel[T,27]`、`joint_pos[T,21]`、`joint_vel[T,21]`、`j
 
 每段仅施加一次固定的基座高度偏移，使首帧最低脚底位于地面。多轴旋转投影到机器人单轴关节，超限角度保留、不自动裁剪；报告记录超限量和投影偏差。转换成功不代表已通过接触可行性或策略跟踪验证。
 
-Windows 下若 MuJoCo 无法打开中文模型路径，把完整 `l0_v2/`（含 `xmls`、`meshes`）放到 ASCII 路径，再用 `--model D:/.../l0_v2/xmls/l0_v2.xml` 指定。
+Windows 下若 MuJoCo 无法打开中文模型路径，把完整 `l0_v5_description/` 放到 ASCII 路径，再用 `--model D:/.../l0_v5_description/mjcf/l0.xml` 指定。
 
 ### 3.2 制作训练数据集
 
@@ -769,8 +773,8 @@ python -m unittest discover -s projects/mimic-lite/tests -p 'test_l0_bvh_convers
 | 目录 / 文件 | 内容 |
 | --- | --- |
 | `projects/mimic-lite/cfg/` | task、motion、algo 与阶段配方 |
-| `projects/mimic-lite/mimic_lite/assets/l0_v2.py` | 机器人与执行器配置，含 PD、限幅、电机参数 |
-| `projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/` | 训练和独立 sim2sim MJCF |
+| `projects/mimic-lite/mimic_lite/assets/l0_v5.py` | V5 机器人与执行器配置，含兼容 PD、回退配置、限幅和 TN 曲线 |
+| `l0_v5_description/` | V5 URDF、MJCF、网格、电机参数和验证报告 |
 | `projects/mimic-lite/mimic_lite/tasks/` | 指令、观测、奖励、终止、motion 数据加载 |
 | `projects/mimic-lite/mimic_lite_learning/` | PPO、PPO-ROA、PACE/STAR 等算法 |
 | `projects/mimic-lite/scripts/` | 转换、训练、play、eval、分层 |

@@ -4,7 +4,7 @@
 
 ## 如何查询参数
 
-新增 emotion 入口 `batch_train_emotions_primary.sh` / `batch_train_emotions_remaining.sh` 共用 `train_emotion_batch.py`。完整参数表、默认值和配置见 [Emotion 入口参数](emotion-batch-finetune.md#完整入口参数)。包括 `--recipe`、`--gpu`、`--batch-root`、`--dataset-root`、`--base-pt`、`--prepare-only`、`--run-prepared`；两个 shell 已预设 recipe。可在配方 `batch.exclude_motions` 按 `组名/动作名` 明确排除；其余缺失动作不会自动跳过。修改排除清单后需重新准备新批次。
+新增 emotion 入口 `batch_train_emotions_primary.sh` / `batch_train_emotions_remaining.sh` 共用 `train_emotion_batch.py`。完整参数表、默认值和配置见 [Emotion 入口参数](emotion-batch-finetune.md#完整入口参数)。包括 `--recipe`、`--gpu`、`--batch-root`、`--dataset-root`、`--base-pt`、`--motion`、`--num-envs`、`--prepare-only`、`--run-prepared`；两个 shell 已预设 recipe。`--motion` 按 `组名/动作名` 精确选择一个动作；`--num-envs` 只覆盖正式训练规模，smoke 固定为 16 环境。配方 `batch.exclude_motions` 可明确排除动作，其余缺失动作不会自动跳过。修改排除清单后需重新准备新批次。
 
 单动作学习率对照入口 `train_emotion_lr_trial.sh` / `.py` 以及只读模型比较入口 `compare_motion_checkpoints.py` 的全部参数、排队方式和输出定义见 [3e-5 对照与 checkpoint 比较](emotion-batch-finetune.md#3e-5-单动作对照与-checkpoint-比较)。对照保留旧 batch，使用独立目录。
 
@@ -75,6 +75,7 @@ python projects/mimic-lite/scripts/train.py --help
 
 ```text
 usage: convert_l0_bvh_to_npz.py [-h] --input INPUT --output OUTPUT [--model MODEL] [--fps FPS]
+                                [--max-root-z-shift MAX_ROOT_Z_SHIFT]
 
 Convert Blender L0 robot BVHs to MuJoCo motion NPZ (50 Hz by default). Supports the L0 export
 convention: animated base (optionally below identity __0), joint-named bones, metres, Z-up, and
@@ -89,13 +90,15 @@ options:
   --output OUTPUT  Output directory; existing motion files are rejected
   --model MODEL    L0 MJCF; defaults to the model shipped in this repository
   --fps FPS        Target frame rate; motion speed is preserved
+  --max-root-z-shift MAX_ROOT_Z_SHIFT
+                   Reject a larger absolute first-frame floor-alignment shift (metres; default: 0.02)
 ```
 
 | 参数 | 默认值或要求 |
 | --- | --- |
 | `--input` | `必填` |
 | `--output` | `必填` |
-| `--model` | `Path(__file__).resolve().parents[1] / 'mimic_lite/assets/l0_v2/xmls/l0_v2.xml'` |
+| `--model` | `<repo>/l0_v5_description/mjcf/l0.xml` |
 | `--fps` | `50.0` |
 
 ## convert_l0_v2_qpos_dataset.py
@@ -529,7 +532,7 @@ options:
 | --- | --- |
 | `--motion-file` | `必填` |
 | `--output-path` | `None` |
-| `--model` | `<repo>/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2.xml` |
+| `--model` | `<repo>/l0_v5_description/mjcf/l0.xml` |
 | `--target-fps` | `50.0` |
 
 ## deploy/prepare_robot_deploy_onnx.py
@@ -628,7 +631,7 @@ options:
 | `--policy` | `必填` |
 | `--config` | `None` |
 | `--motion` | `必填` |
-| `--model` | `<repo>/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml` |
+| `--model` | `<repo>/l0_v5_description/mjcf/l0.xml` |
 | `--provider` | `'auto'；可选 ('auto', 'cpu', 'cuda')` |
 | `--control-dt` | `None` |
 | `--physics-dt` | `None` |
@@ -701,7 +704,7 @@ options:
 | `--policy` | `必填` |
 | `--config` | `必填` |
 | `--reference-motion` | `必填` |
-| `--model` | `<repo>/projects/mimic-lite/mimic_lite/assets/l0_v2/xmls/l0_v2_sim2sim.xml` |
+| `--model` | `<repo>/l0_v5_description/mjcf/l0.xml` |
 | `--duration` | `5.0` |
 | `--physics-dt` | `0.005` |
 | `--action-delay` | `0` |
