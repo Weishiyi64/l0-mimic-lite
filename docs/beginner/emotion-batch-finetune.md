@@ -26,7 +26,7 @@
 | 设置 | 值 |
 | --- | --- |
 | 初始化 | 同一 base PT，`checkpoint_load_mode=transfer`，严格核对权重加载 |
-| 后端 / 环境数 / 种子 | MJLab / 8192 / 42；16-GiB RTX 4080 使用 `--num-envs 4096` |
+| 后端 / 环境数 / 种子 | MJLab / 4096 / 42；可用 `--num-envs` 显式覆盖 |
 | 最大预算 | 5000 次优化更新；无额外墙钟时间截断 |
 | Actor 初始 LR / 范围 | `3e-5`（等于上限）/ `[1e-6, 3e-5]` |
 | Critic LR | 固定 `1e-4` |
@@ -123,7 +123,7 @@ bash projects/mimic-lite/scripts/batch_train_emotions_primary.sh \
 | `--dataset-root` | 仓库的 `dataset/emotions`，其下一级为组 |
 | `--base-pt` | 仓库的 `checkpoints/base_o47xcbco/checkpoint_10000.pt`，必须兼容当前完整配方 |
 | `--motion` | 可选的精确 `组名/动作名`；只准备并训练这一个动作 |
-| `--num-envs` | 正式训练环境数；配方默认 8192，smoke 始终使用 16；本机 RTX 4080 已实测需覆盖为 4096 |
+| `--num-envs` | 正式训练环境数；配方默认 4096，smoke 始终使用 16 |
 | `--prepare-only` | 仅 CPU 输入检查、快照、完整配置及待补清单 |
 | `--run-prepared` | 必须指定 `--batch-root`；与 `--prepare-only` 互斥 |
 

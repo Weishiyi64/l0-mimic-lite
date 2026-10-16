@@ -13,9 +13,8 @@ exp_name: emotions_finetune
 task:
   # Formal single-GPU emotion runs.  The dispatcher still performs its
   # mandatory 16-env / 2-iteration smoke before launching this configuration.
-  # This production default requires more than the local 16-GiB RTX 4080; use
-  # train_emotion_batch.py --num-envs 4096 on that card.
-  num_envs: 8192
+  # Fits the local 16-GiB RTX 4080 including Warp CUDA-graph capture.
+  num_envs: 4096
 
 algo:
   # Emotion fine-tunes start at the adaptive ceiling requested for subsequent

@@ -115,7 +115,7 @@ class EmotionBatchTests(unittest.TestCase):
                 self.assertEqual(cfg.task.command.upper_motion_probability, 1)
                 self.assertEqual(cfg.task.command.rewind_prob, 0)
                 self.assertEqual(cfg.task.robot.name, "l0_v5_wbc_pd")
-                self.assertEqual(cfg.task.num_envs, 8192)
+                self.assertEqual(cfg.task.num_envs, 4096)
                 self.assertFalse(cfg.algo.pace_enabled or cfg.algo.star_enabled)
                 self.assertEqual(cfg.total_iters, 5000)
                 self.assertEqual(cfg.algo.policy_lr, cfg.algo.adaptive_lr_max)
