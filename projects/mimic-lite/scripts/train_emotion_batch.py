@@ -36,7 +36,12 @@ PROJECT = Path(__file__).resolve().parents[1]
 ROOT = PROJECT.parents[1]
 SCRIPTS = PROJECT / "scripts"
 MODEL = ROOT / "l0_v5_description/mjcf/l0.xml"
-RECIPES = ("l0_emotions_primary", "l0_emotions_remaining")
+RECIPES = (
+    "l0_emotions_primary",
+    "l0_emotions_remaining",
+    "l0_new_emotions_group_a",
+    "l0_new_emotions_group_b",
+)
 CACHE_BUILD_DEVICE = "cpu"
 CACHE_BUILD_BATCH_SIZE = "1024"
 TERMINAL_REASONS = ("budget_exhausted", "plateau", "validation_regression")
@@ -370,11 +375,20 @@ def train_prepared(args, plan):
                 pending_status, _, _ = read_attempt(exp)
             else:
                 gpu_preflight(args.gpu, getattr(args, "allow_active_gpu", False))
-                run([*command, "task.num_envs=16", "total_iters=2", "checkpoint_interval=2", "upload_interval=2",
-                     "training_control.early_stop=false", "training_control.select_best=false", "wandb.mode=disabled",
-                     f"tensorboard.log_dir={exp / 'smoke/tensorboard'}",
-                     f"hydra.run.dir={exp / 'smoke'}"], exp / "records/smoke.log")
-                finite_checkpoint(exp / "smoke/checkpoint_latest.pt")
+                try:
+                    run([*command, "task.num_envs=16", "total_iters=2", "checkpoint_interval=2", "upload_interval=2",
+                         "training_control.early_stop=false", "training_control.select_best=false", "wandb.mode=disabled",
+                         f"tensorboard.log_dir={exp / 'smoke/tensorboard'}",
+                         f"hydra.run.dir={exp / 'smoke'}"], exp / "records/smoke.log")
+                    finite_checkpoint(exp / "smoke/checkpoint_latest.pt")
+                except Exception as error:
+                    smoke_status = {"reason": "smoke_failed", "error": str(error)}
+                    outcome = write_terminal_outcome(row, smoke_status, [], success=False)
+                    outcomes.append(outcome)
+                    write_json(args.batch_root / "outcomes.json", outcomes)
+                    print(f"FAILED SMOKE {row['key']}: {error}; continuing to next motion",
+                          flush=True)
+                    continue
 
             while attempt <= max_attempts:
                 process_error = None

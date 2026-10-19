@@ -36,7 +36,7 @@ class EmotionBatchTests(unittest.TestCase):
         (self.root / "conversion_retries").mkdir()
         (self.root / "conversion_retries/report.json").write_text("{}")
         chosen = []
-        for recipe in batch.RECIPES:
+        for recipe in ("l0_emotions_primary", "l0_emotions_remaining"):
             cfg = batch.compose_recipe(recipe, self.root / "output")
             selected, motions, missing = batch.inventory(self.root, cfg.batch)
             chosen.append({row["key"] for row in motions})
@@ -45,6 +45,23 @@ class EmotionBatchTests(unittest.TestCase):
         self.assertFalse(chosen[0] & chosen[1])
         self.assertEqual(len(chosen[0] | chosen[1]), len(groups))
         self.assertIn("new_group/clip", chosen[1])
+
+    def test_new_emotion_gpu_groups_are_disjoint_and_complete(self):
+        expected = {
+            "L0_Approve_24", "L0_act_cute_new_2", "L0_angry_chayaotaitou",
+            "L0_angry_new_1", "L0_excited_new_2", "L0_excited_new_3",
+            "L0_peace_2", "L0_sad_new_1", "L0_sad_wanyao",
+            "L0_strange_new_5_col07",
+        }
+        selected = []
+        for recipe in ("l0_new_emotions_group_a", "l0_new_emotions_group_b"):
+            cfg = batch.compose_recipe(recipe, self.root / "output")
+            groups = set(cfg.batch.include_groups)
+            self.assertEqual(len(groups), 5)
+            self.assertEqual(list(cfg.batch.exclude_motions), [])
+            selected.append(groups)
+        self.assertFalse(selected[0] & selected[1])
+        self.assertEqual(selected[0] | selected[1], expected)
 
     def test_missing_required_group_and_duplicate_ids_are_errors(self):
         selection = OmegaConf.create({"include_groups": ["calm"], "exclude_groups": []})
@@ -360,6 +377,44 @@ class EmotionBatchTests(unittest.TestCase):
         self.assertEqual(counts, {failed: 2, succeeds: 1})
         self.assertTrue(next_outcome["success"])
         export.assert_called_once_with(rows[1], "0", allow_active_gpu=False)
+
+    def test_smoke_failure_is_recorded_and_next_motion_runs(self):
+        args = SimpleNamespace(batch_root=self.root, recipe="test", gpu="0",
+                               max_training_attempts=2)
+        failed = self.root / "angry/fails_smoke"
+        succeeds = self.root / "sad/runs_next"
+        failed.mkdir(parents=True)
+        succeeds.mkdir(parents=True)
+        rows = [{"key": "angry/fails_smoke", "experiment": str(failed)},
+                {"key": "sad/runs_next", "experiment": str(succeeds)}]
+
+        def run(command, log):
+            exp = failed if str(failed) in str(log) else succeeds
+            if "total_iters=2" in command:
+                if exp == failed:
+                    raise RuntimeError("simulated smoke crash")
+                (exp / "smoke").mkdir(exist_ok=True)
+                (exp / "smoke/checkpoint_latest.pt").write_bytes(b"smoke")
+                return
+            (exp / "train/training_control").mkdir(parents=True)
+            (exp / "train/checkpoint_latest.pt").write_bytes(b"latest")
+            (exp / "train/checkpoint_best.pt").write_bytes(b"best")
+            batch.write_json(exp / "train/training_control/status.json", {
+                "reason": "plateau", "actual_updates": 2050,
+            })
+
+        with patch.object(batch, "verify_plan"), patch.object(batch, "record_source"), \
+             patch.object(batch, "check_gpu"), patch.object(batch, "finite_checkpoint"), \
+             patch.object(batch, "run", side_effect=run), \
+             patch.object(batch, "export_one", return_value={"onnx": "next.onnx"}):
+            batch.train_prepared(args, {"missing": [], "motions": rows})
+
+        failed_outcome = json.loads((failed / "records/training_outcome.json").read_text())
+        next_outcome = json.loads((succeeds / "records/training_outcome.json").read_text())
+        self.assertFalse(failed_outcome["success"])
+        self.assertEqual(failed_outcome["reason"], "smoke_failed")
+        self.assertIn("simulated smoke crash", failed_outcome["error"])
+        self.assertTrue(next_outcome["success"])
 
 
 if __name__ == "__main__":

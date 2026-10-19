@@ -1,0 +1,15 @@
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+# Complementary five-motion partition for the new-emotions GPU-7 worker.
+batch:
+  name: new_emotions_group_b
+  include_groups:
+    - L0_act_cute_new_2
+    - L0_angry_chayaotaitou
+    - L0_excited_new_2
+    - L0_excited_new_3
+    - L0_sad_new_1
+  exclude_groups: []
+  exclude_motions: []

@@ -19,14 +19,14 @@ class ViewL0NpzMujocoTests(unittest.TestCase):
         cls.model_path = ROOT / "l0_v5_description/mjcf/l0.xml"
         cls.model = mujoco.MjModel.from_xml_path(str(cls.model_path))
 
-    def test_current_model_and_all_nine_motions_validate(self):
+    def test_current_model_and_all_ten_motions_validate(self):
         ranges = viewer.validate_model(self.model)
         self.assertEqual(set(ranges), set(viewer.KNEE_NAMES))
         for value in ranges.values():
             np.testing.assert_allclose(value, [0.0, 135.0], atol=1e-6)
         names, _ = viewer.joint_qpos_addresses(self.model)
         paths = viewer.discover_motions(ROOT / "dataset/new emotions", [])
-        self.assertEqual(len(paths), 9)
+        self.assertEqual(len(paths), 10)
         for path in paths:
             motion = viewer.load_motion(path, viewer.sha256(self.model_path), names)
             self.assertEqual(motion["joint_pos_model_order"].shape, (len(motion["qpos"]), 21))
