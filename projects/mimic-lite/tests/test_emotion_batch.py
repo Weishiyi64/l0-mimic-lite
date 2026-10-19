@@ -63,6 +63,33 @@ class EmotionBatchTests(unittest.TestCase):
         self.assertFalse(selected[0] & selected[1])
         self.assertEqual(selected[0] | selected[1], expected)
 
+    def test_new_emotion_four_gpu_groups_are_disjoint_complete_and_sized(self):
+        expected = {
+            "L0_Approve_24", "L0_act_cute_new_2", "L0_angry_chayaotaitou",
+            "L0_angry_new_1", "L0_excited_new_2", "L0_excited_new_3",
+            "L0_peace_2", "L0_sad_new_1", "L0_sad_wanyao",
+            "L0_strange_new_5_col07",
+        }
+        expected_groups = {
+            "l0_new_emotions_gpu4": {
+                "L0_Approve_24", "L0_angry_chayaotaitou", "L0_excited_new_2",
+            },
+            "l0_new_emotions_gpu5": {
+                "L0_angry_new_1", "L0_peace_2", "L0_strange_new_5_col07",
+            },
+            "l0_new_emotions_gpu6": {"L0_act_cute_new_2", "L0_sad_wanyao"},
+            "l0_new_emotions_gpu7": {"L0_excited_new_3", "L0_sad_new_1"},
+        }
+        selected = []
+        for recipe, expected_selection in expected_groups.items():
+            cfg = batch.compose_recipe(recipe, self.root / "output")
+            groups = set(cfg.batch.include_groups)
+            self.assertEqual(groups, expected_selection)
+            self.assertEqual(list(cfg.batch.exclude_motions), [])
+            selected.append(groups)
+        self.assertEqual(sum(map(len, selected)), 10)
+        self.assertEqual(set().union(*selected), expected)
+
     def test_missing_required_group_and_duplicate_ids_are_errors(self):
         selection = OmegaConf.create({"include_groups": ["calm"], "exclude_groups": []})
         with self.assertRaisesRegex(ValueError, "Missing emotion groups"):

@@ -41,6 +41,10 @@ RECIPES = (
     "l0_emotions_remaining",
     "l0_new_emotions_group_a",
     "l0_new_emotions_group_b",
+    "l0_new_emotions_gpu4",
+    "l0_new_emotions_gpu5",
+    "l0_new_emotions_gpu6",
+    "l0_new_emotions_gpu7",
 )
 CACHE_BUILD_DEVICE = "cpu"
 CACHE_BUILD_BATCH_SIZE = "1024"
@@ -458,7 +462,7 @@ def train_prepared(args, plan):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recipe", required=True, choices=RECIPES, help="Set by the two batch_train wrappers")
+    parser.add_argument("--recipe", required=True, choices=RECIPES, help="Set by a batch_train wrapper")
     parser.add_argument("--gpu", default="0", help="One physical GPU index or UUID (default: 0)")
     parser.add_argument("--batch-root", type=Path, help="Default: experiments/<timestamp>_<recipe without l0_>")
     parser.add_argument("--dataset-root", type=Path, default=ROOT / "dataset/emotions",

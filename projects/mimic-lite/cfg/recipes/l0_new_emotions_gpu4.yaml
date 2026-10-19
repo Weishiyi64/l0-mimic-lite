@@ -1,0 +1,13 @@
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+# Three-motion worker assigned to physical GPU 4 (823 source frames total).
+batch:
+  name: new_emotions_gpu4
+  include_groups:
+    - L0_Approve_24
+    - L0_angry_chayaotaitou
+    - L0_excited_new_2
+  exclude_groups: []
+  exclude_motions: []
