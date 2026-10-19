@@ -117,11 +117,22 @@ def export_policy(cfg: DictConfig, env: "_EnvBase", policy) -> None:
     deploy_policy = copy.deepcopy(policy.get_rollout_policy("deploy")).eval()
     fake_input = env.observation_spec[0].rand().to(env.device)
 
-    export_dir = FILE_PATH / "exports" / str(cfg.task.name)
+    configured_export_dir = cfg.get("export_dir", None)
+    export_dir = (
+        Path(str(configured_export_dir)).expanduser().resolve()
+        if configured_export_dir
+        else FILE_PATH / "exports" / str(cfg.task.name)
+    )
     export_dir.mkdir(parents=True, exist_ok=True)
-    export_name_suffix = str(cfg.get("export_name_suffix", "")).strip()
-    suffix = f"-{export_name_suffix}" if export_name_suffix else ""
-    base = export_dir / f"policy-{wandb_run_id}-{checkpoint_num}{suffix}"
+    export_basename = str(cfg.get("export_basename", "")).strip()
+    if export_basename:
+        if Path(export_basename).name != export_basename or export_basename in (".", ".."):
+            raise ValueError("export_basename must be one filename component")
+        base = export_dir / export_basename
+    else:
+        export_name_suffix = str(cfg.get("export_name_suffix", "")).strip()
+        suffix = f"-{export_name_suffix}" if export_name_suffix else ""
+        base = export_dir / f"policy-{wandb_run_id}-{checkpoint_num}{suffix}"
 
     onnx_path = str(base.with_suffix(".onnx"))
     yaml_path = str(base.with_suffix(".yaml"))

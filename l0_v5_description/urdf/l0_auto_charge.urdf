@@ -516,7 +516,7 @@
     <parent link="left_hip_yaw_link" />
     <child link="left_knee_link" />
     <axis xyz="0 1 0" />
-    <limit lower="0" upper="1.97222205" effort="36" velocity="50.26548246" />
+    <limit lower="0" upper="2.35619449" effort="36" velocity="50.26548246" />
   </joint>
   <link name="left_ankle_pitch_link">
     <inertial>
@@ -702,7 +702,7 @@
     <parent link="right_hip_yaw_link" />
     <child link="right_knee_link" />
     <axis xyz="0 1 0" />
-    <limit lower="0" upper="1.97222205" effort="36" velocity="50.26548246" />
+    <limit lower="0" upper="2.35619449" effort="36" velocity="50.26548246" />
   </joint>
   <link name="right_ankle_pitch_link">
     <inertial>

@@ -24,7 +24,7 @@ from mimic_lite_learning.training_control import (
     ERROR_KEYS, ENDPOINT_KEYS, MotionCase, ValidationDecisions, enabled, last_reward_change,
     motion_panel, panel_fingerprint, uses_random_upper, validate_options,
 )
-from mimic_lite_learning.selection_metrics import FirstEpisodeMetrics
+from mimic_lite_learning.selection_metrics import FirstEpisodeMetrics, PhysicalMetricCapture
 from mimic_lite_learning.training_control_runtime import TrainingControl, finite_policy, restore_environment
 
 
@@ -39,6 +39,47 @@ def report(scale=1.0):
     row.update({key: .03 for key in ENDPOINT_KEYS})
     row.update(completion_rate=1.0, abnormal_termination_rate=0.0, progress=1.0)
     return {"clips": {"walk/one.npz": deepcopy(row), "bow/two.npz": deepcopy(row)}}
+
+
+class PhysicalMetricCaptureTests(unittest.TestCase):
+    def test_head_fk_receives_active_asset_kinematics(self):
+        capture = PhysicalMetricCapture.__new__(PhysicalMetricCapture)
+        capture.upper_body_kinematics = object()
+        identity = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
+        capture.head_pose = Mock(
+            return_value=(torch.zeros(1, 3), identity.clone())
+        )
+        capture.hands = SimpleNamespace(
+            _target_endpoint_pose=Mock(
+                return_value=(torch.zeros(1, 2, 3), identity[:, None].expand(1, 2, 4))
+            ),
+            _robot_endpoint_pose=Mock(
+                return_value=(torch.zeros(1, 2, 3), identity[:, None].expand(1, 2, 4))
+            ),
+        )
+        capture.neck_indices = [0, 1, 2]
+        capture.head_index = 0
+        capture.root_index = 0
+        capture.command = SimpleNamespace(
+            reward_current_step_index=0,
+            ref_root_pos_future_w=torch.zeros(1, 1, 3),
+            ref_root_quat_future_w=identity[:, None],
+            ref_joint_pos=torch.zeros(1, 3),
+            asset=SimpleNamespace(
+                data=SimpleNamespace(body_link_quat_w=identity[:, None])
+            ),
+            body_pos_error_local=torch.zeros(1, 1),
+            joint_pos_error=torch.zeros(1, 3),
+            body_ori_error_local=torch.zeros(1, 1),
+            body_pos_error=torch.zeros(1, 1),
+        )
+        capture.env = SimpleNamespace(reward_groups={})
+
+        capture()
+
+        self.assertIs(
+            capture.head_pose.call_args.args[3], capture.upper_body_kinematics
+        )
 
 
 class DecisionTests(unittest.TestCase):
@@ -154,20 +195,26 @@ class DecisionTests(unittest.TestCase):
             self.assertFalse(result["meaningful_improvement"])
         self.assertEqual(result["reason"], "plateau")
 
-    def test_disabling_target_stop_keeps_emergency_stop_before_maturity(self):
+    def test_disabling_target_stop_does_not_prime_emergency_before_maturity(self):
         decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False), report())
         decisions.update(report(), 0, False)
         candidate = report(1.3)
         self.assertIsNone(decisions.update(candidate, 1, False)["reason"])
-        self.assertEqual(decisions.update(candidate, 2, False)["reason"], "validation_regression")
+        self.assertIsNone(decisions.update(candidate, 2, False)["reason"])
+        self.assertEqual(decisions.bad_evals, 0)
+        self.assertIsNone(decisions.update(candidate, 2000, True)["reason"])
+        self.assertEqual(decisions.update(candidate, 2050, True)["reason"], "validation_regression")
 
-    def test_safety_stop_does_not_wait_for_maturity(self):
+    def test_safety_stop_waits_for_maturity(self):
         decisions = ValidationDecisions(options(early_stop=True), report())
         decisions.update(report(), 0, False)
         bad = report()
         bad["clips"]["bow/two.npz"].update(completion_rate=.8, abnormal_termination_rate=.2)
         self.assertIsNone(decisions.update(bad, 100, False)["reason"])
-        self.assertEqual(decisions.update(bad, 200, False)["reason"], "validation_regression")
+        self.assertIsNone(decisions.update(bad, 200, False)["reason"])
+        self.assertEqual(decisions.bad_evals, 0)
+        self.assertIsNone(decisions.update(bad, 2000, True)["reason"])
+        self.assertEqual(decisions.update(bad, 2050, True)["reason"], "validation_regression")
 
     def test_score_drawdown_can_recover_without_stopping_or_replacing_best(self):
         decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
@@ -209,21 +256,22 @@ class DecisionTests(unittest.TestCase):
         self.assertTrue(result["meaningful_improvement"])
         self.assertEqual(result["stagnant_evals"], 0)
 
-    def test_disabling_score_stop_preserves_abnormal_stop_before_and_after_maturity(self):
-        for eligible in (False, True):
-            with self.subTest(eligible=eligible):
-                decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
-                                                       stop_on_score_regression=False), report())
-                decisions.update(report(), 0, False)
-                # Ignored score regressions must not prime the abnormal streak.
-                decisions.update(report(1.4), 1, eligible)
-                bad = report(.9)
-                bad["clips"]["bow/two.npz"].update(completion_rate=.8, abnormal_termination_rate=.2)
-                first = decisions.update(bad, 2, eligible)
-                self.assertTrue(first["abnormal_regressed"])
-                self.assertFalse(first["score_regressed"])
-                self.assertIsNone(first["reason"])
-                self.assertEqual(decisions.update(bad, 3, eligible)["reason"], "validation_regression")
+    def test_disabling_score_stop_preserves_abnormal_stop_after_maturity_only(self):
+        decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
+                                               stop_on_score_regression=False), report())
+        decisions.update(report(), 0, False)
+        # Ignored score regressions and immature abnormal evaluations must not
+        # prime the emergency streak.
+        decisions.update(report(1.4), 1, False)
+        bad = report(.9)
+        bad["clips"]["bow/two.npz"].update(completion_rate=.8, abnormal_termination_rate=.2)
+        first = decisions.update(bad, 2, False)
+        self.assertTrue(first["abnormal_regressed"])
+        self.assertFalse(first["score_regressed"])
+        self.assertIsNone(first["reason"])
+        self.assertEqual(decisions.bad_evals, 0)
+        self.assertIsNone(decisions.update(bad, 2000, True)["reason"])
+        self.assertEqual(decisions.update(bad, 2050, True)["reason"], "validation_regression")
 
     def test_plateau_progress_is_independent_of_best_per_motion_regression_guard(self):
         decisions = ValidationDecisions(options(early_stop=True, stop_on_target=False,
@@ -251,7 +299,9 @@ class DecisionTests(unittest.TestCase):
         decisions = ValidationDecisions(old, report())
         decisions.update(report(), 0, False)
         self.assertIsNone(decisions.update(report(1.3), 1, False)["reason"])
-        self.assertEqual(decisions.update(report(1.3), 2, False)["reason"], "validation_regression")
+        self.assertIsNone(decisions.update(report(1.3), 2, False)["reason"])
+        self.assertIsNone(decisions.update(report(1.3), 3, True)["reason"])
+        self.assertEqual(decisions.update(report(1.3), 4, True)["reason"], "validation_regression")
 
     def test_per_motion_regression_cannot_replace_safety_reference(self):
         decisions = ValidationDecisions(options(early_stop=True), report())

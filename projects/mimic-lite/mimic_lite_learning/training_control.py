@@ -240,9 +240,15 @@ class ValidationDecisions:
             self.stagnant_evals = 0 if meaningful else self.stagnant_evals + 1
             self.target_evals = self.target_evals + 1 if target_met else 0
         # Keep candidate guards even when score drawdowns are allowed to recover.
-        # Abnormal terminations remain independent of maturity and this switch.
+        # Maturity gates stopping below, while selection safety remains active.
         stop_bad = abnormal_regressed or (options.get("stop_on_score_regression", True) and score_regressed)
-        self.bad_evals = self.bad_evals + 1 if stop_bad else 0
+        # Selection guards remain active from iteration zero, but no stopping
+        # streak may be primed before the run reaches its configured maturity.
+        # This is especially important when a transfer checkpoint already has
+        # a high abnormal-termination rate on a new motion: it needs time to
+        # learn that motion instead of stopping after the baseline and first
+        # periodic evaluation.
+        self.bad_evals = self.bad_evals + 1 if eligible and stop_bad else 0
         reason = None
         if options["early_stop"]:
             if self.bad_evals >= emergency["consecutive_evals"]:

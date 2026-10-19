@@ -57,6 +57,13 @@ class EmotionBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate emotion motion ID"):
             batch.inventory(self.root, selection)
 
+    def test_cache_build_is_cpu_bounded_by_default(self):
+        os.environ.pop("ANY4HDMI_CACHE_BUILD_DEVICE", None)
+        os.environ.pop("ANY4HDMI_CACHE_BUILD_BATCH_SIZE", None)
+        batch.configure_cache_build()
+        self.assertEqual(os.environ["ANY4HDMI_CACHE_BUILD_DEVICE"], "cpu")
+        self.assertEqual(os.environ["ANY4HDMI_CACHE_BUILD_BATCH_SIZE"], "1024")
+
     def test_explicit_exclusion_handles_missing_and_present_npz_without_deleting_sources(self):
         selection = OmegaConf.create({"include_groups": None, "exclude_groups": [],
                                       "exclude_motions": ["curious/L0_strange_new_1"]})
@@ -195,7 +202,7 @@ class EmotionBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Prepared input/config changed"):
             batch.verify_plan(self.root, plan, "test")
 
-    def test_dispatch_skips_only_verified_completion_and_refuses_incomplete(self):
+    def test_dispatch_skips_only_verified_completion_and_refuses_unfinalized_attempt(self):
         args = SimpleNamespace(batch_root=self.root, recipe="test", gpu="0")
         exp = self.root / "calm/clip"
         exp.mkdir(parents=True)
@@ -206,11 +213,13 @@ class EmotionBatchTests(unittest.TestCase):
             if "total_iters=2" not in command:
                 (exp / "train").mkdir()
                 (exp / "train/checkpoint_latest.pt").write_bytes(b"trained")
+                (exp / "train/checkpoint_best.pt").write_bytes(b"best")
                 batch.write_json(exp / "train/training_control/status.json",
                                  {"reason": "plateau", "actual_updates": 2550})
         with patch.object(batch, "verify_plan"), patch.object(batch, "record_source"), \
              patch.object(batch, "check_gpu") as gpu, patch.object(batch, "finite_checkpoint"), \
-             patch.object(batch, "run", side_effect=run):
+             patch.object(batch, "run", side_effect=run), \
+             patch.object(batch, "export_one", return_value={"onnx": "clip.onnx"}) as export:
             batch.train_prepared(args, plan)
             batch.train_prepared(args, plan)
             self.assertEqual(len(launches), 2)
@@ -219,12 +228,138 @@ class EmotionBatchTests(unittest.TestCase):
                 launches[0],
             )
             self.assertEqual(gpu.call_count, 2)
+            export.assert_called_once_with(plan["motions"][0], "0", allow_active_gpu=False)
             incomplete = self.root / "sad/clip"
             (incomplete / "train").mkdir(parents=True)
             plan["motions"] = [{"key": "sad/clip", "experiment": str(incomplete)}]
-            with self.assertRaisesRegex(FileExistsError, "Incomplete training"):
+            with self.assertRaisesRegex(FileNotFoundError, "no terminal status"):
                 batch.train_prepared(args, plan)
             self.assertEqual(len(launches), 2)
+
+    def test_no_best_retries_once_then_exports_the_retry(self):
+        args = SimpleNamespace(batch_root=self.root, recipe="test", gpu="0",
+                               max_training_attempts=2)
+        exp = self.root / "fearful/clip"
+        exp.mkdir(parents=True)
+        row = {"key": "fearful/clip", "experiment": str(exp)}
+        plan = {"missing": [], "motions": [row]}
+        formal_runs = 0
+
+        def run(command, log):
+            nonlocal formal_runs
+            if "total_iters=2" in command:
+                (exp / "smoke").mkdir(exist_ok=True)
+                (exp / "smoke/checkpoint_latest.pt").write_bytes(b"smoke")
+                return
+            formal_runs += 1
+            (exp / "train").mkdir()
+            (exp / "train/checkpoint_latest.pt").write_bytes(f"latest-{formal_runs}".encode())
+            if formal_runs == 2:
+                (exp / "train/checkpoint_best.pt").write_bytes(b"best-2")
+            batch.write_json(exp / "train/training_control/status.json", {
+                "reason": "validation_regression" if formal_runs == 1 else "plateau",
+                "actual_updates": 2050 if formal_runs == 1 else 2550,
+                "best_iteration": None if formal_runs == 1 else 2400,
+            })
+
+        with patch.object(batch, "verify_plan"), patch.object(batch, "record_source"), \
+             patch.object(batch, "check_gpu"), patch.object(batch, "finite_checkpoint"), \
+             patch.object(batch, "run", side_effect=run), \
+             patch.object(batch, "export_one", return_value={"onnx": "clip.onnx"}) as export:
+            batch.train_prepared(args, plan)
+
+        self.assertEqual(formal_runs, 2)
+        self.assertTrue((exp / "training_attempts/attempt_1/train/checkpoint_latest.pt").is_file())
+        outcome = json.loads((exp / "records/training_outcome.json").read_text())
+        self.assertTrue(outcome["success"])
+        self.assertEqual([item["attempt"] for item in outcome["attempts"]], [1, 2])
+        export.assert_called_once_with(row, "0", allow_active_gpu=False)
+
+    def test_second_no_best_failure_is_recorded_and_next_motion_runs(self):
+        args = SimpleNamespace(batch_root=self.root, recipe="test", gpu="0",
+                               max_training_attempts=2)
+        failed = self.root / "fearful/fails"
+        succeeds = self.root / "sad/succeeds"
+        failed.mkdir(parents=True)
+        succeeds.mkdir(parents=True)
+        rows = [{"key": "fearful/fails", "experiment": str(failed)},
+                {"key": "sad/succeeds", "experiment": str(succeeds)}]
+        plan = {"missing": [], "motions": rows}
+        counts = {failed: 0, succeeds: 0}
+
+        def run(command, log):
+            exp = failed if str(failed) in str(log) else succeeds
+            if "total_iters=2" in command:
+                (exp / "smoke").mkdir(exist_ok=True)
+                (exp / "smoke/checkpoint_latest.pt").write_bytes(b"smoke")
+                return
+            counts[exp] += 1
+            (exp / "train").mkdir()
+            (exp / "train/checkpoint_latest.pt").write_bytes(b"latest")
+            if exp == succeeds:
+                (exp / "train/checkpoint_best.pt").write_bytes(b"best")
+            batch.write_json(exp / "train/training_control/status.json", {
+                "reason": "validation_regression" if exp == failed else "plateau",
+                "actual_updates": 2050,
+                "best_iteration": None if exp == failed else 2000,
+            })
+
+        with patch.object(batch, "verify_plan"), patch.object(batch, "record_source"), \
+             patch.object(batch, "check_gpu"), patch.object(batch, "finite_checkpoint"), \
+             patch.object(batch, "run", side_effect=run), \
+             patch.object(batch, "export_one", return_value={"onnx": "ok.onnx"}) as export:
+            batch.train_prepared(args, plan)
+
+        failed_outcome = json.loads((failed / "records/training_outcome.json").read_text())
+        succeeded_outcome = json.loads((succeeds / "records/training_outcome.json").read_text())
+        self.assertFalse(failed_outcome["success"])
+        self.assertEqual(failed_outcome["reason"], "no_valid_best_checkpoint")
+        self.assertEqual(len(failed_outcome["attempts"]), 2)
+        self.assertTrue(succeeded_outcome["success"])
+        self.assertEqual(counts, {failed: 2, succeeds: 1})
+        export.assert_called_once_with(rows[1], "0", allow_active_gpu=False)
+
+    def test_training_process_failure_retries_then_continues(self):
+        args = SimpleNamespace(batch_root=self.root, recipe="test", gpu="0",
+                               max_training_attempts=2)
+        failed = self.root / "fearful/process_fails"
+        succeeds = self.root / "sad/next_runs"
+        failed.mkdir(parents=True)
+        succeeds.mkdir(parents=True)
+        rows = [{"key": "fearful/process_fails", "experiment": str(failed)},
+                {"key": "sad/next_runs", "experiment": str(succeeds)}]
+        counts = {failed: 0, succeeds: 0}
+
+        def run(command, log):
+            exp = failed if str(failed) in str(log) else succeeds
+            if "total_iters=2" in command:
+                (exp / "smoke").mkdir(exist_ok=True)
+                (exp / "smoke/checkpoint_latest.pt").write_bytes(b"smoke")
+                return
+            counts[exp] += 1
+            if exp == failed:
+                raise RuntimeError("simulated training crash")
+            (exp / "train").mkdir()
+            (exp / "train/checkpoint_latest.pt").write_bytes(b"latest")
+            (exp / "train/checkpoint_best.pt").write_bytes(b"best")
+            batch.write_json(exp / "train/training_control/status.json", {
+                "reason": "plateau", "actual_updates": 2550, "best_iteration": 2000,
+            })
+
+        with patch.object(batch, "verify_plan"), patch.object(batch, "record_source"), \
+             patch.object(batch, "check_gpu"), patch.object(batch, "finite_checkpoint"), \
+             patch.object(batch, "run", side_effect=run), \
+             patch.object(batch, "export_one", return_value={"onnx": "ok.onnx"}) as export:
+            batch.train_prepared(args, {"missing": [], "motions": rows})
+
+        failed_outcome = json.loads((failed / "records/training_outcome.json").read_text())
+        next_outcome = json.loads((succeeds / "records/training_outcome.json").read_text())
+        self.assertFalse(failed_outcome["success"])
+        self.assertEqual(failed_outcome["training_reason"], "training_process_error")
+        self.assertIn("simulated training crash", failed_outcome["error"])
+        self.assertEqual(counts, {failed: 2, succeeds: 1})
+        self.assertTrue(next_outcome["success"])
+        export.assert_called_once_with(rows[1], "0", allow_active_gpu=False)
 
 
 if __name__ == "__main__":

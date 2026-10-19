@@ -1,8 +1,8 @@
 {
   "status": "passed",
-  "mujoco_version": "3.8.0",
-  "urdf_sha256": "ddb181597819adfced5afb203258cf33a01d16b09e916b5d13293ba504cfc918",
-  "xml_sha256": "5ace97e2329cb232b3757751f1e9e0272e9b3e6e5a2858a6ab41d3ac1e594a17",
+  "mujoco_version": "3.7.0",
+  "urdf_sha256": "7110c65e62bc59fbda54bd0ec3ad943f4e385960b8e6ac2e350debe05a455559",
+  "xml_sha256": "9f2149a6cef9b714bef53ae8765d6fa2fa663cae6478294d3916dd8366ec0c0f",
   "errors": [],
   "links": 22,
   "revolute_joints": 21,
@@ -13,7 +13,7 @@
   "fk_samples": 9,
   "max_fk_error": 2.10717172703114e-08,
   "max_self_contacts_in_samples": 10,
-  "max_self_contact_force_N": 1407982.6185516606,
+  "max_self_contact_force_N": 1407934.1166893998,
   "smoke_steps": 100,
   "runtime_warnings": [],
   "limitations": [

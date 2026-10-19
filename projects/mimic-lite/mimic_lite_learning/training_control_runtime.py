@@ -249,7 +249,7 @@ class TrainingControl:
             if (self.options["early_stop"] and self.budget is not None and
                     max(self.reward_ready, self.options["min_iters"]) > self.start_iteration + self.budget):
                 logging.warning("Early-stop eligibility starts at iteration %d, beyond this run's budget end %d; "
-                                "plateau/target stopping cannot occur. Selection and safety checks remain active.",
+                                "no early stopping can occur. Selection and safety checks remain active.",
                                 max(self.reward_ready, self.options["min_iters"]), self.start_iteration + self.budget)
             if bad:
                 raise FloatingPointError("Initial policy contains NaN/Inf")
