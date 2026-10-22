@@ -10,8 +10,8 @@ hydra:
     dir: ${oc.env:L0_EMOTION_EXP}/train
 
 exp_name: emotions_finetune
-checkpoint_interval: 100
-upload_interval: 100
+checkpoint_interval: 50
+upload_interval: 50
 task:
   # Formal single-GPU emotion runs.  The dispatcher still performs its
   # mandatory 16-env / 2-iteration smoke before launching this configuration.
@@ -26,7 +26,7 @@ algo:
 
 training_control:
   eval_every_iters: 300
-  eval_checkpoint_interval: 100
+  eval_checkpoint_interval: 50
   eval_seed_workers: 3
   eval_worker_gpu_mb: 1024
   eval_gpu_reserve_mb: 512
