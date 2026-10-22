@@ -1,0 +1,24 @@
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+# Fixed 2026-10-19 pending assignment: 9 motions, 52.68 s at 50 Hz.
+# Source: experiments/20261019_165712_emotion_dataset_integration/pending_training.csv
+# Includes the confirmed L0_SayNo_17 retrain using the repaired NPZ.
+# Keep the legacy recipe name; prepare a NEW batch to avoid old completion markers.
+# Round-2 delivery renames col08 to L0_strange_new_5_1; motion bytes are unchanged.
+batch:
+  name: emotions_primary_host2
+  include_groups: [angry, curious, excited, fearful, satisfied]
+  exclude_groups: []
+  exclude_motions: []
+  include_motions:
+    - angry/L0_SayNo_17
+    - angry/L0_angry_baoshouqiaojiao
+    - curious/L0_strange_new_3_A
+    - curious/L0_strange_new_5_1
+    - excited/L0_excited_new_1
+    - excited/L0_excited_new_4
+    - excited/L0_excited_new_5
+    - fearful/L0_fear_new_1
+    - satisfied/L0_Approve_8

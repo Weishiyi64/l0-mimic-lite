@@ -9,6 +9,27 @@ from pathlib import Path
 import torch
 
 
+def validate_lr_trial_pair(source, other, panel, other_panel):
+    """Require the same evaluation problem, allowing only the LR-trial overlay."""
+    from omegaconf import OmegaConf
+
+    signature = lambda cases: sorted((row["filename"], row["frames"], row["sha256"]) for row in cases)
+    if signature(panel) != signature(other_panel):
+        raise ValueError("LR comparison requires identical motion files and frame counts")
+    configs = [OmegaConf.to_container(cfg, resolve=True) for cfg in (source, other)]
+    for cfg in configs:
+        for key in ("exp_name", "wandb", "hydra"):
+            cfg.pop(key, None)
+        for motion in cfg["task"]["command"]["motion_cfgs"].values():
+            motion.pop("path", None)  # Frozen copies are verified by their panel hashes.
+        for key in ("policy_lr", "adaptive_lr_max"):
+            cfg["algo"].pop(key, None)
+        for key in ("eval_every_iters", "patience_evals"):
+            cfg["training_control"].pop(key, None)
+    if configs[0] != configs[1]:
+        raise ValueError("LR comparison configs differ beyond LR, evaluation cadence, run labels and input paths")
+
+
 def select_checkpoints(experiment: Path, before: int) -> dict[str, Path]:
     control = experiment / "train/training_control"
     status = json.loads((control / "status.json").read_text())

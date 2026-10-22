@@ -93,6 +93,13 @@ class MjlabBackendEnv(_EnvBase):
                 "Asset configuration must be an instance of AssetCfg or callable, "
                 f"got {type(asset_cfg)}"
             )
+        self._configure_pd_tn_fusion(asset_cfg)
+        if (self.cfg.sim.get("actuator_submit_mode", "groups") != "groups" or
+                self.cfg.sim.get("actuator_timing", False) or
+                self.cfg.sim.get("actuator_check_outputs", False) or
+                self.cfg.sim.get("actuator_cpu_ids", ())):
+            from mimic_lite.assets.actuator_submit import configure_entity
+            asset_cfg = configure_entity(asset_cfg, self.cfg.sim)
         terrain = self.cfg.get("terrain", "plane")
         self.terrain_type = terrain
 
@@ -158,6 +165,16 @@ class MjlabBackendEnv(_EnvBase):
         viewer_cfg = self._make_viewer_cfg(ViewerConfig)
         viewer = MjLabViewer(self, sim) if not self.headless else None
         self.sim = MjlabSimAdapter(sim, viewer, viewer_cfg=viewer_cfg, scene=scene)
+
+    def _configure_pd_tn_fusion(self, asset_cfg) -> None:
+        if not self.cfg.sim.get("fuse_pd_tn", False):
+            return
+        actuators = asset_cfg.articulation.actuators if asset_cfg.articulation else ()
+        tn_actuators = [act for act in actuators if hasattr(act, "fuse_pd_tn")]
+        if not tn_actuators:
+            raise ValueError("sim.fuse_pd_tn requires PD/TN actuators")
+        for actuator in tn_actuators:
+            actuator.fuse_pd_tn = True
 
     def _apply_terrain_only_collision_masks(self, model: mujoco.MjModel) -> None:
         """Restrict configured geoms to terrain contacts without changing others."""

@@ -47,6 +47,15 @@ robot:
   name: l0_v5_wbc_pd
 
 sim:
+  # Opt in to a single compiled PD + TN graph per actuator group.
+  # false retains the original IdealPdActuator + TN execution path.
+  fuse_pd_tn: false
+  # groups keeps nine actuator objects on the current execution path.
+  # Both two_group modes capture the same two gather/PD/TN/write CUDA graphs.
+  actuator_submit_mode: groups  # groups | two_group_serial | two_group_dual
+  actuator_timing: false  # Nested host scopes and native CPU/GPU timing.
+  actuator_cpu_ids: []  # Optional [caller_cpu, helper_cpu], dual mode only.
+  actuator_check_outputs: false  # Slow, synchronizing same-step torque check.
   terrain_only_collision:
     enabled: true
     geom_names_expr:

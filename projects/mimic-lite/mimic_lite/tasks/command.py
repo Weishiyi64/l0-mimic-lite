@@ -1237,6 +1237,10 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         probability = upper_motion_probability
         if probability is not None and not 0.0 <= probability <= 1.0:
             raise ValueError("upper_motion_probability must be in [0, 1]")
+        # Strict threshold: retain the random branch at exactly 0.998.
+        if probability is not None and probability > 0.998:
+            self.use_motion_upper_body = True
+            probability = None
         self.upper_motion_probability = probability
         self.upper_motion_mask = torch.full((self.num_envs,), self.use_motion_upper_body,
                                             dtype=torch.bool, device=self.device)
@@ -1386,7 +1390,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self._random_next_duration = torch.ones_like(self._random_prev_duration)
         self._random_elapsed = torch.zeros_like(self._random_prev_duration)
 
-        self._reset_random_trajectory(self.all_env_ids)
+        if self.upper_motion_probability is not None or not self.use_motion_upper_body:
+            self._reset_random_trajectory(self.all_env_ids)
         if call_update:
             self._read_current_robot_state()
             self._refresh_future_buffers()
@@ -1574,10 +1579,11 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self._refresh_hybrid_upper_body_obs()
 
     def _setup_hybrid_upper_bodies(self) -> None:
-        from mimic_lite.assets.l0_upper_body_kinematics import (
-            l0_asset_mjcf_path,
-            load_l0_upper_body_kinematics,
-        )
+        from active_adaptation.registry import Registry
+        from mimic_lite.tasks.rewards.upper_body_fk import UpperBodyFK
+
+        asset_cfg = Registry.instance().get("asset", self.env.cfg.robot.name)
+        self.upper_body_fk = UpperBodyFK(asset_cfg.mjcf_path, self.device)
         from mimic_lite.tasks.rewards.track import (
             L0_HYBRID_ARM_JOINT_NAMES,
             L0_HYBRID_NECK_JOINT_NAMES,
@@ -1607,9 +1613,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
                 f"{L0_HYBRID_PRIV_BODY_NAMES}, missing {missing_bodies}"
             )
         self.hybrid_upper_body_names = list(L0_HYBRID_PRIV_BODY_NAMES)
-        self.hybrid_upper_body_kinematics = load_l0_upper_body_kinematics(
-            l0_asset_mjcf_path(self.asset)
-        )
         overlap = [
             name
             for name in self.hybrid_upper_body_names
@@ -1672,8 +1675,6 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self._read_hybrid_upper_robot_state()
 
     def _refresh_hybrid_upper_body_obs(self) -> None:
-        from mimic_lite.tasks.rewards.track import fk_l0_hybrid_priv_bodies
-
         arm_joints = self.ref_joint_pos_future_[
             ..., self.hybrid_arm_joint_indices_tracking
         ].reshape(*self.ref_joint_pos_future_.shape[:2], 2, 3)
@@ -1683,12 +1684,11 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         (
             self.ref_hybrid_upper_body_pos_future_w,
             self.ref_hybrid_upper_body_quat_future_w,
-        ) = fk_l0_hybrid_priv_bodies(
+        ) = self.upper_body_fk(
             self.ref_root_pos_future_w,
             self.ref_root_quat_future_w,
             arm_joints,
             neck_joints,
-            self.hybrid_upper_body_kinematics,
         )
         dt = float(self.env.step_dt)
         self.ref_hybrid_upper_body_lin_vel_future_w = _finite_diff_lin_vel(
@@ -1776,6 +1776,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
             self.upper_motion_mask[env_ids] = chosen
             self.upper_mode_draws += torch.stack(((~chosen).sum(), chosen.sum()))
         super().sample_init(env_ids, reset_td)
+        if self.upper_motion_probability is None and self.use_motion_upper_body:
+            return
         env_ids = env_ids[~self.upper_motion_mask[env_ids]]
         if len(env_ids) == 0:
             return
@@ -1826,6 +1828,8 @@ class HybridRandomJointTracking(RobotTracking, namespace="mimic_lite"):
         self._curriculum_window[4] += self.num_envs
 
     def _resample_next_targets_after_promotion(self) -> None:
+        if self.upper_motion_probability is None and self.use_motion_upper_body:
+            return
         next_goal = self._cap_target_velocity(
             self._random_goal, self._sample_random_targets(self.num_envs)
         )

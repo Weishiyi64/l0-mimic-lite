@@ -1,0 +1,23 @@
+# Fixed 2026-10-20 pending split: platform 3, 10 motions, 64.82 s at 50 Hz.
+# Matches dataset/emotions_gpu_free_20261020/platform_3/motions.txt.
+# Every motion independently transfers from the shared base checkpoint.
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+batch:
+  name: emotions_gpu_free_platform3
+  include_groups: [angry, calm, curious, excited, fearful, sad, satisfied]
+  exclude_groups: []
+  exclude_motions: []
+  include_motions:
+    - angry/L0_angry_new_2
+    - calm/L0_peace_new_06_A
+    - calm/L0_peace_new_07_A
+    - curious/L0_strange_1
+    - curious/L0_strange_new_8
+    - excited/L0_excited_new_5
+    - excited/L0_excited_new_6
+    - fearful/L0_fear_new_2
+    - sad/L0_sad_10
+    - satisfied/L0_satisfied_new_1

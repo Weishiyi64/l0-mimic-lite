@@ -533,6 +533,7 @@ class _EnvBase(EnvBase, RegistryMixin):
             )
         return self._reset_proc_data(tensordict, tensordict_reset)
 
+    @ScopedTimer("reset")
     def _reset(
         self, tensordict: TensorDictBase | None = None, **kwargs
     ) -> TensorDictBase:
@@ -580,6 +581,7 @@ class _EnvBase(EnvBase, RegistryMixin):
         tensordict.set("episode_id", self.episode_id.clone())
         return tensordict
 
+    @ScopedTimer("reset_state")
     def _reset_idx(
         self, env_ids: torch.Tensor, reset_td: TensorDictBase | None = None
     ):

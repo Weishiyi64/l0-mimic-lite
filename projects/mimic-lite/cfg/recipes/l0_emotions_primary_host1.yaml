@@ -1,0 +1,24 @@
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+# Fixed 2026-10-19 pending assignment: 9 motions, 52.68 s at 50 Hz.
+# Source: experiments/20261019_165712_emotion_dataset_integration/pending_training.csv
+# Host1/2/3 cover all 27 pending/retrain motions across all eight emotions.
+# Keep the legacy recipe name; prepare a NEW batch to use the current inputs.
+# Round-2 delivery renames col07 to L0_strange_new_5; motion bytes are unchanged.
+batch:
+  name: emotions_primary_host1
+  include_groups: [affectionate, angry, calm, curious, excited, sad, satisfied]
+  exclude_groups: []
+  exclude_motions: []
+  include_motions:
+    - affectionate/L0_act_cute_new_2
+    - angry/L0_angry_chayaotaitou
+    - angry/L0_angry_new_1
+    - calm/L0_peace_2
+    - curious/L0_strange_new_5
+    - excited/L0_excited_new_2
+    - excited/L0_excited_new_3
+    - sad/L0_sad_new_1
+    - satisfied/L0_Approve_24

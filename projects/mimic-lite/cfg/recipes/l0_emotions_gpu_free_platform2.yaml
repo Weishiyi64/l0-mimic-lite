@@ -1,0 +1,24 @@
+# Fixed 2026-10-20 pending split: platform 2, 11 motions, 64.98 s at 50 Hz.
+# Matches dataset/emotions_gpu_free_20261020/platform_2/motions.txt.
+# L0_strange_new_1_A uses the updated data; L0_Approve_13 remains a retrain.
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+batch:
+  name: emotions_gpu_free_platform2
+  include_groups: [affectionate, calm, curious, excited, fearful, sad, satisfied]
+  exclude_groups: []
+  exclude_motions: []
+  include_motions:
+    - affectionate/L0_act_cute_new_4
+    - calm/L0_peace_new_01_A
+    - calm/L0_peace_new_03_A
+    - calm/L0_peace_new_08_A
+    - curious/L0_strange_new_1_A
+    - curious/L0_strange_new_4
+    - excited/L0_Approve_13
+    - excited/L0_excited_new_4
+    - fearful/L0_fear_8_new_
+    - sad/L0_sad_new_3
+    - satisfied/L0_Approve_26

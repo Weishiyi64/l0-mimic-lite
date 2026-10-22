@@ -99,7 +99,7 @@ def last_reward_change(task) -> int:
 def uses_random_upper(command) -> bool:
     probability = command.get("upper_motion_probability")
     if probability is not None:
-        return float(probability) < 1.0
+        return float(probability) <= 0.998
     return not command.get("use_motion_upper_body", False)
 
 
@@ -117,6 +117,19 @@ def validate_options(options) -> None:
                 "target_consecutive_evals", "eval_min_free_gpu_mb"):
         if isinstance(options[key], bool) or int(options[key]) != options[key] or options[key] <= 0:
             raise ValueError(f"training_control.{key} must be a positive integer")
+    interval = options.get("eval_checkpoint_interval", options["eval_every_iters"])
+    workers = options.get("eval_seed_workers", 1)
+    for key, value in (("eval_checkpoint_interval", interval), ("eval_seed_workers", workers),
+                       ("eval_worker_gpu_mb", options.get("eval_worker_gpu_mb", 1024))):
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                not math.isfinite(value) or value <= 0 or int(value) != value):
+            raise ValueError(f"training_control.{key} must be a positive integer")
+    reserve = options.get("eval_gpu_reserve_mb", 512)
+    if (isinstance(reserve, bool) or not isinstance(reserve, (int, float)) or
+            not math.isfinite(reserve) or reserve < 0 or int(reserve) != reserve):
+        raise ValueError("training_control.eval_gpu_reserve_mb must be a nonnegative integer")
+    if options["eval_every_iters"] % interval:
+        raise ValueError("eval_every_iters must be a multiple of eval_checkpoint_interval")
     for key in ("min_iters", "reward_settle_iters", "random_curriculum_settle_iters"):
         if isinstance(options[key], bool) or int(options[key]) != options[key] or options[key] < 0:
             raise ValueError(f"training_control.{key} must be a nonnegative integer")
@@ -240,15 +253,9 @@ class ValidationDecisions:
             self.stagnant_evals = 0 if meaningful else self.stagnant_evals + 1
             self.target_evals = self.target_evals + 1 if target_met else 0
         # Keep candidate guards even when score drawdowns are allowed to recover.
-        # Maturity gates stopping below, while selection safety remains active.
+        # Abnormal terminations remain independent of maturity and this switch.
         stop_bad = abnormal_regressed or (options.get("stop_on_score_regression", True) and score_regressed)
-        # Selection guards remain active from iteration zero, but no stopping
-        # streak may be primed before the run reaches its configured maturity.
-        # This is especially important when a transfer checkpoint already has
-        # a high abnormal-termination rate on a new motion: it needs time to
-        # learn that motion instead of stopping after the baseline and first
-        # periodic evaluation.
-        self.bad_evals = self.bad_evals + 1 if eligible and stop_bad else 0
+        self.bad_evals = self.bad_evals + 1 if stop_bad else 0
         reason = None
         if options["early_stop"]:
             if self.bad_evals >= emergency["consecutive_evals"]:
@@ -281,7 +288,8 @@ def panel_fingerprint(cfg: dict, cases: list[MotionCase]) -> str:
     task.pop("num_envs", None)
     project = Path(__file__).resolve().parents[1]
     sources = [Path(__file__), project / "mimic_lite_learning/selection_metrics.py",
-               project / "scripts/eval_training_control.py", project / "mimic_lite_learning/ppo.py"]
+               project / "scripts/eval_training_control.py", project / "scripts/eval_training_control_parallel.py",
+               project / "mimic_lite_learning/ppo.py"]
     sources += sorted((project / "mimic_lite/assets").rglob("*.py"))
     sources += sorted((project / "mimic_lite/assets").rglob("*.xml"))
     for case in cases:

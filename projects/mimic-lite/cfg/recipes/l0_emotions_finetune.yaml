@@ -1,5 +1,5 @@
-# Shared single-motion settings; source task, rewards, actor/critic and early
-# stopping are exactly the adjusted ACT0002 from-base recipe. The batch runner
+# Shared single-motion settings; task, rewards and physical thresholds inherit
+# ACT0002. Emotion evaluation uses blocking batches with parallel seeds. The batch runner
 # replaces motion_cfgs (not merges it), task/run names and output paths.
 defaults:
   - l0_act0002_adaptive_from_base
@@ -10,6 +10,8 @@ hydra:
     dir: ${oc.env:L0_EMOTION_EXP}/train
 
 exp_name: emotions_finetune
+checkpoint_interval: 100
+upload_interval: 100
 task:
   # Formal single-GPU emotion runs.  The dispatcher still performs its
   # mandatory 16-env / 2-iteration smoke before launching this configuration.
@@ -23,10 +25,17 @@ algo:
   adaptive_lr_max: 3.0e-5
 
 training_control:
-  # Selection evaluation runs beside the paused 4096-env training process.
-  # Keep its auxiliary environment small enough to avoid the 2.20-GiB
-  # allocation failure observed at iteration 1600 on the 16-GiB RTX 4080.
-  eval_num_envs: 16
+  eval_every_iters: 300
+  eval_checkpoint_interval: 100
+  eval_seed_workers: 3
+  eval_worker_gpu_mb: 1024
+  eval_gpu_reserve_mb: 512
+  # Preserve update spans: previously 12/4 evaluations at 50-update intervals.
+  patience_evals: 6
+  target_consecutive_evals: 2
+  emergency:
+    # Preserve two independent checkpoint confirmations (now ~200 updates).
+    consecutive_evals: 2
 
 wandb:
   name: emotions_finetune

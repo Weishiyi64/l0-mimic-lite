@@ -18,6 +18,7 @@ AUTO_GLOBAL_MAX=4         # Avoid excessive simultaneous EGL/CPU/IO workloads.
 POLL_SECONDS=3
 DRY_RUN=false
 RETRY_PARTIAL=false
+OVERWRITE=false
 FAIL_FAST=false
 SKIP_PLOTS=false
 SEED="${SEED:-42}"
@@ -42,8 +43,10 @@ Usage:
   --reserve-mb 4096       Extra headroom before shared-GPU admission (MiB)
   --retry-partial         Rerun interrupted validations in separate recovery dirs;
                          original experiment/partial artifacts remain untouched
+  --overwrite             Rerun ALL eligible experiments in place, replacing validation
+                         outputs; preserves train/configs; exclusive with --retry-partial
   --fail-fast             Stop starting new jobs after first failure (running jobs finish)
-  --no-plots              Skip TensorBoard reporting if plot hook is installed
+  --no-plots              Skip reports and TensorBoard log reads (no logs required)
   --seed N                Default 42; included in reuse identity
   --plot-window N         Default 11; included in reuse identity
   --plot-pdf              Also render PDFs
@@ -54,6 +57,8 @@ Usage:
 Eligible experiments need configs/preparation.json, configs/finetune.yaml,
 configs/evaluation.yaml and train/checkpoint_<kind>.pt (default latest). Successful experiments
 are skipped; partially validated experiments are skipped unless --retry-partial.
+With --overwrite, complete, recovered, and partial results are all rerun in the
+original experiment directory. Existing recovery directories are left untouched.
 
 A 4096 MiB preflight check does NOT guarantee peak-memory safety.  --jobs auto
 only uses conservative estimated GPU capacity and live free VRAM; for maximum
@@ -71,6 +76,7 @@ while (( $# )); do
     -h|--help) usage; exit 0 ;;
     --dry-run) DRY_RUN=true; shift ;;
     --retry-partial) RETRY_PARTIAL=true; shift ;;
+    --overwrite) OVERWRITE=true; shift ;;
     --fail-fast) FAIL_FAST=true; shift ;;
     --no-plots) SKIP_PLOTS=true; shift ;;
     --plot-pdf) PLOT_PDF=true; shift ;;
@@ -91,6 +97,9 @@ while (( $# )); do
     *) fail "Unknown option: $1 (try --help)" ;;
   esac
 done
+if "$OVERWRITE" && "$RETRY_PARTIAL"; then
+  fail 'Cannot combine --overwrite with --retry-partial'
+fi
 case "$CHECKPOINT_KIND" in
   latest|best|last) ;;
   *) fail '--checkpoint must be latest, best, or last' ;;
@@ -206,10 +215,15 @@ if (( ${#EXPS[@]} == 0 )); then fail "No eligible experiment directories found";
 
 if "$DRY_RUN"; then
   printf 'Mode: DRY RUN; GPU list: %s; jobs: %s; min free: %d MiB\n' "$GPU_LIST" "$JOBS" "$MIN_FREE_MB"
+  printf 'Validation options: skip_plots=%s; overwrite=%s\n' "$SKIP_PLOTS" "$OVERWRITE"
   for k in "${!EXPS[@]}"; do
     state="${CLASSIFICATIONS[$k]}"
-    if [[ "$state" == PARTIAL ]] && "$RETRY_PARTIAL"; then state=RETRY_PARTIAL; fi
+    if "$OVERWRITE"; then state=OVERWRITE
+    elif [[ "$state" == PARTIAL ]] && "$RETRY_PARTIAL"; then state=RETRY_PARTIAL; fi
     printf '[%-13s] %-30s %s\n' "$state" "${TASKS[$k]}" "${EXPS[$k]}"
+    if "$OVERWRITE"; then
+      printf '  previous state: %s; replace validation outputs in this directory\n' "${CLASSIFICATIONS[$k]}"
+    fi
     if [[ "$CHECKPOINT_KIND" != latest ]]; then
       printf '  checkpoint: %s\n' "${EXPS[$k]}/train/checkpoint_${CHECKPOINT_KIND}.pt"
     fi
@@ -236,6 +250,11 @@ declare -a QUEUE_EXPS=() QUEUE_TASKS=() QUEUE_CLASSES=()
 skipped=0
 unresolved_partial=0
 for k in "${!EXPS[@]}"; do
+  if "$OVERWRITE"; then
+    printf '[OVERWRITE %s] %s\n' "${CLASSIFICATIONS[$k]}" "${EXPS[$k]}"
+    QUEUE_EXPS+=("${EXPS[$k]}") QUEUE_TASKS+=("${TASKS[$k]}") QUEUE_CLASSES+=(OVERWRITE)
+    continue
+  fi
   case "${CLASSIFICATIONS[$k]}" in
     COMPLETE|RECOVERED)
       printf '[SKIP %s] %s\n' "${CLASSIFICATIONS[$k]}" "${EXPS[$k]}"
@@ -243,7 +262,7 @@ for k in "${!EXPS[@]}"; do
       skipped=$((skipped+1));;
     PARTIAL)
       if ! "$RETRY_PARTIAL"; then
-        printf '[SKIP PARTIAL] %s (use --retry-partial to preserve and retry)\n' "${EXPS[$k]}" >&2
+        printf '[SKIP PARTIAL] %s (use --retry-partial to preserve and retry, or --overwrite to replace)\n' "${EXPS[$k]}" >&2
         record "${TASKS[$k]}" SKIP_PARTIAL '-' '-' "${EXPS[$k]}" '-' '-'
         skipped=$((skipped+1))
         unresolved_partial=$((unresolved_partial+1))
@@ -335,8 +354,8 @@ start_job() {
   setsid bash -c '
     set -Eeuo pipefail
     validator="$1"; source_exp="$2"; target_exp="$3"; log="$4"; state="$5"; gpu="$6"; min_mb="$7"
-    state_python="$8"; state_tool="$9"
-    shift 9
+    state_python="$8"; state_tool="$9"; overwrite="${10}"
+    shift 10
     # Keep the lock held through final artifact checks and status recording.
     exec {lock_fd}>"$source_exp/.validate_all.lock"
     if ! flock -n "$lock_fd"; then
@@ -345,10 +364,18 @@ start_job() {
       mv -f -- "${state}.$$" "$state"
       exit 75
     fi
+    # Mutation options belong only to the validator, never to provenance matching.
+    validator_flags=()
+    if "$overwrite"; then validator_flags+=(--overwrite); fi
+    # Preserve the exact invocation so a failed report can be traced to the
+    # actual plot mode, rather than inferred from the requested command.
+    printf "COMMAND:" >"$log"
+    printf " %q" bash "$validator" --exp "$target_exp" --gpu "$gpu" --min-free-gpu-mb "$min_mb" "$@" "${validator_flags[@]}" >>"$log"
+    printf "\n" >>"$log"
     set +e
     # Use recorded source checkpoint; avoid terminal leftovers across experiments.
     env -u BASE_PT -u TUNED_PT -u PLOT_OUTPUT \
-      bash "$validator" --exp "$target_exp" --gpu "$gpu" --min-free-gpu-mb "$min_mb" "$@" >"$log" 2>&1
+      bash "$validator" --exp "$target_exp" --gpu "$gpu" --min-free-gpu-mb "$min_mb" "$@" "${validator_flags[@]}" >>"$log" 2>&1
     rc=$?
     set -e
     if (( rc == 0 )) && ! "$state_python" "$state_tool" matches --exp "$target_exp" --source "$source_exp" "$@" >>"$log" 2>&1; then
@@ -366,7 +393,7 @@ start_job() {
     printf "%s\n" "$rc" >"${state}.$$"
     mv -f -- "${state}.$$" "$state"
     exit "$rc"
-  ' _ "$VALIDATOR" "$src" "$target" "$logfile" "$status_file" "${GPU_IDS[$gi]}" "$MIN_FREE_MB" "$STATE_PYTHON" "$STATE_TOOL" "${flags[@]}" &
+  ' _ "$VALIDATOR" "$src" "$target" "$logfile" "$status_file" "${GPU_IDS[$gi]}" "$MIN_FREE_MB" "$STATE_PYTHON" "$STATE_TOOL" "$OVERWRITE" "${flags[@]}" &
   local pid="$!"
   PID_ORIGIN[$pid]="$src"; PID_TARGET[$pid]="$target"; PID_TASK[$pid]="$task"
   PID_GPU_IDX[$pid]="$gi"; PID_LOG[$pid]="$logfile"; PID_STATE[$pid]="$status_file"

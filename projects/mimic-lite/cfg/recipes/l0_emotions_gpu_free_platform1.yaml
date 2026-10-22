@@ -1,0 +1,24 @@
+# Fixed 2026-10-20 pending split: platform 1, 11 motions, 64.94 s at 50 Hz.
+# Matches dataset/emotions_gpu_free_20261020/platform_1/motions.txt.
+# Host1 assignments and completed Host2/Host3 motions are excluded.
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+batch:
+  name: emotions_gpu_free_platform1
+  include_groups: [affectionate, calm, curious, excited, fearful, sad, satisfied]
+  exclude_groups: []
+  exclude_motions: []
+  include_motions:
+    - affectionate/L0_act_cute_new_3
+    - calm/L0_peace_new_02_A
+    - calm/L0_peace_new_04_A
+    - calm/L0_peace_new_05_A
+    - curious/L0_strange_new_6_A
+    - excited/L0_excited_8
+    - excited/L0_excited_new_1
+    - fearful/L0_fear_new_1
+    - sad/L0_sad_new_2
+    - sad/L0_sad_new_4
+    - satisfied/L0_Approve_8

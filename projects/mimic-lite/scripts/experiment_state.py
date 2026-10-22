@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 import os
 import re
+import shutil
 
 import yaml
 
@@ -168,6 +169,34 @@ def validation_matches(exp, source=None, **options):
         return False
 
 
+def reset_validation_outputs(exp):
+    """Remove only validation-owned outputs, preserving training and configs."""
+    exp = Path(exp).resolve(strict=True)
+    # These shared directories also contain training/user files. Never traverse
+    # a symlink while deleting their individual validation outputs.
+    for name in ("records", "videos", "onnx"):
+        if (exp / name).is_symlink():
+            raise ValueError(f"Cannot overwrite validation through a symlink: {exp / name}")
+    names = [
+        # Invalidate success/recovery evidence first, including on cleanup failure.
+        "records/.validate_all_success", "records/.validate_all_recovery_path",
+        "records/validation_manifest.json",
+        "evaluation", "play_base", "play_tuned", "export", "bundle", "analysis",
+        "onnx/policy.onnx", "onnx/policy.yaml", "onnx/reference_motion.onnx",
+        "records/base_eval.log", "records/tuned_eval.log",
+        "records/base_play.log", "records/tuned_play.log",
+        "records/export.log", "records/sim2sim.log", "records/policy_source.txt",
+        "videos/base_play.mp4", "videos/tuned_play.mp4", "videos/base_vs_tuned.mp4",
+    ]
+    paths = [exp / name for name in names]
+    paths.extend(sorted((exp / "videos").glob("*_sim2sim_ghost.mp4")))
+    for path in paths:
+        if path.is_symlink() or not path.is_dir():
+            path.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(path)
+
+
 def training_request(task, dataset_root, base_pt, seed, num_envs, total_iters, early_stop, select_best, control_config):
     action = re.fullmatch(r"tracking-act-(\d{4})(?:-[a-z]+)?-l0", task)
     if action is None:
@@ -193,7 +222,7 @@ def training_request(task, dataset_root, base_pt, seed, num_envs, total_iters, e
 
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("begin", "finish", "matches", "outcome", "train-request", "train-marker", "train-matches", "relocate-links"))
+    parser.add_argument("action", choices=("begin", "finish", "matches", "reset-validation", "outcome", "train-request", "train-marker", "train-matches", "relocate-links"))
     parser.add_argument("--exp", type=Path, required=True)
     parser.add_argument("--source", type=Path)
     selection = parser.add_mutually_exclusive_group()
@@ -221,7 +250,9 @@ def cli():
     manifest_path = args.exp / "records/validation_manifest.json"
     if args.action == "matches":
         return 0 if validation_matches(args.exp, args.source, **options) else 1
-    if args.action == "relocate-links":
+    if args.action == "reset-validation":
+        reset_validation_outputs(args.exp)
+    elif args.action == "relocate-links":
         for path in args.exp.rglob("*"):
             if path.is_symlink():
                 target = Path(os.readlink(path))

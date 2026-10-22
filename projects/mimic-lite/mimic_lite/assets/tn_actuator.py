@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Generic, Protocol, TYPE_CHECKING, TypeVar
+from functools import lru_cache
+from typing import Generic, NamedTuple, Protocol, TYPE_CHECKING, TypeVar
 
 import mujoco
 import mujoco_warp as mjwarp
@@ -54,6 +55,76 @@ def clip_effort_by_tn_table(
     return torch.clamp(effort, min=-limit, max=limit)
 
 
+class TnGraphData(NamedTuple):
+    segments: torch.Tensor
+    max_speed: torch.Tensor
+
+
+def tn_graph_data(table: TnTable, device: str | torch.device) -> TnGraphData:
+    """Pack coefficients once; padding lets different motors share one graph."""
+    rows = []
+    for index in range(len(table.speed) - 1):
+        left, right = float(table.speed[index]), float(table.speed[index + 1])
+        torque_left, torque_right = float(table.torque[index]), float(table.torque[index + 1])
+        rows.append((left, right, torque_left, torque_right - torque_left,
+                     max(right - left, 1.0e-9), float(index == len(table.speed) - 2)))
+    # All current L0 tables fit 32 segments. Larger tables use the next block;
+    # padding has an empty interval for every nonnegative absolute speed.
+    padded_count = max(32, ((len(rows) + 31) // 32) * 32)
+    rows.extend([(-1.0, -1.0, 0.0, 0.0, 1.0, 0.0)] * (padded_count - len(rows)))
+    return TnGraphData(
+        torch.tensor(rows, dtype=torch.float32, device=device),
+        torch.tensor(table.max_speed, dtype=torch.float32, device=device),
+    )
+
+
+def pd_tn_effort(
+    position_target: torch.Tensor,
+    velocity_target: torch.Tensor,
+    effort_target: torch.Tensor,
+    joint_pos: torch.Tensor,
+    joint_vel: torch.Tensor,
+    stiffness: torch.Tensor,
+    damping: torch.Tensor,
+    force_limit: torch.Tensor,
+    tn_torque_scale: torch.Tensor,
+    table: TnGraphData,
+) -> torch.Tensor:
+    """Pure PD + TN graph; gains and limits remain live per-environment inputs."""
+    # Keep IdealPdActuator's operation order, including feedforward effort.
+    effort = stiffness * (position_target - joint_pos)
+    effort += damping * (velocity_target - joint_vel)
+    effort += effort_target
+    speed_abs = joint_vel.abs()
+    torque = torch.zeros_like(speed_abs)
+    for index in range(table.segments.shape[0]):
+        # Also accept [segments, joints, 6] for heterogeneous motor batches.
+        left, right, torque_left, torque_delta, width, inclusive = table.segments[index].unbind(-1)
+        upper = torch.where(inclusive.bool(), speed_abs <= right, speed_abs < right)
+        mask = (speed_abs >= left) & upper
+        segment = torque_left + ((speed_abs - left) / width) * torque_delta
+        torque = torch.where(mask, segment, torque)
+    torque = torch.where(speed_abs >= table.max_speed, 0.0, torque).clamp_min(0.0)
+    limit = torch.minimum(torque * tn_torque_scale, force_limit.abs() * tn_torque_scale)
+    return torch.clamp(effort, min=-limit, max=limit)
+
+
+@lru_cache(maxsize=1)
+def compiled_pd_tn_effort():
+    """Lazily compile only the actuator graph, without capturing the simulator."""
+    return torch.compile(
+        pd_tn_effort,
+        fullgraph=True,
+        # Share kernels across environment counts and actuator-group widths.
+        dynamic=True,
+        options={
+            # Preserve eager rounding rather than introducing fused multiply-add.
+            "emulate_precision_casts": True,
+            "emulate_divison_rounding": True,
+        },
+    )
+
+
 TnMotorCfgT = TypeVar("TnMotorCfgT", bound="TnMotorActuatorCfg")
 
 
@@ -62,6 +133,7 @@ class TnMotorActuatorCfg(IdealPdActuatorCfg):
     motor_type: str
     tn_table: TnTable
     tn_torque_scale_range: tuple[float, float] | None = None
+    fuse_pd_tn: bool = False
 
     def build(
         self,
@@ -83,6 +155,8 @@ class TnMotorActuator(IdealPdActuator[TnMotorCfgT], Generic[TnMotorCfgT]):
         super().__init__(cfg, entity, target_ids, target_names)
         self._joint_vel: torch.Tensor | None = None
         self._tn_torque_scale: torch.Tensor | None = None
+        self._compute_pd_tn = None
+        self._tn_graph_data: TnGraphData | None = None
 
     def initialize(
         self,
@@ -102,6 +176,15 @@ class TnMotorActuator(IdealPdActuator[TnMotorCfgT], Generic[TnMotorCfgT]):
             dtype=torch.float,
             device=device,
         )
+        if self.cfg.fuse_pd_tn:
+            if not self._joint_vel.is_cuda:
+                raise ValueError("PD/TN graph fusion requires a CUDA device")
+            self._tn_graph_data = tn_graph_data(self.cfg.tn_table, device)
+            self._compute_pd_tn = compiled_pd_tn_effort()
+            print(
+                f"[PD/TN] fullgraph fusion enabled: motor={self.cfg.motor_type}"
+                f" joints={len(self._target_names)}"
+            )
 
     def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
         super().reset(env_ids)
@@ -118,6 +201,24 @@ class TnMotorActuator(IdealPdActuator[TnMotorCfgT], Generic[TnMotorCfgT]):
         self._tn_torque_scale[env_ids] = samples
 
     def compute(self, cmd: ActuatorCmd) -> torch.Tensor:
+        if self._compute_pd_tn is not None:
+            assert self.stiffness is not None
+            assert self.damping is not None
+            assert self.force_limit is not None
+            assert self._tn_torque_scale is not None
+            assert self._tn_graph_data is not None
+            return self._compute_pd_tn(
+                cmd.position_target,
+                cmd.velocity_target,
+                cmd.effort_target,
+                cmd.pos,
+                cmd.vel,
+                self.stiffness,
+                self.damping,
+                self.force_limit,
+                self._tn_torque_scale,
+                self._tn_graph_data,
+            )
         assert self._joint_vel is not None
         self._joint_vel[:] = cmd.vel
         return super().compute(cmd)

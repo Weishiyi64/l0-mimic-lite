@@ -65,11 +65,11 @@ class LocalMotionTaskTests(unittest.TestCase):
                 self.assertEqual(task["robot"], base["robot"])
 
     def test_dataset_manifests_use_asset_joint_order_and_local_model(self):
-        tree = ast.parse((PROJECT_DIR / "mimic_lite/assets/l0_v2.py").read_text())
-        joints = next(ast.literal_eval(node.value) for node in tree.body
-                      if isinstance(node, ast.Assign) and any(
-                          isinstance(t, ast.Name) and t.id == "L0_V2_JOINT_NAMES"
-                          for t in node.targets))
+        import mujoco
+        model_path = REPO_ROOT / "l0_v5_description/mjcf/l0.xml"
+        model = mujoco.MjModel.from_xml_path(str(model_path))
+        joints = [model.joint(i).name for i in range(model.njnt)
+                  if model.jnt_type[i] == mujoco.mjtJoint.mjJNT_HINGE]
         for action_id in {value[0] for value in TASK_MOTIONS.values()}:
             with self.subTest(action=action_id):
                 folder = REPO_ROOT / "dataset" / action_id
@@ -81,7 +81,7 @@ class LocalMotionTaskTests(unittest.TestCase):
                 self.assertEqual(manifest["timestep"], 0.02)
                 self.assertEqual(manifest["num_motions"], len(list(folder.glob("*.npz"))))
                 self.assertEqual(manifest["motions_subdir"], ".")
-                self.assertTrue((folder / manifest["mjcf"]).is_file())
+                self.assertEqual((folder / manifest["mjcf"]).resolve(), model_path)
 
 
 if __name__ == "__main__":

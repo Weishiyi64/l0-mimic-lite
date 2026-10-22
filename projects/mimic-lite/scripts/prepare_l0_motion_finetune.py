@@ -8,7 +8,6 @@ export, or modify the checkpoint or motion files. Run train.py afterwards.
 from __future__ import annotations
 
 import argparse
-import ast
 import hashlib
 import json
 import os
@@ -20,6 +19,8 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
 import active_adaptation  # Register project search paths and config resolvers.
+from l0_motion_contract import (canonical_joint_names, model_joint_names,
+                                DEFAULT_MODEL, validate_model_hash)
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -34,18 +35,6 @@ COMMAND_FIELDS = (
     "require_reference_contact_mask",
 )
 FLIGHT_REWARDS = ("flight_root_z", "flight_root_vz", "flight_common_clearance")
-
-
-def canonical_joint_names() -> list[str]:
-    # Read the asset's literal contract without importing backend task modules.
-    tree = ast.parse((PROJECT_DIR / "mimic_lite/assets/l0_v2.py").read_text())
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "L0_V2_JOINT_NAMES"
-            for target in node.targets
-        ):
-            return ast.literal_eval(node.value)
-    raise ValueError("Asset is missing L0_V2_JOINT_NAMES")
 
 
 def validate_motion(
@@ -126,17 +115,22 @@ def main() -> None:
         raise ValueError("Single-motion preparation requires exactly one filename")
     dataset = Path(motion_config.path)
     manifest = json.loads((dataset / "manifest.json").read_text())
-    names = canonical_joint_names()
-    qpos_names = ["root_x", "root_y", "root_z", "root_qw", "root_qx", "root_qy", "root_qz", *names]
-    if manifest["qpos_names"] != qpos_names or manifest["qpos_dim"] != 28:
-        raise ValueError("Dataset manifest has a noncanonical qpos layout")
-    if not np.isclose(manifest["timestep"], 0.02):
-        raise ValueError("Dataset manifest must use timestep=0.02")
+    import mujoco
     model = (dataset / manifest["mjcf"]).resolve()
     if not model.is_file():
         raise FileNotFoundError(model)
+    if hashlib.sha256(model.read_bytes()).digest() != hashlib.sha256(DEFAULT_MODEL.read_bytes()).digest():
+        raise ValueError("V5 fine-tuning requires V5-converted motion data; reconvert the source BVH")
+    names = model_joint_names(mujoco.MjModel.from_xml_path(str(model)))
+    qpos_names = ["root_x", "root_y", "root_z", "root_qw", "root_qx", "root_qy", "root_qz", *names]
+    if manifest["qpos_names"] != qpos_names or manifest["qpos_dim"] != 28:
+        raise ValueError("Dataset qpos layout must match the selected MJCF joint order")
+    if not np.isclose(manifest["timestep"], 0.02):
+        raise ValueError("Dataset manifest must use timestep=0.02")
     motion = dataset / manifest["motions_subdir"] / motion_config.filenames[0]
     frames = validate_motion(motion, names)
+    with np.load(motion, allow_pickle=False) as payload:
+        validate_model_hash(payload, model)
 
     # Only trusted local PyTorch checkpoints should be loaded with pickle enabled.
     state = torch.load(checkpoint, map_location="cpu", weights_only=False)

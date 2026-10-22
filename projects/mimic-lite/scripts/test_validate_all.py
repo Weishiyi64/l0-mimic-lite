@@ -31,7 +31,7 @@ def fixture():
     validator.write_text('''#!/usr/bin/env bash
 # Supports --no-plots
 set -Eeuo pipefail
-EXP=""; GPU=""; MIN=""; SEED=42; WINDOW=11; PLOTS=true; PDF=false; CHECKPOINT=latest
+EXP=""; GPU=""; MIN=""; SEED=42; WINDOW=11; PLOTS=true; PDF=false; CHECKPOINT=latest; OVERWRITE=false
 while (( $# )); do
   case "$1" in
    --exp) EXP="$2"; shift 2;;
@@ -42,10 +42,14 @@ while (( $# )); do
    --plot-window) WINDOW="$2"; shift 2;;
    --plot-pdf) PDF=true; shift;;
    --checkpoint) CHECKPOINT="$2"; shift 2;;
+   --overwrite) OVERWRITE=true; shift;;
    *) echo "BAD ARG $1" >&2; exit 7;;
   esac
 done
 [[ "$MIN" == 4096 && -n "$GPU" && -s "$EXP/configs/preparation.json" ]]
+if "$OVERWRITE"; then
+  python3 "$(dirname "$0")/experiment_state.py" reset-validation --exp "$EXP"
+fi
 if [[ -f "$EXP/force_fail" ]]; then echo forced_error; exit 14; fi
 mkdir -p "$EXP/evaluation" "$EXP/bundle" "$EXP/records" "$EXP/videos"
 state_args=(--exp "$EXP" --seed "$SEED" --plot-window "$WINDOW")
@@ -228,6 +232,87 @@ def test_partial_retry():
         assert 'skipped=1' in res.stdout
 
 
+def test_overwrite_complete_partial_and_pending_in_place():
+    t,s,r,e=fixture()
+    with t:
+        complete=add(r,'batch/complete with spaces')
+        cmd(s,r,e)
+        partial=add(r,'batch/partial')
+        (partial/'evaluation').mkdir()
+        (partial/'evaluation/old.txt').write_text('old partial result')
+        pending=add(r,'batch/pending')
+        snapshots={path: path.read_bytes() for exp in (complete,partial,pending)
+                   for directory in ('train','configs') for path in (exp/directory).iterdir()}
+        result=cmd(s,r,e,'--overwrite','--no-plots','--checkpoint','latest','--seed','123')
+        assert 'PASSED=3' in result.stdout and 'SKIPPED=0' in result.stdout,result.stdout
+        assert not (r/'.validate_all_recovery').exists()
+        assert not (partial/'evaluation/old.txt').exists()
+        assert not (complete/'analysis').exists()
+        for exp in (complete,partial,pending):
+            manifest=json.loads((exp/'records/validation_manifest.json').read_text())
+            assert manifest['status']=='complete' and manifest['inputs']['seed']==123
+            assert not manifest['inputs']['plots']
+        assert all(path.read_bytes()==data for path,data in snapshots.items())
+        e['FAKE_GPU_FORBIDDEN']='1'
+        assert 'skipped=3' in cmd(s,r,e,'--no-plots','--seed','123').stdout
+
+
+def test_overwrite_dry_run_preserves_all_artifacts_without_gpu():
+    t,s,r,e=fixture()
+    with t:
+        x=add(r,'complete')
+        cmd(s,r,e)
+        y=add(r,'partial')
+        (y/'export').mkdir()
+        (y/'export/old.txt').write_text('keep')
+        snapshots={path: path.read_bytes() for path in r.rglob('*') if path.is_file()}
+        e['FAKE_GPU_FORBIDDEN']='1'
+        result=cmd(s,r,e,'--overwrite','--dry-run')
+        assert result.stdout.count('[OVERWRITE')==2,result.stdout
+        assert 'previous state: COMPLETE' in result.stdout
+        assert 'previous state: PARTIAL' in result.stdout
+        assert snapshots=={path: path.read_bytes() for path in r.rglob('*') if path.is_file()}
+
+
+def test_overwrite_recovered_failure_cannot_reuse_old_recovery():
+    t,s,r,e=fixture()
+    with t:
+        x=add(r,'recovered')
+        (x/'export').mkdir()
+        cmd(s,r,e,'--retry-partial')
+        marker=x/'records/.validate_all_recovery_path'
+        recovery=Path(marker.read_text().strip())
+        old_files={path: path.read_bytes() for path in recovery.rglob('*') if path.is_file()}
+        (x/'force_no_manifest').touch()
+        result=cmd(s,r,e,'--overwrite',ok=False)
+        assert 'OVERWRITE RECOVERED' in result.stdout,result.stdout
+        assert result.returncode==1 and 'FAILED=1' in result.stdout,result.stdout
+        assert not marker.exists()
+        assert not (x/'records/.validate_all_success').exists()
+        assert 'PARTIAL' in cmd(s,r,e,'--dry-run').stdout
+        assert all(path.read_bytes()==data for path,data in old_files.items())
+        (x/'force_no_manifest').unlink()
+        assert 'PASSED=1' in cmd(s,r,e,'--overwrite').stdout
+        assert 'COMPLETE' in cmd(s,r,e,'--dry-run').stdout
+
+
+def test_overwrite_respects_source_lock_and_gpu_admission():
+    t,s,r,e=fixture()
+    with t:
+        x=add(r,'locked')
+        cmd(s,r,e)
+        snapshots={path: path.read_bytes() for path in x.rglob('*') if path.is_file()}
+        with (x/'.validate_all.lock').open('w') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            result=cmd(s,r,e,'--overwrite',ok=False)
+        assert result.returncode==1 and 'LOCKED=1' in result.stdout,result.stdout
+        assert all(path.read_bytes()==data for path,data in snapshots.items())
+        e['FAKE_GPU_FREE_MB']='3800'
+        result=cmd(s,r,e,'--overwrite',ok=False)
+        assert result.returncode==2 and 'No GPU has 4096' in result.stderr
+        assert all(path.read_bytes()==data for path,data in snapshots.items())
+
+
 def test_fail_continue_and_failfast():
     t,s,r,e=fixture()
     with t:
@@ -260,6 +345,8 @@ def test_invalid_cli():
         assert res.returncode==2
         res=cmd(s,r,e,'--checkpoint',ok=False)
         assert res.returncode==2
+        res=cmd(s,r,e,'--overwrite','--retry-partial',ok=False)
+        assert res.returncode==2 and 'Cannot combine' in res.stderr
 
 
 def test_selected_checkpoint_required_without_latest_fallback():
@@ -385,6 +472,10 @@ if __name__=='__main__':
     tests=[test_dryrun,test_serial_and_skip,test_auto_multi_gpu_and_one_gpu,
            test_two_gpus,test_interrupt_kills_worker_group,test_low_vram_gates,
            test_partial_retry,test_fail_continue_and_failfast,test_invalid_cli,
+           test_overwrite_complete_partial_and_pending_in_place,
+           test_overwrite_dry_run_preserves_all_artifacts_without_gpu,
+           test_overwrite_recovered_failure_cannot_reuse_old_recovery,
+           test_overwrite_respects_source_lock_and_gpu_admission,
            test_selected_checkpoint_required_without_latest_fallback,
            test_best_selection_recovery_and_reuse_track_selected_model,
            test_last_selection_passes_to_validator_and_manifest,

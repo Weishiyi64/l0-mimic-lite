@@ -1,0 +1,23 @@
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+# Fixed 2026-10-19 pending assignment: 9 motions, 52.68 s at 50 Hz.
+# Source: experiments/20261019_165712_emotion_dataset_integration/pending_training.csv
+# Includes the confirmed L0_Approve_13 retrain and the now-converted L0_sad_10.
+# Match the legacy host1/2 names; prepare a NEW batch for this round.
+batch:
+  name: emotions_primary_host3
+  include_groups: [affectionate, angry, curious, excited, fearful, sad]
+  exclude_groups: []
+  exclude_motions: []
+  include_motions:
+    - affectionate/L0_act_cute_new_1
+    - angry/L0_angry_9
+    - angry/L0_angry_new_2
+    - curious/L0_strange_1
+    - curious/L0_strange_new_4
+    - excited/L0_Approve_13
+    - excited/L0_excited_8
+    - fearful/L0_fear_new_2
+    - sad/L0_sad_10

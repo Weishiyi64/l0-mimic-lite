@@ -71,6 +71,11 @@ class MjlabSimAdapter(SimAdapter):
             self._offscreen_renderer = None
 
     def close(self) -> None:
+        if self._scene is not None:
+            for entity in self._scene.entities.values():
+                close = getattr(entity, "close_actuator_executor", None)
+                if close is not None:
+                    close()
         if self._offscreen_renderer is not None:
             self._offscreen_renderer.close()
             self._offscreen_renderer = None

@@ -64,7 +64,7 @@ def run_after_current(args, plan):
             reason = status.get("reason")
             if reason in ("plateau", "budget_exhausted", "validation_regression"):
                 try:
-                    check_gpu(args.gpu)
+                    check_gpu(args.gpu, args.eval_min_free_gpu_mb)
                 except RuntimeError:
                     time.sleep(20)
                     continue
@@ -143,13 +143,16 @@ def train(args, plan):
         if sha256(root / relative) != expected:
             raise ValueError(f"Prepared trial changed: {relative}")
     with (root / ".trial.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(f'This trial is already running: {root}; do not launch a second copy') from error
         if (root / "train").exists():
             raise FileExistsError("Trial training already exists; refusing overwrite/resume")
         record_source(root / "records" / ("launch_" + time.strftime("%Y%m%d_%H%M%S")))
         command = [sys.executable, SCRIPTS / "train.py", "--config-path", root / "configs", "--config-name", "finetune"]
         smoke = root / ("smoke_" + time.strftime("%Y%m%d_%H%M%S"))
-        check_gpu(args.gpu)
+        check_gpu(args.gpu, args.eval_min_free_gpu_mb)
         run([*command, "task.num_envs=16", "total_iters=2", "checkpoint_interval=2", "upload_interval=2",
              "training_control.early_stop=false", "training_control.select_best=false", "wandb.mode=disabled",
              f"hydra.run.dir={smoke}"], root / "records/smoke.log")
@@ -161,10 +164,11 @@ def train(args, plan):
                 if saved.get("complete") and saved["experiment"] == experiment:
                     continue
                 raise ValueError(f"Incomplete comparison: {report}; choose a new trial directory")
-            check_gpu(args.gpu)
+            check_gpu(args.gpu, args.eval_min_free_gpu_mb)
             run([sys.executable, SCRIPTS / "compare_motion_checkpoints.py", "--experiment", experiment,
-                 "--output", report, "--gpu", args.gpu], report.with_suffix(".log"))
-        check_gpu(args.gpu)
+                 "--output", report, "--gpu", args.gpu,
+                 "--min-free-gpu-mb", str(args.eval_min_free_gpu_mb)], report.with_suffix(".log"))
+        check_gpu(args.gpu, args.min_free_gpu_mb)
         run(command, root / "records/train.log")
         finite_checkpoint(root / "train/checkpoint_latest.pt")
         status = json.loads((root / "train/training_control/status.json").read_text())
@@ -181,6 +185,10 @@ def main():
     parser.add_argument("--compare-experiment", type=Path, action="append", default=[],
                         help="Completed motion to validate before training; repeatable, frozen during preparation")
     parser.add_argument("--gpu", default="0")
+    parser.add_argument("--min-free-gpu-mb", type=int, default=12288,
+                        help="Free VRAM required before production training, MiB (default: 12288)")
+    parser.add_argument("--eval-min-free-gpu-mb", type=int, default=4096,
+                        help="Free VRAM required before smoke/comparison, MiB (default: 4096)")
     parser.add_argument("--after-experiment", type=Path,
                         help="With --run-prepared and --batch-pid: wait for the current motion to finish")
     parser.add_argument("--batch-pid", type=int,
@@ -189,6 +197,8 @@ def main():
     modes.add_argument("--prepare-only", action="store_true")
     modes.add_argument("--run-prepared", action="store_true")
     args = parser.parse_args()
+    if args.min_free_gpu_mb <= 0 or args.eval_min_free_gpu_mb <= 0:
+        parser.error("GPU memory thresholds must be positive")
     if (args.after_experiment is None) != (args.batch_pid is None) or (args.after_experiment and not args.run_prepared):
         parser.error("--after-experiment and --batch-pid must be used together with --run-prepared")
     if args.after_experiment:

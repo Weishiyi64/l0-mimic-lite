@@ -44,6 +44,17 @@ tensorboard:
   log_dir: null  # defaults to <hydra output dir>/tensorboard
   flush_secs: 10
 
+# Optional diagnostics; old configs without this node also keep profiling off.
+profiling:
+  enabled: false
+  stages: true
+  warmup_iters: 20
+  measure_iters: 30
+  trace_iters: 0
+  trace_windows: 2
+  trace_gap_iters: 3
+  nvtx: false
+
 # Opt-in only. Old checkpoints/configs without this node also stay disabled.
 training_control:
   early_stop: false
@@ -54,7 +65,9 @@ training_control:
   eval_num_envs: 64
   eval_seeds: [42, 123, 2026]
   eval_timeout_s: 1800
-  eval_min_free_gpu_mb: 4096  # Additional headroom while training env remains alive.
+  eval_min_free_gpu_mb: 4096  # Minimum free VRAM before starting evaluation.
+  eval_worker_gpu_mb: 1024  # Admission budget per seed process, including Warp/CUDA.
+  eval_gpu_reserve_mb: 512  # Free VRAM to leave outside the worker budgets.
   max_train_seconds: 0  # 0 disables the wall-time budget; stop at an update boundary.
   min_iters: 300
   reward_settle_iters: 200

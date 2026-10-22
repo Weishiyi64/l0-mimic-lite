@@ -38,6 +38,9 @@ class AdaptiveRecipeTests(unittest.TestCase):
                     self.assertFalse(cfg.training_control.stop_on_score_regression)
                     self.assertTrue(cfg.training_control.early_stop)
                     self.assertTrue(cfg.training_control.select_best)
+                    self.assertEqual(cfg.training_control.eval_every_iters, 50)
+                    self.assertNotIn("eval_checkpoint_interval", cfg.training_control)
+                    self.assertNotIn("eval_seed_workers", cfg.training_control)
                     self.assertEqual(cfg.task.command.motion_cfgs.act_0002.path,
                                      str(root / "dataset/ACT-0002"))
                     self.assertNotIn("/home/luvbot", OmegaConf.to_yaml(cfg))

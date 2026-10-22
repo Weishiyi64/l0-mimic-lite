@@ -65,12 +65,12 @@ class FirstEpisodeMetrics:
 class PhysicalMetricCapture:
     def __init__(self, env):
         from active_adaptation.envs.utils import find_bodies
-        from mimic_lite.tasks.rewards.track import fk_l0_neck_roll_pose, l0_hand_endpoint_pos_exp
+        from mimic_lite.tasks.rewards.track import l0_hand_endpoint_pos_exp
 
-        self.head_pose = fk_l0_neck_roll_pose
         self.env = env
         self.command = env.command_manager
         command = self.command
+        self.head_pose = command.upper_body_fk.neck
         self.root_index = command.tracking_body_names.index(command.root_body_name)
         self.neck_indices = [command.tracking_joint_names.index(name) for name in
                              ("neck_yaw_joint", "neck_pitch_joint", "neck_roll_joint")]
@@ -84,7 +84,6 @@ class PhysicalMetricCapture:
                              "left_elbow_roll_joint", "right_shoulder_pitch_joint",
                              "right_shoulder_roll_joint", "right_elbow_roll_joint"],
             sigma=1.0, weight=0.0, enabled=False)
-        self.upper_body_kinematics = self.hands.upper_body_kinematics
         self.values = None
 
     def __call__(self):
@@ -94,7 +93,7 @@ class PhysicalMetricCapture:
         step = command.reward_current_step_index
         _, target_head = self.head_pose(
             command.ref_root_pos_future_w[:, step], command.ref_root_quat_future_w[:, step],
-            command.ref_joint_pos[:, self.neck_indices], self.upper_body_kinematics)
+            command.ref_joint_pos[:, self.neck_indices])
         actual_head = command.asset.data.body_link_quat_w[:, self.head_index]
         self.values = {
             "body_pos_mean_m": command.body_pos_error_local.mean(dim=1).clone(),

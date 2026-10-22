@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
+import os
 import random
 from pathlib import Path
 
@@ -61,19 +63,31 @@ def main() -> None:
     parser.add_argument("--panel", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seed", type=int, help="Evaluate only this configured seed in an isolated worker")
     args = parser.parse_args()
     source = OmegaConf.load(args.config)
-    aa.init(source, auto_rank=False)
-    from active_adaptation.helpers import make_env_policy
-    from mimic_lite_learning.selection_metrics import evaluate_first_episodes
-    from mimic_lite_learning.training_control import ERROR_KEYS, ENDPOINT_KEYS
-
-    result = {"checkpoint": str(args.checkpoint), "clips": {}}
+    result = {"checkpoint": str(args.checkpoint.resolve()), "clips": {},
+              "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
     try:
+        seeds = list(source.training_control.eval_seeds)
+        if args.seed is not None:
+            if args.seed not in seeds:
+                raise ValueError("Worker seed must belong to training_control.eval_seeds")
+            seeds = [args.seed]
+            # aa.init writes command_history.json without locking. Isolate that
+            # startup log so concurrent seed/GPU workers cannot corrupt it.
+            aa.CACHE_DIR = args.output.parent / f"seed_{args.seed}_runtime"
+            aa.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        aa.init(source, auto_rank=False)
+        from active_adaptation.helpers import make_env_policy
+        from mimic_lite_learning.selection_metrics import evaluate_first_episodes
+        from mimic_lite_learning.training_control import ERROR_KEYS, ENDPOINT_KEYS
+
+        result["checkpoint_sha256"] = hashlib.sha256(args.checkpoint.read_bytes()).hexdigest()
         checkpoint_state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
         for case in json.loads(args.panel.read_text()):
             samples = []
-            for seed in source.training_control.eval_seeds:
+            for seed in seeds:
                 cfg = evaluation_config(source, case, args.checkpoint, int(seed))
                 # Startup randomization occurs during environment construction,
                 # before make_env_policy calls env.set_seed.

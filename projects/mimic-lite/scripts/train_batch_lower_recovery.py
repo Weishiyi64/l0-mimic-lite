@@ -34,26 +34,36 @@ TASKS = (
 )
 
 
-def run(command, log: Path):
+def run(command, log: Path, *, env=None):
     log.parent.mkdir(parents=True, exist_ok=True)
     print(f'RUN {shlex.join(map(str, command))}\nLOG {log}', flush=True)
     with log.open('w') as stream:
-        result = subprocess.run(list(map(str, command)), cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
+        result = subprocess.run(list(map(str, command)), cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, env=env)
     if result.returncode:
         print(log.read_text(errors='replace')[-8000:], file=sys.stderr)
         raise RuntimeError(f'Exit {result.returncode}: see {log}')
 
 
-def check_gpu(gpu):
+def check_gpu(gpu, min_free_mb=12288):
+    """Admit by available VRAM; another compute process is not a rejection."""
+    if min_free_mb <= 0:
+        raise ValueError('Minimum free GPU memory must be positive')
     subprocess.run(['nvidia-smi'], check=True)
-    uuid = subprocess.check_output(['nvidia-smi', '-i', gpu, '--query-gpu=uuid',
-                                    '--format=csv,noheader'], text=True).strip()
-    if not uuid.startswith('GPU-') or '\n' in uuid:
+    result = subprocess.check_output(['nvidia-smi', '-i', gpu, '--query-gpu=uuid,memory.free',
+                                      '--format=csv,noheader,nounits'], text=True).strip()
+    if '\n' in result or len(result.split(',')) != 2:
         raise ValueError('Select exactly one physical GPU index or UUID')
-    jobs = subprocess.check_output(['nvidia-smi', '--query-compute-apps=gpu_uuid',
-                                    '--format=csv,noheader'], text=True).splitlines()
-    if uuid in [job.strip() for job in jobs]:
-        raise RuntimeError(f'GPU {gpu} has an active compute job; no overlapping launch')
+    uuid, available = [item.strip() for item in result.split(',')]
+    if not uuid.startswith('GPU-'):
+        raise ValueError('Select exactly one physical GPU index or UUID')
+    try:
+        free_mb = int(available)
+    except ValueError as error:
+        raise RuntimeError(f'Could not read GPU {gpu} free memory: {available}') from error
+    if free_mb < min_free_mb:
+        raise RuntimeError(f'GPU {gpu} has {free_mb} MiB free; requires at least {min_free_mb} MiB')
+    print(f'GPU_READY {gpu}: {free_mb} MiB free, required {min_free_mb} MiB', flush=True)
+    return free_mb
 
 
 def load_recipe(path):

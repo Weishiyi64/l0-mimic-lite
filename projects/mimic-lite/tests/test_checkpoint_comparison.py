@@ -13,7 +13,9 @@ import torch
 from omegaconf import OmegaConf
 from tensordict import TensorDict
 
-from mimic_lite_learning.checkpoint_comparison import PolicyComparison, gaussian_kl_parts, select_checkpoints
+from mimic_lite_learning.checkpoint_comparison import (
+    PolicyComparison, gaussian_kl_parts, select_checkpoints, validate_lr_trial_pair,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import train_emotion_lr_trial as trial
@@ -21,6 +23,29 @@ from train_emotion_lr_trial import trial_config
 
 
 class CheckpointComparisonTests(unittest.TestCase):
+    def test_cross_run_comparison_checks_motion_hash_and_full_task_contract(self):
+        source = OmegaConf.create({
+            "backend": "mjlab", "exp_name": "old", "wandb": {"name": "old"},
+            "task": {"command": {"motion_cfgs": {"emotion": {"path": "/old", "filenames": ["a.npz"]}}},
+                     "action": {"scale": .2}, "observation": {"history": [0, 1]}},
+            "algo": {"policy_lr": 1e-5, "adaptive_lr_max": 1e-5, "freeze_rollout_vecnorm": True},
+            "training_control": {"eval_every_iters": 50, "patience_evals": 12}})
+        other = OmegaConf.create(OmegaConf.to_container(source))
+        other.task.command.motion_cfgs.emotion.path = "/new"
+        other.algo.policy_lr = other.algo.adaptive_lr_max = 3e-5
+        other.training_control.eval_every_iters, other.training_control.patience_evals = 100, 6
+        panel = [{"filename": "a.npz", "frames": 100, "sha256": "same"}]
+        validate_lr_trial_pair(source, other, panel, panel)
+        self.assertEqual(source.task.command.motion_cfgs.emotion.path, "/old")
+        with self.assertRaisesRegex(ValueError, "identical motion"):
+            validate_lr_trial_pair(source, other, panel, [{**panel[0], "sha256": "changed"}])
+        for path, value in (("task.action.scale", .3), ("task.observation.history", [0, 2]),
+                            ("algo.freeze_rollout_vecnorm", False), ("backend", "other")):
+            changed = OmegaConf.create(OmegaConf.to_container(other))
+            OmegaConf.update(changed, path, value)
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "configs differ"):
+                validate_lr_trial_pair(source, changed, panel, panel)
+
     def test_analytic_kl_matches_torch_in_both_directions(self):
         a, b = torch.tensor([[.2, -.7], [1., 2.]]), torch.tensor([[.1, .5], [-1., 3.]])
         sa, sb = torch.tensor([[.3, .5], [.7, .8]]), torch.tensor([[.8, .2], [.2, .9]])
@@ -119,7 +144,7 @@ class CheckpointComparisonTests(unittest.TestCase):
                             break
                         real_sleep(.02)
                     args = SimpleNamespace(batch_pid=process.pid, after_experiment=exp,
-                                           experiment_root=root / "trial", gpu="0")
+                                           experiment_root=root / "trial", gpu="0", eval_min_free_gpu_mb=4096)
                     def run_trial(*unused):
                         self.assertEqual(json.loads((control / "status.json").read_text())["reason"], "plateau")
                         self.assertFalse((root / "resumed").exists())

@@ -18,8 +18,10 @@ CLI options override environment variables; otherwise built-in defaults apply.
   --checkpoint latest|best|last  Select EXP/train/checkpoint_<kind>.pt;
                                overrides TUNED_PT env, exclusive with --tuned-pt
   --print-config              Print selected settings without activation or launch
+  --overwrite                 Remove previous validation outputs in EXP and rerun;
+                              preserves train/configs; exclusive with --plots-only
   --plots-only                Create CSV and figures without GPU validation
-  --no-plots                  Skip training report generation
+  --no-plots                  Skip reports and TensorBoard log reads (no logs required)
   --plot-window N             Causal curve smoothing, default 11 updates
   --plot-output PATH          Output directory, default EXP/analysis
   --plot-pdf                  Also render vector PDFs
@@ -31,6 +33,7 @@ PRINT_CONFIG=false
 PLOTS_ONLY=false
 SKIP_PLOTS=false
 PLOT_PDF=false
+OVERWRITE=false
 CHECKPOINT_KIND=""
 TUNED_PT_CLI=false
 export PLOT_WINDOW="${PLOT_WINDOW:-11}" PLOT_OUTPUT="${PLOT_OUTPUT:-}"
@@ -38,6 +41,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) show_help; exit 0 ;;
     --print-config) PRINT_CONFIG=true; shift; continue ;;
+    --overwrite) OVERWRITE=true; shift; continue ;;
     --plots-only) PLOTS_ONLY=true; shift; continue ;;
     --no-plots) SKIP_PLOTS=true; shift; continue ;;
     --plot-pdf) PLOT_PDF=true; shift; continue ;;
@@ -63,6 +67,9 @@ while [[ $# -gt 0 ]]; do
   export "$setting"
   shift 2
 done
+if "$OVERWRITE" && "$PLOTS_ONLY"; then
+  echo 'Cannot combine --overwrite with --plots-only.' >&2; exit 2
+fi
 if [[ -n "$CHECKPOINT_KIND" ]]; then
   case "$CHECKPOINT_KIND" in
     latest|best|last) ;;
@@ -98,11 +105,12 @@ else
   export TUNED_PT="${TUNED_PT:-$EXP/train/checkpoint_latest.pt}"
 fi
 if "$PRINT_CONFIG"; then
-  for setting in TASK L0_DATASET_ROOT BASE_PT EXP GPU_ID MIN_FREE_GPU_MB SEED TUNED_PT PLOT_WINDOW PLOT_OUTPUT; do
+  for setting in TASK L0_DATASET_ROOT BASE_PT EXP GPU_ID MIN_FREE_GPU_MB SEED TUNED_PT PLOT_WINDOW PLOT_OUTPUT OVERWRITE SKIP_PLOTS PLOTS_ONLY; do
     printf '%s=%q\n' "$setting" "${!setting}"
   done
   exit 0
 fi
+printf 'Validation options: exp=%s checkpoint=%s skip_plots=%s overwrite=%s\n' "$EXP" "$TUNED_PT" "$SKIP_PLOTS" "$OVERWRITE"
 if [[ -n "$CHECKPOINT_KIND" && ! -s "$TUNED_PT" ]]; then
   echo "Selected checkpoint is missing or empty: $TUNED_PT (no fallback)." >&2
   exit 2
@@ -123,6 +131,13 @@ if "$PLOTS_ONLY"; then
   exit 0
 fi
 
+# Also serialize direct invocations with batch workers targeting this directory.
+# The dispatcher separately locks the source when validating in a recovery dir.
+exec {validation_lock_fd}>"$EXP/.validate.lock"
+if ! flock -n "$validation_lock_fd"; then
+  echo "Another validation process holds the lock: $EXP" >&2; exit 75
+fi
+
 export MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
 export SIM_MODEL="$ROOT/l0_v5_description/mjcf/l0.xml"
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 MIMIC_LITE_LOCAL_ASSETS_ONLY=1
@@ -136,7 +151,7 @@ set -u
 test -s "$(readlink -f "$(command -v python)")"
 python --version
 python - <<'PYTHON'
-import sys, torch, mujoco, mjlab, warp, hydra, tensorboard, onnx, onnxruntime
+import sys, torch, mujoco, mjlab, warp, hydra, onnx, onnxruntime
 print('Python:', sys.executable)
 print('PyTorch:', torch.__version__, 'CUDA:', torch.cuda.is_available())
 print('MuJoCo:', mujoco.__version__)
@@ -210,12 +225,19 @@ fi
 for file in "$BASE_PT" "$TUNED_PT" "$MOTION_NPZ" "$CFG/evaluation.yaml" "$MODEL" "$SIM_MODEL"; do
   test -s "$file"
 done
+if "$OVERWRITE"; then
+  # Check inputs and GPU admission before removing any existing results.
+  check_checkpoint "$TUNED_PT"
+  check_gpu
+  echo "Replacing validation outputs in $EXP"
+  python "$ROOT/projects/mimic-lite/scripts/experiment_state.py" reset-validation --exp "$EXP"
+fi
 for run in evaluation play_base play_tuned export onnx/policy.onnx bundle; do
   # An earlier GPU preflight failure may have left an empty evaluation directory.
   if [[ "$run" == evaluation && -d "$EXP/$run" && -z "$(find "$EXP/$run" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
     continue
   fi
-  [[ ! -e "$EXP/$run" ]] || { echo "Existing $EXP/$run; preserve results and use a new EXP." >&2; exit 1; }
+  [[ ! -e "$EXP/$run" ]] || { echo "Existing $EXP/$run; use --overwrite to replace validation outputs or use a new EXP." >&2; exit 1; }
 done
 mkdir -p "$EXP/records" "$EXP/videos" "$EXP/onnx"
 # Freeze the selected file once; latest may move while another run is training.
@@ -230,6 +252,8 @@ if ! "$SKIP_PLOTS"; then
   [[ -z "$PLOT_OUTPUT" ]] || plot_args+=(--output "$PLOT_OUTPUT")
   if "$PLOT_PDF"; then plot_args+=(--pdf); fi
   python "$ROOT/projects/mimic-lite/scripts/plot_pretrained_finetune.py" "${plot_args[@]}"
+else
+  echo 'Training plots disabled (--no-plots); TensorBoard logs are not required.'
 fi
 check_checkpoint "$TUNED_PT"
 SECONDS_TO_RENDER=$(python - <<'PY'
@@ -348,7 +372,18 @@ for src_key, dst_key in [('joint_kp', 'kps'), ('joint_kd', 'kds')]:
         matches = [v for pattern, v in source[src_key].items() if re.fullmatch(pattern, name)]
         assert len(matches) == 1, (name, matches)
         expected.append(matches[0])
-    np.testing.assert_allclose(deployed[dst_key], expected, atol=1e-6, rtol=1e-6)
+    np.testing.assert_allclose(deployed[dst_key], expected, atol=1e-6, rtol=1e-6,
+                               err_msg=f'{src_key} differs between native export and deployment')
+expected_default = []
+for name in names:
+    matches = [v for pattern, v in source['default_joint_pos'].items() if re.fullmatch(pattern, name)]
+    assert len(matches) == 1, (name, matches)
+    expected_default.append(matches[0])
+np.testing.assert_allclose(deployed['default_joint_angles'], expected_default, atol=1e-6)
+np.testing.assert_allclose(1 / deployed['policy_frequency'], source['control_dt'], atol=1e-9)
+np.testing.assert_allclose(1 / deployed['lowlevel_frequency'], source['physics_dt'], atol=1e-9)
+np.testing.assert_allclose(deployed['physics_dt'], source['physics_dt'], atol=1e-9)
+assert deployed['robot_asset'] == source['robot_asset']
 print('PD_AND_ACTION_SCALE_PASS')
 PY
 

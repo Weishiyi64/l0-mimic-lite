@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from copy import deepcopy
 import json
 import hashlib
 import logging
@@ -11,6 +12,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -20,6 +22,7 @@ import torch.distributed as dist
 from omegaconf import OmegaConf
 
 import active_adaptation as aa
+from active_adaptation.utils.profiling import ScopedTimer
 from .training_control import (
     CURRICULUM_KEYS, ValidationDecisions, enabled, last_reward_change,
     motion_panel, panel_fingerprint, uses_random_upper, validate_options,
@@ -27,6 +30,22 @@ from .training_control import (
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
+
+
+def evaluation_environment(device) -> dict:
+    """Expose only the training GPU, retaining UUID/container mappings verbatim."""
+    device = torch.device(device)
+    if device.type != "cuda":
+        raise ValueError("Training-control evaluation requires the training CUDA device")
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    gpu = str(index) if visible is None else visible.split(",")[index].strip()
+    environment = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu, RANK="0", LOCAL_RANK="0", WORLD_SIZE="1",
+                       HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
+                       MIMIC_LITE_LOCAL_ASSETS_ONLY="1")
+    for name in ("MASTER_ADDR", "MASTER_PORT", "GROUP_RANK", "LOCAL_WORLD_SIZE"):
+        environment.pop(name, None)
+    return environment
 
 
 def restore_environment(env, cfg, checkpoint: dict, checkpoint_path: str) -> None:
@@ -61,6 +80,7 @@ def replace_link(link: Path, target: Path) -> None:
     temporary.replace(link)
 
 
+@ScopedTimer("finite_policy")
 def finite_policy(policy, info=None) -> bool:
     for buffer in policy.buffers():
         if not torch.isfinite(buffer).all():
@@ -115,6 +135,7 @@ class TrainingControl:
         self.stop_reason = self.error = None
         self.decisions = None
         self.last_valid = None
+        self.pending_evaluations = []
         self.best_checkpoint = self.stage_dir / "checkpoint_best.pt"
         self.reward_ready = last_reward_change(cfg.task)
         if self.reward_ready:
@@ -182,34 +203,75 @@ class TrainingControl:
                 "best_checkpoint": str(best), "best_checkpoint_name": best.name,
                 "best_checkpoint_sha256": hashlib.sha256(best.read_bytes()).hexdigest()
                                             if best.is_file() and role != "best" else None,
+                "pending_evaluations": deepcopy(getattr(self, "pending_evaluations", [])),
                 "stop_reason": self.stop_reason}
 
     def _evaluate(self, checkpoint: Path, label: str) -> dict:
         torch.cuda.empty_cache()
         free_bytes, _ = torch.cuda.mem_get_info(self.env.device)
         free_mb = free_bytes // (1024 ** 2)
-        minimum = self.options["eval_min_free_gpu_mb"]
-        if free_mb < minimum:
-            raise RuntimeError(f"Independent evaluation has {free_mb} MiB free; requires {minimum} MiB. "
-                               "Reduce training/evaluation envs or release other GPU jobs")
+        minimum = int(self.options["eval_min_free_gpu_mb"])
+        worker_budget = int(self.options.get("eval_worker_gpu_mb", 1024))
+        reserve = int(self.options.get("eval_gpu_reserve_mb", 512))
+        requested = min(int(self.options.get("eval_seed_workers", 1)), len(self.options["eval_seeds"]))
+        capacity = max(0, (free_mb - reserve) // worker_budget)
+        required = max(minimum, reserve + worker_budget)
+        if free_mb < required:
+            raise RuntimeError(
+                f"Independent evaluation has {free_mb} MiB free; requires {required} MiB "
+                f"(min_free={minimum}, worker_budget={worker_budget}, reserve={reserve}). "
+                "Reduce training/evaluation envs or release other GPU jobs"
+            )
+        workers = min(requested, capacity)
         folder = self.directory / label
         folder.mkdir(exist_ok=False)
-        environment = dict(os.environ, RANK="0", LOCAL_RANK="0", WORLD_SIZE="1",
-                           HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
-                           MIMIC_LITE_LOCAL_ASSETS_ONLY="1")
-        for name in ("MASTER_ADDR", "MASTER_PORT", "GROUP_RANK", "LOCAL_WORLD_SIZE"):
-            environment.pop(name, None)
-        command = [sys.executable, str(PROJECT_DIR / "scripts/eval_training_control.py"),
+        environment = evaluation_environment(self.env.device)
+        parallel = self.options.get("eval_seed_workers", 1) > 1
+        script = "eval_training_control_parallel.py" if parallel else "eval_training_control.py"
+        command = [sys.executable, str(PROJECT_DIR / "scripts" / script),
                    "--config", str(self.directory / "evaluation_config.yaml"),
                    "--panel", str(self.directory / "panel.json"),
                    "--checkpoint", str(checkpoint), "--output", str(folder / "report.json")]
-        logging.info("Training control: evaluating %d motions at iteration %d", len(self.cases), self.iteration)
+        if parallel:
+            command.extend(["--workers", str(workers)])
+        logging.info(
+            "Training control: evaluating %d motions at iteration %d, GPU=%s, seed workers=%d/%d, "
+            "checkpoint=%s, free=%d MiB, min_free=%d MiB, worker_budget=%d MiB, reserve=%d MiB",
+            len(self.cases), self.iteration, environment["CUDA_VISIBLE_DEVICES"], workers, requested,
+            checkpoint.name, free_mb, minimum, worker_budget, reserve,
+        )
+        if workers < requested:
+            logging.warning(
+                "Training control: memory budget reduced seed workers from %d to %d; "
+                "%d workers plus reserve require %d MiB, available %d MiB",
+                requested, workers, requested, requested * worker_budget + reserve, free_mb,
+            )
         with (folder / "evaluation.log").open("w") as log:
-            result = subprocess.run(command, env=environment, stdout=log, stderr=subprocess.STDOUT,
-                                    timeout=self.options["eval_timeout_s"])
+            # Every child inherits this private group; a timeout also reaps seed workers.
+            with subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT,
+                                  start_new_session=True) as process:
+                try:
+                    code = process.wait(timeout=self.options["eval_timeout_s"] + (10 if parallel else 0))
+                except BaseException:
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    finally:
+                        # The collector may exit before a stubborn seed worker.
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        process.wait()
+                    raise
         report_path = folder / "report.json"
         report = json.loads(report_path.read_text()) if report_path.exists() else {}
-        if result.returncode or "error" in report:
+        if code or "error" in report:
             message = f"Selection evaluation failed: {report.get('error', 'see evaluation.log')} ({folder})"
             if report.get("error_kind") == "nonfinite":
                 raise FloatingPointError(message)
@@ -241,6 +303,96 @@ class TrainingControl:
             "earliest_static_iteration": max(self.reward_ready, self.options["min_iters"])},
             indent=2, allow_nan=False) + "\n")
 
+    def _restore_pending_evaluations(self, state):
+        pending = deepcopy(state.get("pending_evaluations", []))
+        iterations = [entry["iteration"] for entry in pending]
+        if iterations != sorted(set(iterations)) or any(i > self.iteration for i in iterations):
+            raise ValueError("Saved evaluation candidates must be ordered and no newer than the checkpoint")
+        for entry in pending:
+            path = Path(entry["checkpoint"])
+            if not path.is_file():
+                path = Path(self.env._training_control_checkpoint_path).resolve().parent / path.name
+            if not path.is_file():
+                raise FileNotFoundError(f"Resume requires its unevaluated checkpoint: {path}")
+            digest = entry.get("sha256")
+            if digest and hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError(f"Saved evaluation candidate hash does not match: {path}")
+            entry["checkpoint"] = str(path.resolve())
+        self.pending_evaluations = pending
+
+    def _publish_evaluated_best(self, entry):
+        """Use the evaluated weights and curriculum, never the current live policy."""
+        state = torch.load(entry["checkpoint"], map_location="cpu", weights_only=False)
+        iteration = entry["iteration"]
+        if state["training_control"]["iteration"] != iteration or state["policy"]["last_iter"] != iteration:
+            raise ValueError("Evaluated snapshot iteration does not match its saved model")
+        best = self.last_valid.parent / f"checkpoint_best_{iteration}.pt"
+        metadata = state["training_control"]
+        metadata.update(role="best", decisions=deepcopy(self.decisions.state_dict()),
+                        pending_evaluations=[], best_checkpoint=str(best.resolve()),
+                        best_checkpoint_name=best.name, best_checkpoint_sha256=None)
+        metadata["decisions"]["random_ready_since"] = entry["random_ready_since"]
+        temporary = best.with_name(best.name + ".tmp")
+        torch.save(state, temporary)
+        temporary.replace(best)
+        replace_link(self.best_checkpoint, best)
+
+    def _evaluate_pending(self):
+        decision = None
+        for entry in list(self.pending_evaluations):
+            checkpoint = Path(entry["checkpoint"])
+            if entry.get("sha256") and hashlib.sha256(checkpoint.read_bytes()).hexdigest() != entry["sha256"]:
+                raise ValueError(f"Evaluation candidate changed after saving: {checkpoint}")
+            report = self._evaluate(checkpoint, f"iteration_{entry['iteration']}")
+            previous = deepcopy(self.decisions.state_dict())
+            decision = self.decisions.update(report, entry["iteration"], entry["eligible"])
+            try:
+                if decision["improved"]:
+                    self._publish_evaluated_best(entry)
+            except Exception:
+                self.decisions.load_state_dict(previous)
+                raise
+            self.pending_evaluations.pop(0)
+            self._record(report, {**decision, "observed_iteration": self.iteration})
+            if decision["reason"]:
+                break
+        return decision
+
+    def _after_batched_update(self, policy, iteration, save, eligible, last_update):
+        name = f"checkpoint_eval_{iteration}"
+        entry = {"iteration": iteration, "eligible": eligible,
+                 "random_ready_since": self.decisions.random_ready_since,
+                 "checkpoint": str((self.last_valid.parent / f"{name}.pt").resolve())}
+        # Register before saving so a resume from this snapshot also knows the candidate.
+        # The ordinary checkpoint_<n> files remain independent and may refresh metadata.
+        self.pending_evaluations.append(entry)
+        try:
+            candidate = Path(save(policy, name, upload_to_wandb=False, update_latest=False)).resolve()
+            entry["checkpoint"] = str(candidate)
+            entry["sha256"] = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        except Exception:
+            self.pending_evaluations.pop()
+            raise
+        self.last_valid, self.last_valid_iteration = candidate, iteration
+        if iteration % self.options["eval_every_iters"] and not last_update:
+            return {"reason": None, "metrics": {}}
+        start = time.perf_counter()
+        decision = self._evaluate_pending()
+        self.last_valid = Path(save(policy, f"checkpoint_{iteration}", upload_to_wandb=False, update_latest=False))
+        self.last_valid_iteration = iteration
+        return {"reason": decision["reason"], "metrics": {
+            "selection/evaluated_iteration": decision["iteration"],
+            "selection/score": decision["score"], "selection/best_score": self.decisions.best_score,
+            "selection/valid": float(decision["valid"]),
+            "selection/endpoint_ok": float(decision["endpoint_ok"]),
+            "selection/meaningful_improvement": float(decision["meaningful_improvement"]),
+            "selection/score_regressed": float(decision["score_regressed"]),
+            "selection/eval_seconds": time.perf_counter() - start,
+            "early_stop/eligible": float(decision["eligible"]),
+            "early_stop/abnormal_regressed": float(decision["abnormal_regressed"]),
+            "early_stop/stagnant_evals": decision["stagnant_evals"],
+            "early_stop/target_met": float(decision["target_met"])}}
+
     def initialize(self, policy, save):
         if self.stop_reason:
             return {}
@@ -249,11 +401,14 @@ class TrainingControl:
             if (self.options["early_stop"] and self.budget is not None and
                     max(self.reward_ready, self.options["min_iters"]) > self.start_iteration + self.budget):
                 logging.warning("Early-stop eligibility starts at iteration %d, beyond this run's budget end %d; "
-                                "no early stopping can occur. Selection and safety checks remain active.",
+                                "plateau/target stopping cannot occur. Selection and safety checks remain active.",
                                 max(self.reward_ready, self.options["min_iters"]), self.start_iteration + self.budget)
             if bad:
                 raise FloatingPointError("Initial policy contains NaN/Inf")
             resume = getattr(self.env, "_training_control_resume", None)
+            resumed = bool(resume and resume.get("fingerprint") == self.fingerprint and resume.get("decisions"))
+            if resumed:
+                self._restore_pending_evaluations(resume)
             checkpoint = Path(save(policy, f"checkpoint_{self.iteration}", upload_to_wandb=False))
             self.last_valid = checkpoint
             if resume and resume.get("fingerprint") == self.fingerprint and resume.get("decisions"):
@@ -273,13 +428,20 @@ class TrainingControl:
                     if best_state.get("iteration") != self.decisions.best_iteration:
                         raise ValueError("Saved best iteration does not match resume history (possibly an overwritten legacy best file)")
                     destination = checkpoint.parent / f"checkpoint_best_{self.decisions.best_iteration}.pt"
-                    shutil.copy2(source, destination)
+                    if source.resolve() != destination.resolve():
+                        shutil.copy2(source, destination)
                     replace_link(self.best_checkpoint, destination)
+                if self.pending_evaluations:
+                    decision = self._evaluate_pending()
+                    if decision["reason"]:
+                        self.last_valid = Path(save(policy, f"checkpoint_{self.iteration}", upload_to_wandb=False,
+                                                    update_latest=False))
+                        self.last_valid_iteration = self.iteration
+                        return {"reason": decision["reason"], "metrics": {}}
                 report = self._evaluate(checkpoint, "resume")
             else:
                 report = self._evaluate(checkpoint, "baseline")
                 self.decisions = ValidationDecisions(self.options, report)
-            resumed = bool(resume and resume.get("fingerprint") == self.fingerprint and resume.get("decisions"))
             counters = {key: getattr(self.decisions, key) for key in
                         ("stagnant_evals", "target_evals", "bad_evals", "anchor_score")}
             decision = self.decisions.update(report, self.iteration, eligible=False)
@@ -312,8 +474,15 @@ class TrainingControl:
             # start another evaluation after the wall-time budget is exhausted.
             self.stop_reason = "time_budget"
             return {"early_stop/time_budget": 1.0}
+        eligible = False
         if self.main:
-            self._eligible()  # Track stabilization on every update, not just eval intervals.
+            eligible = self._eligible()  # Track stabilization on every update, not just eval intervals.
+        interval = self.options.get("eval_checkpoint_interval", self.options["eval_every_iters"])
+        if interval < self.options["eval_every_iters"]:
+            if iteration % interval and not last_update:
+                return {}
+            return self._communicate(lambda: self._after_batched_update(
+                policy, iteration, save, eligible, last_update))
         if iteration % self.options["eval_every_iters"] and not last_update:
             return {}
         def work():

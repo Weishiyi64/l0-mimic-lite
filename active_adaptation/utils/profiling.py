@@ -22,6 +22,8 @@ class ScopedTimer(_DecoratorContextManager):
     _stack: List["ScopedTimer"] = []
     _root_nodes: List["ScopedTimer"] = []
     children: List["ScopedTimer"] = []
+    # Optional main-thread diagnostics; normal training installs no observer.
+    _observer = None
 
     def __new__(cls, name: str, sync: bool = False):
         if name not in cls._instances:
@@ -86,6 +88,8 @@ class ScopedTimer(_DecoratorContextManager):
 
         ScopedTimer._stack.append(self)
         self.start = time.perf_counter()
+        if ScopedTimer._observer is not None:
+            ScopedTimer._observer.enter(self.name, self.start)
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
@@ -96,6 +100,8 @@ class ScopedTimer(_DecoratorContextManager):
         self.time += self.last_time
         self.count += 1
         ScopedTimer._stack.pop()
+        if ScopedTimer._observer is not None:
+            ScopedTimer._observer.exit(self.name, self.end)
 
     @staticmethod
     def _roots_for_summary() -> Tuple[List["ScopedTimer"], bool]:

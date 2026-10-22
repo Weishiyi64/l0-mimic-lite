@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """Prepare and run independent emotion-motion fine-tunes through train.py.
 
-Use batch_train_emotions_primary.sh / batch_train_emotions_remaining.sh.
+Use batch_train_emotions_primary_host{1,2,3}.sh for the fixed 2026-10-19
+pending/retrain split across all emotions (9 motions per host).
+batch_train_emotions_primary.sh / batch_train_emotions_remaining.sh select
+whole groups, including completed motions; they are not this pending list.
+batch_train_emotions_cloud.sh selects the 38-motion cloud plan; --gpus 0 1 2
+dispatches independent motions across three GPUs in the same instance.
+batch_train_emotions_gpu_free_platform{1,2,3}.sh selects the 2026-10-20
+32-motion pending split (11/11/10) for three separate single-GPU platforms.
+batch_train_emotions_gpu_free_3gpu.sh puts the same 32 motions in a shared
+queue on one machine, defaulting to physical GPUs 0, 1 and 2.
 Preparation copies validated NPZ inputs; it never changes dataset or runs a GPU.
 Every motion starts from the same base PT with fresh optimizer/counters.
-Formal training is retried once when it finishes without a valid best
-checkpoint. Failed attempts are archived; a second failure is recorded and the
-dispatcher continues without exporting a last checkpoint as if it were best.
 """
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -20,6 +28,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 
 import numpy as np
@@ -28,42 +37,20 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
 from prepare_l0_motion_finetune import canonical_joint_names, validate_motion
+from l0_motion_contract import model_joint_names, joint_permutation, validate_model_hash
 from train_batch_lower_recovery import check_gpu, finite_checkpoint, run
-from export_emotion_batch_onnx import export_one
+from tensorboard_layout import ensure_batch_tensorboard_link
 from mimic_lite_learning.training_control import validate_options
 
 PROJECT = Path(__file__).resolve().parents[1]
 ROOT = PROJECT.parents[1]
 SCRIPTS = PROJECT / "scripts"
 MODEL = ROOT / "l0_v5_description/mjcf/l0.xml"
-RECIPES = (
-    "l0_emotions_primary",
-    "l0_emotions_remaining",
-    "l0_new_emotions_group_a",
-    "l0_new_emotions_group_b",
-    "l0_new_emotions_gpu4",
-    "l0_new_emotions_gpu5",
-    "l0_new_emotions_gpu6",
-    "l0_new_emotions_gpu7",
-)
-CACHE_BUILD_DEVICE = "cpu"
-CACHE_BUILD_BATCH_SIZE = "1024"
-TERMINAL_REASONS = ("budget_exhausted", "plateau", "validation_regression")
-DEFAULT_MAX_TRAINING_ATTEMPTS = 2
-
-
-def configure_cache_build() -> None:
-    """Bound one-time motion-cache memory without changing cached FK values."""
-    os.environ.setdefault("ANY4HDMI_CACHE_BUILD_DEVICE", CACHE_BUILD_DEVICE)
-    os.environ.setdefault("ANY4HDMI_CACHE_BUILD_BATCH_SIZE", CACHE_BUILD_BATCH_SIZE)
-
-
-def gpu_preflight(gpu: str, allow_active_gpu: bool) -> None:
-    if not allow_active_gpu:
-        check_gpu(gpu)
-        return
-    subprocess.run(["nvidia-smi", "-i", gpu], check=True, stdout=subprocess.DEVNULL)
-    print(f"WARNING GPU {gpu}: active compute jobs explicitly allowed by launch option", flush=True)
+RECIPES = ("l0_emotions_primary", "l0_emotions_remaining",
+           "l0_emotions_primary_host1", "l0_emotions_primary_host2",
+           "l0_emotions_primary_host3", "l0_emotions_cloud",
+           "l0_emotions_gpu_free_platform1", "l0_emotions_gpu_free_platform2",
+           "l0_emotions_gpu_free_platform3", "l0_emotions_gpu_free_3gpu")
 
 
 def sha256(path):
@@ -77,7 +64,7 @@ def write_json(path, value):
 
 
 def inventory(root, selection, only_motion=None):
-    """Select groups minus explicit motion exclusions; report other missing NPZs."""
+    """Select exact recipe inputs; fail on absent assigned keys, report missing NPZs."""
     if only_motion is not None and not re.fullmatch(
         r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", only_motion
     ):
@@ -88,21 +75,35 @@ def inventory(root, selection, only_motion=None):
     if chosen - groups:
         raise ValueError(f"Missing emotion groups: {sorted(chosen - groups)}")
     chosen -= set(selection.exclude_groups)
-    if only_motion is not None:
-        requested_group = only_motion.split("/", 1)[0]
-        if requested_group not in chosen:
-            raise ValueError(f"Requested motion group is outside this recipe: {requested_group}")
-        chosen = {requested_group}
     excluded = set(selection.get("exclude_motions", []))
     for key in excluded:
         if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", key):
             raise ValueError(f"exclude_motions must use exact group/motion names without extensions: {key}")
-    motions, missing, ids = [], [], set()
+    included_motions = selection.get("include_motions")
+    requested = None
+    if included_motions is not None:
+        if not included_motions or len(set(included_motions)) != len(included_motions):
+            raise ValueError("include_motions must be non-empty and contain no duplicates")
+        requested = set(included_motions)
+        for key in requested:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", key):
+                raise ValueError(f"include_motions must use exact group/motion names without extensions: {key}")
+        if requested & excluded:
+            raise ValueError(f"Assigned motions are also excluded: {sorted(requested & excluded)}")
+        if {key.split("/", 1)[0] for key in requested} - chosen:
+            raise ValueError("Assigned motion groups are outside this recipe")
+    if only_motion is not None:
+        if only_motion.split("/", 1)[0] not in chosen or (requested is not None and only_motion not in requested):
+            raise ValueError(f"Requested motion is outside this recipe: {only_motion}")
+        requested = {only_motion}
+    if requested is not None:
+        chosen = {key.split("/", 1)[0] for key in requested}
+    motions, missing, ids, seen = [], [], set(), set()
     for group in sorted(chosen):
         files = sorted((root / group).rglob("*.npz"))
         for path in files:
             key = f"{group}/{path.stem}"
-            if only_motion is not None and key != only_motion:
+            if requested is not None and key not in requested:
                 continue
             if key in excluded:
                 continue
@@ -112,11 +113,13 @@ def inventory(root, selection, only_motion=None):
             if task in ids:
                 raise ValueError(f"Duplicate emotion motion ID: {key}")
             ids.add(task)
+            seen.add(key)
             motions.append({"key": key, "group": group, "task": task, "source": str(path.resolve())})
         for bvh in sorted((root / group).rglob("*.bvh")):
             key = f"{group}/{bvh.stem}"
-            if (only_motion is not None and key != only_motion) or key in excluded:
+            if (requested is not None and key not in requested) or key in excluded:
                 continue
+            seen.add(key)
             if not bvh.with_suffix(".npz").is_file():
                 failure = bvh.parent / "conversion_failure.json"
                 reason = (json.loads(failure.read_text()).get("reason", "conversion failed")
@@ -124,6 +127,8 @@ def inventory(root, selection, only_motion=None):
                 missing.append({"source": str(bvh.resolve()), "reason": reason})
         if not files and not list((root / group).rglob("*.bvh")):
             raise ValueError(f"Empty emotion group: {group}")
+    if requested is not None and requested - seen:
+        raise ValueError(f"Assigned motions absent from dataset: {sorted(requested - seen)}")
     if not motions:
         raise ValueError("No emotion NPZ motions found")
     return sorted(chosen), motions, missing
@@ -141,9 +146,32 @@ def compose_recipe(recipe, output):
 
 def record_source(folder):
     folder.mkdir(parents=True, exist_ok=True)
-    for command, name in ((["git", "rev-parse", "HEAD"], "source_commit.txt"),
-                          (["git", "status", "--short"], "source_status.txt")):
-        (folder / name).write_text(subprocess.check_output(command, cwd=ROOT, text=True))
+    if (ROOT / ".git").exists():
+        for command, name in ((["git", "rev-parse", "HEAD"], "source_commit.txt"),
+                              (["git", "status", "--short"], "source_status.txt")):
+            (folder / name).write_text(subprocess.check_output(command, cwd=ROOT, text=True))
+    else:
+        manifest_path = ROOT / "SOURCE_MANIFEST.json"
+        if not manifest_path.is_file():
+            raise FileNotFoundError("Source archive requires SOURCE_MANIFEST.json; "
+                                    "use package_gpu_free_code.py to package the working tree")
+        manifest = json.loads(manifest_path.read_text())
+        changes = {}
+        for relative, entry in manifest["files"].items():
+            path = Path(relative)
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError(f"Invalid source manifest path: {relative}")
+            current = sha256(ROOT / path) if (ROOT / path).is_file() else None
+            if current != entry["sha256"]:
+                changes[relative] = current
+        (folder / "source_commit.txt").write_text(manifest["git_commit"] + "\n")
+        status = "Packaged working tree (no .git directory):\n" + manifest["git_status"]
+        status += "\nChanges since packaging:\n"
+        status += "".join(f"{'M' if digest else 'D'} {path}\n" for path, digest in changes.items()) or "none\n"
+        (folder / "source_status.txt").write_text(status)
+        (folder / "source_manifest.json").write_bytes(manifest_path.read_bytes())
+        write_json(folder / "source_archive.json",
+                   {"manifest_sha256": sha256(manifest_path), "changed_files": changes})
     (folder / "launch_command.txt").write_text(shlex.join([sys.executable, *sys.argv]) + "\n")
 
 
@@ -164,11 +192,23 @@ def snapshot_motion(row, output, names):
         bvh = source.with_suffix(".bvh")
         if bvh.is_file() and "source_sha256" in data and str(data["source_sha256"].item()) != sha256(bvh):
             raise ValueError(f"{source}: NPZ does not match current BVH; finish conversion first")
-        if "model_xml_sha256" in data and str(data["model_xml_sha256"].item()) != sha256(MODEL):
-            raise ValueError(f"{source}: NPZ was converted against a different MJCF")
-        motion_joint_names = data["joint_names"].tolist()
+        compatibility = validate_model_hash(data, MODEL)
+        import mujoco
+        motion_joint_names = model_joint_names(mujoco.MjModel.from_xml_path(str(MODEL)))
+        order = joint_permutation(data["joint_names"].tolist(), motion_joint_names)
+        payload = dict(data)
+    payload["qpos"] = np.concatenate((payload["qpos"][:, :7], payload["qpos"][:, 7:][:, order]), axis=1)
+    for key in ("joint_pos", "joint_vel"):
+        if key in payload:
+            payload[key] = payload[key][:, order]
+    if "qvel" in payload:
+        payload["qvel"] = np.concatenate((payload["qvel"][:, :6], payload["qvel"][:, 6:][:, order]), axis=1)
+    payload["joint_names"] = np.asarray(motion_joint_names)
+    if order != list(range(len(order))):
+        np.savez_compressed(motion, **payload)
     manifest = {"format_version": 2, "dataset_name": row["task"], "mjcf": str(MODEL),
                 "motions_subdir": ".", "timestep": .02, "qpos_dim": 28, "num_motions": 1,
+                "model_compatibility": compatibility,
                 "qpos_names": ["root_x", "root_y", "root_z", "root_qw", "root_qx", "root_qy", "root_qz", *motion_joint_names]}
     write_json(folder / "manifest.json", manifest)
     report = source.parent / "reports" / f"{source.stem}.json"
@@ -188,10 +228,9 @@ def motion_configs(template, row, motion, frames, output, checkpoint):
     cfg.exp_name = cfg.wandb.name = row["task"]
     cfg.wandb.id = None
     cfg.hydra.run.dir = str(output / "train")
-    # A batch-level TensorBoard root makes every motion a named run, e.g.
-    # fearful/L0_AfraidToLeave, so all formal curves can be compared at once.
-    batch_root = output.parents[1]
-    cfg.tensorboard.log_dir = str(batch_root / "tensorboard" / row["key"])
+    # Validation and provenance consume the experiment-local formal logs.
+    # The batch TensorBoard view contains links to these directories.
+    cfg.tensorboard.log_dir = str(output / "train/tensorboard")
     cfg.strict_checkpoint_loading = True
     evaluation = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
     evaluation.checkpoint_load_mode = "eval"
@@ -238,10 +277,11 @@ def prepare(args):
     record_source(records)
     OmegaConf.save(template, records / "batch_recipe_resolved.yaml")
     plan = {"recipe": args.recipe, "groups": groups, "dataset_root": str(args.dataset_root),
+            "model_sha256": sha256(MODEL),
             "selected_motion": args.motion,
+            "included_motions": (sorted(template.batch.include_motions)
+                                 if template.batch.get("include_motions") is not None else None),
             "checkpoint": str(args.base_pt), "checkpoint_sha256": sha256(args.base_pt),
-            "cache_build": {"device": os.environ["ANY4HDMI_CACHE_BUILD_DEVICE"],
-                            "batch_size": int(os.environ["ANY4HDMI_CACHE_BUILD_BATCH_SIZE"])},
             "excluded_motions": sorted(template.batch.get("exclude_motions", [])),
             "missing": missing, "motions": [], "files": {}}
     names = canonical_joint_names()
@@ -274,6 +314,8 @@ def prepare(args):
 def verify_plan(root, plan, recipe):
     if plan["recipe"] != recipe:
         raise ValueError("Prepared batch belongs to a different recipe")
+    if "model_sha256" in plan and sha256(MODEL) != plan["model_sha256"]:
+        raise ValueError("MJCF changed since preparation; reconvert motions and prepare a new batch")
     if sha256(plan["checkpoint"]) != plan["checkpoint_sha256"]:
         raise ValueError("Base checkpoint changed since preparation")
     for relative, expected in plan["files"].items():
@@ -281,69 +323,87 @@ def verify_plan(root, plan, recipe):
             raise ValueError(f"Prepared input/config changed: {relative}; prepare a new batch")
 
 
-def read_attempt(exp: Path) -> tuple[dict, Path | None, str | None]:
-    """Read a finished attempt and validate any checkpoint selected for export."""
-    status_path = exp / "train/training_control/status.json"
-    if not status_path.is_file():
-        raise FileNotFoundError(f"Training attempt has no terminal status: {status_path}")
-    status = json.loads(status_path.read_text())
-    if not status.get("reason"):
-        raise RuntimeError(f"Training attempt is not finalized; refusing to archive it: {status_path}")
-    latest = exp / "train/checkpoint_latest.pt"
-    finite_checkpoint(latest)
-    best = exp / "train/checkpoint_best.pt"
-    if not best.is_file():
-        return status, None, None
-    try:
-        finite_checkpoint(best)
-    except Exception as error:
-        return status, None, f"invalid checkpoint_best.pt: {error}"
-    return status, best, None
-
-
-def attempt_record(attempt: int, status: dict, best: Path | None, error: str | None) -> dict:
-    return {
-        "attempt": attempt,
-        "reason": status.get("reason"),
-        "actual_updates": status.get("actual_updates"),
-        "best_iteration": status.get("best_iteration"),
-        "best_checkpoint": str(best.resolve()) if best is not None else None,
-        "error": error or status.get("error"),
-    }
-
-
-def archive_attempt(exp: Path, attempt: int, record: dict) -> Path:
-    """Move one failed train directory aside without deleting its evidence."""
-    source = exp / "train"
-    destination = exp / "training_attempts" / f"attempt_{attempt}"
-    if destination.exists():
-        raise FileExistsError(f"Training-attempt archive already exists: {destination}")
-    destination.mkdir(parents=True)
-    if source.exists():
-        source.rename(destination / "train")
-    write_json(destination / "attempt.json", record)
-    return destination
-
-
-def write_terminal_outcome(row, status, attempts, export=None, *, success: bool):
+def train_motion(row, gpu, min_free_gpu_mb):
+    # Never mutate the dispatcher's environment from a worker thread.
+    environment = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu,
+                       HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
+                       MIMIC_LITE_LOCAL_ASSETS_ONLY="1", MUJOCO_GL="egl")
     exp = Path(row["experiment"])
+    marker = exp / "records/training_outcome.json"
     latest = exp / "train/checkpoint_latest.pt"
-    outcome = {"motion": row["key"], "success": success, **status, "attempts": attempts,
-               "latest_sha256": sha256(latest) if latest.is_file() else None,
-               "export": export}
-    write_json(exp / "records/training_outcome.json", outcome)
+    if marker.is_file():
+        outcome = json.loads(marker.read_text())
+        if sha256(latest) != outcome["latest_sha256"]:
+            raise ValueError(f"Completed checkpoint changed: {exp}")
+        print(f"SKIP completed {row['key']}", flush=True)
+        return outcome
+    if (exp / "train").exists():
+        raise FileExistsError(f"Incomplete training at {exp}; refusing to overwrite/resume automatically")
+    tensorboard_dir = ensure_batch_tensorboard_link(exp)
+    command = [sys.executable, SCRIPTS / "train.py", "--config-path", exp / "configs",
+               "--config-name", "finetune"]
+    check_gpu(gpu, 4096)
+    run([*command, "task.num_envs=16", "total_iters=2", "checkpoint_interval=2", "upload_interval=2",
+         "training_control.early_stop=false", "training_control.select_best=false", "wandb.mode=disabled",
+         f"tensorboard.log_dir={exp / 'smoke/tensorboard'}",
+         f"hydra.run.dir={exp / 'smoke'}"], exp / "records/smoke.log", env=environment)
+    finite_checkpoint(exp / "smoke/checkpoint_latest.pt")
+    check_gpu(gpu, min_free_gpu_mb)
+    # Override even frozen legacy --run-prepared configs without editing their
+    # hashes; the effective config saved by train.py records the actual path.
+    run([*command, f"tensorboard.log_dir={tensorboard_dir}"], exp / "records/train.log", env=environment)
+    finite_checkpoint(latest)
+    status = json.loads((exp / "train/training_control/status.json").read_text())
+    if status["reason"] not in ("budget_exhausted", "plateau", "validation_regression"):
+        raise RuntimeError(f"Training failed for {row['key']}: {status}")
+    outcome = {"motion": row["key"], "gpu": gpu, **status, "latest_sha256": sha256(latest)}
+    write_json(marker, outcome)
+    print(f"DONE {row['key']}: {status['reason']}, updates={status['actual_updates']}", flush=True)
     return outcome
 
 
-def status_after_process_error(exp: Path, error: Exception) -> dict:
-    """Preserve any terminal evidence from a failed training subprocess."""
-    status_path = exp / "train/training_control/status.json"
-    status = json.loads(status_path.read_text()) if status_path.is_file() else {}
-    return {
-        **status,
-        "reason": status.get("reason") or "training_process_error",
-        "error": status.get("error") or str(error),
-    }
+def dispatch_motions(rows, gpus, execute, record):
+    """One worker per GPU, shared queue, stop assigning after any failure."""
+    pending = iter(rows)
+    mutex = threading.Lock()
+    stopped = threading.Event()
+
+    def worker(gpu):
+        while True:
+            with mutex:
+                if stopped.is_set():
+                    return
+                row = next(pending, None)
+            if row is None:
+                return
+            try:
+                outcome = execute(row, gpu)
+                with mutex:
+                    record(outcome)
+            except BaseException:
+                stopped.set()
+                raise
+
+    with ThreadPoolExecutor(max_workers=len(gpus)) as pool:
+        futures = [pool.submit(worker, gpu) for gpu in gpus]
+        for future in futures:
+            future.result()
+
+
+def resolve_gpus(gpus):
+    # Resolve physical indices/UUIDs before CUDA masking. Reject two aliases
+    # for the same device; use UUIDs in child environments and GPU locks.
+    result = []
+    for gpu in gpus:
+        uuid = subprocess.check_output(
+            ["nvidia-smi", "-i", gpu, "--query-gpu=uuid", "--format=csv,noheader"], text=True
+        ).strip()
+        if not re.fullmatch(r"GPU-[A-Za-z0-9-]+", uuid):
+            raise ValueError(f"Select one physical GPU per entry: {gpu}")
+        if uuid in result:
+            raise ValueError(f"Duplicate physical GPU: {gpu}")
+        result.append(uuid)
+    return result
 
 
 def train_prepared(args, plan):
@@ -351,119 +411,50 @@ def train_prepared(args, plan):
         raise ValueError("Unconverted BVHs are listed in batch_plan.json. Fix ALL inputs and prepare a new batch; "
                          "no motions will be skipped or trained from this incomplete plan")
     verify_plan(args.batch_root, plan, args.recipe)
-    # A second dispatcher must not launch or overwrite the same batch.
-    with (args.batch_root / ".batch.lock").open("a") as lock:
+    with ExitStack() as stack:
+        lock = stack.enter_context((args.batch_root / ".batch.lock").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        record_source(args.batch_root / "records" / ("launch_" + time.strftime("%Y%m%d_%H%M%S")))
-        max_attempts = getattr(args, "max_training_attempts", DEFAULT_MAX_TRAINING_ATTEMPTS)
+        gpus = getattr(args, "gpus", None)
+        if gpus:
+            gpus = resolve_gpus(gpus)
+            for gpu in gpus:
+                # Shared across batches from this user on this machine.
+                lock = stack.enter_context(Path(f"/tmp/mimic-lite-{os.getuid()}-{gpu}.lock").open("a"))
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                check_gpu(gpu, args.min_free_gpu_mb)
+        else:
+            gpus = [args.gpu]
+        launch_records = args.batch_root / "records" / ("launch_" + time.strftime("%Y%m%d_%H%M%S"))
+        record_source(launch_records)
+        write_json(launch_records / "gpu_dispatch.json",
+                   {"gpus": gpus, "max_parallel_motions": len(gpus),
+                    "motions": [row["key"] for row in plan["motions"]]})
         outcomes = []
-        for row in plan["motions"]:
-            exp = Path(row["experiment"])
-            marker = exp / "records/training_outcome.json"
-            latest = exp / "train/checkpoint_latest.pt"
-            if marker.is_file():
-                outcome = json.loads(marker.read_text())
-                if outcome.get("latest_sha256") is not None and sha256(latest) != outcome["latest_sha256"]:
-                    raise ValueError(f"Completed checkpoint changed: {exp}")
-                outcomes.append(outcome)
-                print(f"SKIP recorded {row['key']} success={outcome.get('success', True)}", flush=True)
-                continue
-            command = [sys.executable, SCRIPTS / "train.py", "--config-path", exp / "configs",
-                       "--config-name", "finetune"]
-            pending_status = None
-            attempt = 1
-            attempts = []
-            if (exp / "train").exists():
-                # Recover only a cleanly finalized attempt. An absent status can
-                # mean a still-running orphan and must never be moved underneath it.
-                pending_status, _, _ = read_attempt(exp)
-            else:
-                gpu_preflight(args.gpu, getattr(args, "allow_active_gpu", False))
-                try:
-                    run([*command, "task.num_envs=16", "total_iters=2", "checkpoint_interval=2", "upload_interval=2",
-                         "training_control.early_stop=false", "training_control.select_best=false", "wandb.mode=disabled",
-                         f"tensorboard.log_dir={exp / 'smoke/tensorboard'}",
-                         f"hydra.run.dir={exp / 'smoke'}"], exp / "records/smoke.log")
-                    finite_checkpoint(exp / "smoke/checkpoint_latest.pt")
-                except Exception as error:
-                    smoke_status = {"reason": "smoke_failed", "error": str(error)}
-                    outcome = write_terminal_outcome(row, smoke_status, [], success=False)
-                    outcomes.append(outcome)
-                    write_json(args.batch_root / "outcomes.json", outcomes)
-                    print(f"FAILED SMOKE {row['key']}: {error}; continuing to next motion",
-                          flush=True)
-                    continue
 
-            while attempt <= max_attempts:
-                process_error = None
-                if pending_status is None:
-                    gpu_preflight(args.gpu, getattr(args, "allow_active_gpu", False))
-                    log_name = "train.log" if attempt == 1 else f"train_retry_{attempt}.log"
-                    try:
-                        run(command, exp / "records" / log_name)
-                    except Exception as error:
-                        process_error = error
-                if process_error is None:
-                    try:
-                        status, best, checkpoint_error = read_attempt(exp)
-                    except Exception as error:
-                        status = status_after_process_error(exp, error)
-                        best, checkpoint_error = None, f"invalid or incomplete training result: {error}"
-                else:
-                    status = status_after_process_error(exp, process_error)
-                    best = None
-                    checkpoint_error = f"training command failed: {process_error}"
-                accepted = process_error is None and status.get("reason") in TERMINAL_REASONS
-                error = checkpoint_error
-                if not accepted:
-                    error = error or f"unsupported terminal reason: {status.get('reason')}"
-                record = attempt_record(attempt, status, best if accepted else None, error)
-                attempts.append(record)
-                if accepted and best is not None:
-                    try:
-                        export = export_one(row, args.gpu,
-                                            allow_active_gpu=getattr(args, "allow_active_gpu", False))
-                    except Exception as export_error:
-                        failure_status = {**status, "reason": "export_failed",
-                                          "training_reason": status.get("reason"),
-                                          "error": str(export_error), "training_success": True}
-                        outcome = write_terminal_outcome(row, failure_status, attempts, success=False)
-                        outcomes.append(outcome)
-                        write_json(args.batch_root / "outcomes.json", outcomes)
-                        print(f"FAILED EXPORT {row['key']}: {export_error}; continuing to next motion",
-                              flush=True)
-                        break
-                    outcome = write_terminal_outcome(row, status, attempts, export, success=True)
-                    outcomes.append(outcome)
-                    write_json(args.batch_root / "outcomes.json", outcomes)
-                    print(f"DONE {row['key']}: {status['reason']}, updates={status['actual_updates']}, "
-                          f"attempt={attempt}", flush=True)
-                    break
-                if attempt < max_attempts:
-                    archive = archive_attempt(exp, attempt, record)
-                    print(f"RETRY {row['key']}: no valid best checkpoint after attempt {attempt}; "
-                          f"archived={archive}", flush=True)
-                    attempt += 1
-                    pending_status = None
-                    continue
-                failure_status = {**status, "reason": "no_valid_best_checkpoint",
-                                  "training_reason": status.get("reason"),
-                                  "error": error or "training finished without checkpoint_best.pt"}
-                outcome = write_terminal_outcome(row, failure_status, attempts, success=False)
-                outcomes.append(outcome)
-                write_json(args.batch_root / "outcomes.json", outcomes)
-                print(f"FAILED {row['key']}: no valid best checkpoint after {attempt} attempts; "
-                      "continuing to next motion", flush=True)
-                break
-        succeeded = sum(outcome.get("success", True) for outcome in outcomes)
-        print(f"BATCH_COMPLETE {len(outcomes)} processed; {succeeded} succeeded; "
-              f"{len(outcomes) - succeeded} failed; {len(plan['missing'])} unconverted", flush=True)
+        def record(outcome):
+            outcomes.append(outcome)
+            write_json(args.batch_root / "outcomes.json", outcomes)
+
+        def execute(row, gpu):
+            print(f"DISPATCH {row['key']} -> {gpu}", flush=True)
+            return train_motion(row, gpu, args.min_free_gpu_mb)
+
+        if len(gpus) == 1:
+            for row in plan["motions"]:
+                record(execute(row, gpus[0]))
+        else:
+            dispatch_motions(plan["motions"], gpus, execute, record)
+        print(f"BATCH_COMPLETE {len(outcomes)} trained; {len(plan['missing'])} unconverted", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recipe", required=True, choices=RECIPES, help="Set by a batch_train wrapper")
-    parser.add_argument("--gpu", default="0", help="One physical GPU index or UUID (default: 0)")
+    parser.add_argument("--recipe", required=True, choices=RECIPES, help="Set by the batch_train wrappers")
+    devices = parser.add_mutually_exclusive_group()
+    devices.add_argument("--gpu", default="0", help="One physical GPU index or UUID (default: 0)")
+    devices.add_argument("--gpus", nargs="+", help="Independent motions across GPUs, e.g. --gpus 0 1 2; one job per GPU")
+    parser.add_argument("--min-free-gpu-mb", type=int, default=12288,
+                        help="Free VRAM required before production training, MiB (default: 12288); smoke requires 4096")
     parser.add_argument("--batch-root", type=Path, help="Default: experiments/<timestamp>_<recipe without l0_>")
     parser.add_argument("--dataset-root", type=Path, default=ROOT / "dataset/emotions",
                         help="Root containing emotion group directories (default: dataset/emotions)")
@@ -473,19 +464,14 @@ def main():
                         help="Train only one exact group/motion key, for example fearful/L0_AfraidToLeave")
     parser.add_argument("--num-envs", type=int,
                         help="Override the formal training environment count; smoke remains 16 environments")
-    parser.add_argument("--max-training-attempts", type=int, default=DEFAULT_MAX_TRAINING_ATTEMPTS,
-                        help="Attempts per motion when no valid best checkpoint is produced (default: 2)")
-    parser.add_argument("--allow-active-gpu", action="store_true",
-                        help="Explicitly allow sharing the selected GPU with an existing compute process")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--prepare-only", action="store_true", help="Snapshot inputs/configs on CPU; no training")
     modes.add_argument("--run-prepared", action="store_true", help="Run frozen --batch-root; skip verified completed motions")
     args = parser.parse_args()
-    configure_cache_build()
+    if args.min_free_gpu_mb <= 0:
+        parser.error("--min-free-gpu-mb must be positive")
     if args.run_prepared and args.batch_root is None:
         parser.error("--run-prepared requires --batch-root")
-    if args.max_training_attempts < 1:
-        parser.error("--max-training-attempts must be positive")
     args.batch_root = (args.batch_root or PROJECT / "experiments" /
                        (time.strftime("%Y%m%d_%H%M%S") + "_" + args.recipe.removeprefix("l0_"))).expanduser().resolve()
     args.dataset_root, args.base_pt = args.dataset_root.expanduser().resolve(), args.base_pt.expanduser().resolve()

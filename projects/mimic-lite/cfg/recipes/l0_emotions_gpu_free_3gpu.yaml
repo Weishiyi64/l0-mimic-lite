@@ -1,0 +1,45 @@
+# 2026-10-20: union of platform1/2/3, 32 pending motions.
+# One shared queue on a machine with three GPUs; one independent motion per GPU.
+# Host1 assignments, completed motions and both fear_7 versions stay excluded.
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+batch:
+  name: emotions_gpu_free_3gpu
+  include_groups: [affectionate, angry, calm, curious, excited, fearful, sad, satisfied]
+  exclude_groups: []
+  exclude_motions: []
+  include_motions:
+    - affectionate/L0_act_cute_new_3
+    - affectionate/L0_act_cute_new_4
+    - angry/L0_angry_new_2
+    - calm/L0_peace_new_01_A
+    - calm/L0_peace_new_02_A
+    - calm/L0_peace_new_03_A
+    - calm/L0_peace_new_04_A
+    - calm/L0_peace_new_05_A
+    - calm/L0_peace_new_06_A
+    - calm/L0_peace_new_07_A
+    - calm/L0_peace_new_08_A
+    - curious/L0_strange_1
+    - curious/L0_strange_new_1_A
+    - curious/L0_strange_new_4
+    - curious/L0_strange_new_6_A
+    - curious/L0_strange_new_8
+    - excited/L0_Approve_13
+    - excited/L0_excited_8
+    - excited/L0_excited_new_1
+    - excited/L0_excited_new_4
+    - excited/L0_excited_new_5
+    - excited/L0_excited_new_6
+    - fearful/L0_fear_8_new_
+    - fearful/L0_fear_new_1
+    - fearful/L0_fear_new_2
+    - sad/L0_sad_10
+    - sad/L0_sad_new_2
+    - sad/L0_sad_new_3
+    - sad/L0_sad_new_4
+    - satisfied/L0_Approve_26
+    - satisfied/L0_Approve_8
+    - satisfied/L0_satisfied_new_1

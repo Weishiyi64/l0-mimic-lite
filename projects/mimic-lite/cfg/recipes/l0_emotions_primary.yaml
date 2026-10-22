@@ -7,7 +7,8 @@ batch:
   name: emotions_primary
   include_groups: [affectionate, angry, calm, curious, excited]
   exclude_groups: []
-  # 2026-10-15: source BVHs cannot currently be converted; keep originals.
+  # Retired source names stay excluded. Their corrected *_A replacements are
+  # distinct keys and are included in new V5 batches (2026-10-16).
   exclude_motions:
     - curious/L0_strange_new_1
     - curious/L0_strange_new_2
