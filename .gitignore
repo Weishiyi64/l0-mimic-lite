@@ -15,8 +15,11 @@ outputs_play
 # Local L0 experiment records and host launchers
 projects/mimic-lite/experiments/
 
-# Local checkpoints and motion datasets are supplied separately.
-/checkpoints/
+# Local checkpoint binaries and motion datasets are supplied separately. Keep
+# the 43-teacher catalog metadata versioned, but never add its 2.7 GiB PT set.
+/checkpoints/*
+!/checkpoints/lora_teacher_bestpoints_43/
+/checkpoints/lora_teacher_bestpoints_43/bestpoints/
 /dataset/
 
 
