@@ -28,7 +28,20 @@ def verify_policy_checkpoint(policy, checkpoint_state, modules=None):
     for name in modules:
         saved = checkpoint_state["policy"][name]
         current = actual[name]
-        if set(saved) != set(current):
+        saved_keys = set(saved)
+        current_keys = set(current)
+        allowed_lora_keys = {
+            key
+            for key in current_keys
+            if key.endswith(("lora_A", "lora_B"))
+        }
+        loading_plain_actor_into_lora = (
+            name == "actor"
+            and bool(getattr(getattr(policy, "cfg", None), "lora_enabled", False))
+            and saved_keys <= current_keys
+            and current_keys - saved_keys <= allowed_lora_keys
+        )
+        if saved_keys != current_keys and not loading_plain_actor_into_lora:
             raise ValueError(f"Checkpoint {name} keys do not match the policy")
         for key, value in saved.items():
             if isinstance(value, torch.Tensor):

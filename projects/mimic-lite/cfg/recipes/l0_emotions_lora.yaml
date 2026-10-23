@@ -1,0 +1,45 @@
+# @package _global_
+
+# Single-motion LoRA recovery from the shared L0 basepoint. The successful
+# full-policy bestpoint is a frozen distillation teacher, never the actor init.
+defaults:
+  - l0_emotions_finetune
+  - _self_
+
+hydra:
+  run:
+    dir: ${oc.env:L0_LORA_EXP}/train
+
+exp_name: emotions_lora
+total_iters: 2000
+checkpoint_interval: 100
+upload_interval: 100
+
+# Keep the shared basepoint as the actual training initialization.
+checkpoint_path: ${oc.env:L0_REPO_ROOT}/checkpoints/base_o47xcbco/checkpoint_10000.pt
+checkpoint_load_mode: transfer
+
+algo:
+  policy_lr: 1.0e-5
+  adaptive_lr_max: 1.0e-5
+  lora_enabled: true
+  lora_rank: 16
+  lora_alpha: 16.0
+  lora_dropout: 0.0
+  lora_expected_linear_layers: 7
+  lora_train_bias: true
+  lora_train_layer_norm: true
+  lora_train_actor_std: true
+  lora_teacher_checkpoint: ${oc.env:L0_LORA_TEACHER}
+  lora_distill_coef: 1.0
+  lora_distill_decay_iters: 1000
+
+training_control:
+  eval_every_iters: 100
+  eval_checkpoint_interval: 100
+  patience_evals: 6
+  target_consecutive_evals: 2
+
+wandb:
+  name: emotions_lora
+  tags: [emotions, lora, shared_base, teacher_distillation]

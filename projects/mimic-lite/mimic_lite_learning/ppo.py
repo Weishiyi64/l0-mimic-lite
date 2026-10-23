@@ -6,6 +6,7 @@ import warnings
 from collections import OrderedDict
 from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Mapping, Sequence, Tuple, Union
 
 import torch
@@ -54,6 +55,7 @@ from .common import (
     ObsOODDetector,
     check_vecnorm_divergence,
 )
+from .lora import freeze_non_lora_actor_parameters, inject_lora_linear_layers
 
 
 torch.set_float32_matmul_precision("high")
@@ -199,6 +201,19 @@ class PPOConfig:
     train_amp_dtype: str | None = "bf16"
     grad_accum_steps: int = 1
 
+    # Shared-base, single-motion low-rank adapters.
+    lora_enabled: bool = False
+    lora_rank: int = 16
+    lora_alpha: float = 16.0
+    lora_dropout: float = 0.0
+    lora_expected_linear_layers: int = 7
+    lora_train_bias: bool = True
+    lora_train_layer_norm: bool = True
+    lora_train_actor_std: bool = True
+    lora_teacher_checkpoint: str | None = None
+    lora_distill_coef: float = 0.0
+    lora_distill_decay_iters: int = 1000
+
     # Progressive Acquisition and Consolidation for Expansion (PACE).
     pace_enabled: bool = False
     pace_metadata_key: str = "_pace_star"
@@ -301,6 +316,26 @@ class PPOConfig:
                 self.value_chunk_size = None
 
         self.grad_accum_steps = max(1, int(self.grad_accum_steps))
+
+        self.lora_rank = int(self.lora_rank)
+        self.lora_alpha = float(self.lora_alpha)
+        self.lora_dropout = float(self.lora_dropout)
+        self.lora_distill_coef = float(self.lora_distill_coef)
+        self.lora_distill_decay_iters = int(self.lora_distill_decay_iters)
+        if self.lora_enabled and self.lora_rank <= 0:
+            raise ValueError("lora_rank must be positive")
+        if not 0.0 <= self.lora_dropout < 1.0:
+            raise ValueError("lora_dropout must be in [0, 1)")
+        if self.lora_distill_coef < 0.0:
+            raise ValueError("lora_distill_coef must be non-negative")
+        if self.lora_distill_coef > 0.0 and not self.lora_teacher_checkpoint:
+            raise ValueError(
+                "lora_teacher_checkpoint is required when lora_distill_coef > 0"
+            )
+        if self.lora_distill_coef > 0.0 and self.grad_accum_steps != 1:
+            raise ValueError(
+                "LoRA teacher distillation currently requires grad_accum_steps=1"
+            )
 
         if self.pace_enabled:
             if not 0.0 <= self.pace_consolidation_base <= 1.0:
@@ -491,6 +526,48 @@ class PPOPolicy(PPOBase):
                 nn.init.constant_(module.bias, 0.0)
 
         self.apply(init_)
+        self._lora_linear_names: tuple[str, ...] = ()
+        self._lora_teacher_actor = None
+        if self.cfg.lora_enabled:
+            injection = inject_lora_linear_layers(
+                self.actor,
+                rank=self.cfg.lora_rank,
+                alpha=self.cfg.lora_alpha,
+                dropout=self.cfg.lora_dropout,
+                train_bias=self.cfg.lora_train_bias,
+            )
+            self._lora_linear_names = injection.names
+            expected = int(self.cfg.lora_expected_linear_layers)
+            if len(injection.names) != expected:
+                raise RuntimeError(
+                    f"Expected {expected} actor Linear layers for LoRA, found "
+                    f"{len(injection.names)}: {list(injection.names)}"
+                )
+            freeze_non_lora_actor_parameters(
+                self.actor,
+                train_bias=self.cfg.lora_train_bias,
+                train_layer_norm=self.cfg.lora_train_layer_norm,
+                train_actor_std=self.cfg.lora_train_actor_std,
+            )
+            if self.cfg.use_actor_encoder:
+                encoder_parameters = tuple(self._actor_encoder_module.parameters())
+                encoder_parameter_ids = {id(parameter) for parameter in encoder_parameters}
+                object.__setattr__(self, "_actor_encoder_parameters", encoder_parameters)
+                object.__setattr__(
+                    self,
+                    "_actor_body_parameters",
+                    tuple(
+                        parameter
+                        for parameter in self.actor.parameters()
+                        if id(parameter) not in encoder_parameter_ids
+                    ),
+                )
+            print(
+                "[mimic_lite][lora]"
+                f" rank={self.cfg.lora_rank} alpha={self.cfg.lora_alpha}"
+                f" layers={list(self._lora_linear_names)}"
+                f" trainable={sum(p.numel() for p in self.actor.parameters() if p.requires_grad)}"
+            )
         if self.cfg.compile_train_modules:
             # Follow PyTorch's supported compile/DDP ordering by compiling the
             # inner modules before DDP wraps them. Module.compile() preserves
@@ -535,15 +612,21 @@ class PPOPolicy(PPOBase):
     def _make_optimizer(
         self, modules: list[nn.Module], *, lr: float
     ) -> torch.optim.Optimizer:
+        parameters = [
+            parameter
+            for module in modules
+            for parameter in module.parameters()
+            if parameter.requires_grad
+        ]
+        if not parameters:
+            raise ValueError("Optimizer received no trainable parameters")
         if self.cfg.opt == "muon":
             return MuonAdamWWrapper(modules, lr=lr, weight_decay=0.01)
         elif self.cfg.opt == "adam":
-            return torch.optim.Adam(
-                [param for module in modules for param in module.parameters()], lr=lr
-            )
+            return torch.optim.Adam(parameters, lr=lr)
         elif self.cfg.opt == "adamw":
             return torch.optim.AdamW(
-                [param for module in modules for param in module.parameters()],
+                parameters,
                 lr=lr,
                 weight_decay=0.01,
             )
@@ -558,6 +641,7 @@ class PPOPolicy(PPOBase):
                 ),
                 nn.LazyLinear(self.cfg.latent_dim),
             )
+            object.__setattr__(self, "_actor_encoder_module", actor_encoder)
             object.__setattr__(
                 self,
                 "_actor_encoder_parameters",
@@ -875,6 +959,65 @@ class PPOPolicy(PPOBase):
                 loc=tensordict["loc"], scale=tensordict["scale"]
             )
         return self.actor.get_dist(tensordict)
+
+    def _lora_distill_weight(self) -> float:
+        if self._lora_teacher_actor is None or self.cfg.lora_distill_coef <= 0.0:
+            return 0.0
+        if self.cfg.lora_distill_decay_iters <= 0:
+            return self.cfg.lora_distill_coef
+        remaining = 1.0 - self.num_updates / self.cfg.lora_distill_decay_iters
+        return self.cfg.lora_distill_coef * max(0.0, remaining)
+
+    def _lora_distill_loss(
+        self,
+        tensordict: TensorDict,
+        student_loc: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> torch.Tensor:
+        weight = self._lora_distill_weight()
+        if weight == 0.0:
+            return student_loc.sum() * 0.0
+        teacher_td = tensordict.exclude(
+            ACTION_KEY,
+            f"{ACTION_KEY}_log_prob",
+            *self.dist_keys,
+        ).clone(False)
+        with torch.no_grad(), self._train_autocast():
+            self._lora_teacher_actor.module[0](teacher_td)
+        action_error = (
+            student_loc.float() - teacher_td["loc"].float()
+        ).square().mean(dim=-1)
+        return action_error[mask].mean()
+
+    def _load_lora_teacher_actor(self) -> None:
+        path_value = self.cfg.lora_teacher_checkpoint
+        if not self.cfg.lora_enabled or self.cfg.lora_distill_coef <= 0.0:
+            return
+        path = Path(str(path_value)).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"LoRA teacher checkpoint not found: {path}")
+        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+        try:
+            actor_state = checkpoint["policy"]["actor"]
+        except (KeyError, TypeError) as exc:
+            raise KeyError(f"LoRA teacher has no policy.actor state: {path}") from exc
+        actor = copy.deepcopy(self._unwrap_ddp(self.actor)).to(self.device)
+        incompatible = actor.load_state_dict(actor_state, strict=False)
+        unexpected = list(incompatible.unexpected_keys)
+        missing = [
+            key
+            for key in incompatible.missing_keys
+            if not key.endswith(("lora_A", "lora_B"))
+        ]
+        if missing or unexpected:
+            raise ValueError(
+                "LoRA teacher actor is not ABI-compatible: "
+                f"missing={missing}, unexpected={unexpected}"
+            )
+        actor.eval()
+        actor.requires_grad_(False)
+        object.__setattr__(self, "_lora_teacher_actor", actor)
+        print(f"[mimic_lite][lora] loaded distillation teacher: {path}")
 
     def get_next_saved_keys(self):
         return ()
@@ -1504,6 +1647,12 @@ class PPOPolicy(PPOBase):
                     tensordict["loc"], loc_mirrored, policy_mask
                 )
 
+        with ScopedTimer("training.policy.ppo.lora_distill", sync=PROFILE_SYNC_TIMERS):
+            lora_distill_loss = self._lora_distill_loss(
+                tensordict, tensordict["loc"], policy_mask
+            )
+            lora_distill_weight = self._lora_distill_weight()
+
         with ScopedTimer("training.policy.ppo.critic", sync=PROFILE_SYNC_TIMERS):
             b_returns = tensordict["ret"]
             with self._train_autocast():
@@ -1518,6 +1667,7 @@ class PPOPolicy(PPOBase):
             + value_loss.mean()
             + self.pace_consolidation_weight * consolidation_loss
             + self.cfg.sym_loss_coef * sym_loss
+            + lora_distill_weight * lora_distill_loss
         )
 
         with ScopedTimer("training.policy.ppo.backward", sync=PROFILE_SYNC_TIMERS):
@@ -1568,6 +1718,10 @@ class PPOPolicy(PPOBase):
             "actor/kl": kl.detach(),
             "actor/sym_loss": sym_loss.detach(),
             "actor/sym_loss_weighted": (self.cfg.sym_loss_coef * sym_loss).detach(),
+            "actor/lora_distill_loss": lora_distill_loss.detach(),
+            "actor/lora_distill_weight": torch.as_tensor(
+                lora_distill_weight, device=self.device
+            ),
             "opt/grad_norm.actor": actor_grad_norm.detach(),
             "opt/grad_norm.encoder_priv": encoder_grad_norm.detach(),
             "opt/grad_norm.critic": critic_grad_norm.detach(),
@@ -1858,6 +2012,12 @@ class PPOPolicy(PPOBase):
             _state_dict = state_dict.get(name, {})
             try:
                 target = module.module if isinstance(module, DDP) else module
+                if name == "actor" and self.cfg.lora_enabled:
+                    _state_dict = OrderedDict(_state_dict)
+                    current_actor_state = target.state_dict()
+                    for key, value in current_actor_state.items():
+                        if key.endswith(("lora_A", "lora_B")):
+                            _state_dict.setdefault(key, value)
                 if name == "vecnorms" and isinstance(target, nn.ModuleDict):
                     loaded, skipped = self._load_vecnorms_by_key(target, _state_dict)
                     if loaded:
@@ -1875,6 +2035,7 @@ class PPOPolicy(PPOBase):
             except Exception as exc:
                 warnings.warn(f"Failed to load state dict for {name}: {str(exc)}")
                 failed_keys.append(name)
+        self._load_lora_teacher_actor()
         if self.cfg.pace_enabled and "pace_reference_actor" not in state_dict:
             self.pace_reference_actor.load_state_dict(
                 self._unwrap_ddp(self.actor).state_dict()
