@@ -1,0 +1,54 @@
+# Python bytecode/cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build and packaging artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test and coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# IDE/editor
+.vscode/
+.idea/
+.planning/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Project local outputs and datasets
+/output/
+logs/
+!logs/
+logs/*
+!logs/rsl_rl/
+logs/rsl_rl/*
+!logs/rsl_rl/l0_flat_amp/
+logs/rsl_rl/l0_flat_amp/*
+!logs/rsl_rl/l0_flat_amp/2026-10-26_19-18-25_v5_original_motions/
+logs/rsl_rl/l0_flat_amp/2026-10-26_19-18-25_v5_original_motions/*
+!logs/rsl_rl/l0_flat_amp/2026-10-26_19-18-25_v5_original_motions/model_8200.pt
+!logs/rsl_rl/l0_flat_amp/2026-10-26_19-18-25_v5_original_motions/model_8200.onnx
+motion_data_npz/
+motion_data_csv/lafan1
+rsl_rl_lib.egg-info/
+rsl_rl/modules/transformer_bp.py
+rsl_rl/modules/transformer.py
+src/tasks/uni_track
+

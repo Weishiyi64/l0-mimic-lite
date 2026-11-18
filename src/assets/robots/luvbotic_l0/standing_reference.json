@@ -1,0 +1,94 @@
+{
+  "policy_sha256": "612f30b639e6afd05794da998df38151864ff0eca5b700d7249c9dba3691a166",
+  "xml_sha256": "536fb5bfe02ce563f85bb38e5386c3e33f5a4948ea3ac8026112697c0f60e8c0",
+  "time_window": [
+    20.020000000001485,
+    30.00000000001368
+  ],
+  "joint_names": [
+    "left_hip_pitch_joint",
+    "left_hip_roll_joint",
+    "left_hip_yaw_joint",
+    "left_knee_joint",
+    "left_ankle_pitch_joint",
+    "left_ankle_roll_joint",
+    "right_hip_pitch_joint",
+    "right_hip_roll_joint",
+    "right_hip_yaw_joint",
+    "right_knee_joint",
+    "right_ankle_pitch_joint",
+    "right_ankle_roll_joint"
+  ],
+  "joint_mean": [
+    -0.08841658990770682,
+    0.0015949959243299289,
+    -0.027023575773992423,
+    0.1432331355882491,
+    -0.06866546040021955,
+    -0.0031772308321555095,
+    -0.08841659203614066,
+    -0.0015949990362833864,
+    0.02702358279578256,
+    0.14323313337882507,
+    -0.06866545623043505,
+    0.003177234751957917
+  ],
+  "joint_std": [
+    0.0003771032477138922,
+    0.00025673077489171795,
+    0.0013807513769774427,
+    0.0006809189209951004,
+    0.00017847636306268593,
+    0.0003550596796587894,
+    0.00037710410405335893,
+    0.0002567302684637009,
+    0.0013807477328699367,
+    0.000680917682678482,
+    0.0001784742982874356,
+    0.00035505875056682993
+  ],
+  "base_height_mean": 0.4562244631219532,
+  "base_height_std": 8.542517713598126e-07,
+  "projected_gravity_mean": [
+    0.01115957616828382,
+    1.38417750925057e-10,
+    -0.9999377219676971
+  ],
+  "base_linear_speed_max": 2.4532559312528568e-05,
+  "base_angular_speed_max": 4.681214891083721e-05,
+  "leg_joint_speed_max": 0.0004995418044297797,
+  "base_tilt_max_deg": 0.6516207297849002,
+  "source_policy": "/home/luvbot/\u4e0b\u8f7d/amp_policy(2).onnx",
+  "capture": {
+    "command": [
+      0,
+      0,
+      0
+    ],
+    "simulation_dt": 0.001,
+    "control_decimation": 20,
+    "samples": 500,
+    "description": "Physical joint positions and base pose, final 10 seconds of a 30 second sim2sim rollout."
+  },
+  "reference_joint_pos": [
+    -0.08841659097192374,
+    0.0015949974803066576,
+    -0.02702357928488749,
+    0.14323313448353708,
+    -0.0686654583153273,
+    -0.003177232792056713,
+    -0.08841659097192374,
+    -0.0015949974803066576,
+    0.02702357928488749,
+    0.14323313448353708,
+    -0.0686654583153273,
+    0.003177232792056713
+  ],
+  "reference_projected_gravity": [
+    0.011159576257815966,
+    0,
+    -0.9999377299900959
+  ],
+  "reference_base_height": 0.4562244631219532,
+  "symmetry": "Average measured joint pose with its left-right reflection; set gravity y to zero and normalize."
+}

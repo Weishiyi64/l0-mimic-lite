@@ -1,0 +1,508 @@
+{
+  "policy": "/home/luvbot/LeggedLab_AMP_isaaclab/logs/rsl_rl/l0_flat_amp/2026-11-02_17-26-07_v5_c2_turn_pitch_stationary_foot_yaw_fresh/model_6200.onnx",
+  "policy_sha256": "b69f2ed72959fdfd7a5161e6bec35e15949e392de5f78c0a5e8501f7ede4ca06",
+  "xml": "/home/luvbot/LeggedLab_AMP_isaaclab/src/assets/robots/luvbotic_l0/xmls/l0_deploy_symmetric.xml",
+  "xml_sha256": "536fb5bfe02ce563f85bb38e5386c3e33f5a4948ea3ac8026112697c0f60e8c0",
+  "frame_duration": 0.02,
+  "motion_weight_per_clip": 0.04938271604938271,
+  "quality_thresholds": {
+    "min_actual_heading_change_rad": 0.25,
+    "min_each_foot_displacement_m": 0.02,
+    "max_foot_to_body_yaw_deg": 30.0,
+    "foot_yaw_difference_deg": 50.0,
+    "fore_aft_offset_m": 0.1,
+    "root_linear_speed_m_s": 0.12,
+    "root_angular_speed_rad_s": 0.25,
+    "foot_normal_force_N": 1.0,
+    "max_post_stop_foot_yaw_difference_change_deg": 20.0
+  },
+  "clips": [
+    {
+      "file": "turn_stop_yaw_m0.40_turn_2.83s.txt",
+      "sha256": "834305d56f491fdad27c06dc9a85f43fa335240ee40d7f6ab5e386df7a3394be",
+      "rate": -0.4,
+      "turn_duration_s": 2.825,
+      "clip_duration_s": 4.8,
+      "frames": 241,
+      "score": 3.559743845379011,
+      "quality": {
+        "actual_heading_change_rad": 0.863559627581274,
+        "foot_max_displacement_m": [
+          0.04679768876988736,
+          0.030391543118095114
+        ],
+        "foot_path_length_m": [
+          0.05663309061960965,
+          0.05597797783921859
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 6.971567689649467,
+        "final_mean_foot_yaw_difference_deg": 10.761315061672276,
+        "final_mean_fore_aft_offset_m": 0.01605706611300167,
+        "final_mean_root_linear_speed_m_s": 2.1754270861759402e-05,
+        "final_mean_root_angular_speed_rad_s": 7.911095288172725e-05,
+        "final_min_mean_foot_normal_force_N": 81.8211724379819
+      }
+    },
+    {
+      "file": "turn_stop_yaw_m0.60_turn_1.70s.txt",
+      "sha256": "f40fc5efa436013e0b8e46e1bd5d2647e79cf5ea6f70550f9376385134402871",
+      "rate": -0.6,
+      "turn_duration_s": 1.7,
+      "clip_duration_s": 3.68,
+      "frames": 185,
+      "score": 3.1096539808534667,
+      "quality": {
+        "actual_heading_change_rad": 0.9079801321116832,
+        "foot_max_displacement_m": [
+          0.03995544102981067,
+          0.031844133534638566
+        ],
+        "foot_path_length_m": [
+          0.04794024366559921,
+          0.04994831152140082
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 6.0325872822628295,
+        "final_mean_foot_yaw_difference_deg": 10.284592634115896,
+        "final_mean_fore_aft_offset_m": 0.008939054666303221,
+        "final_mean_root_linear_speed_m_s": 2.0829762533192052e-05,
+        "final_mean_root_angular_speed_rad_s": 6.497742584916482e-05,
+        "final_min_mean_foot_normal_force_N": 82.60428409777441
+      }
+    },
+    {
+      "file": "turn_stop_yaw_m0.80_turn_1.34s.txt",
+      "sha256": "9a9f151d29ca71518cb48809698d597e5a110350a4df796abcebb657377582c8",
+      "rate": -0.8,
+      "turn_duration_s": 1.3375,
+      "clip_duration_s": 3.3000000000000003,
+      "frames": 166,
+      "score": 5.8330163200508345,
+      "quality": {
+        "actual_heading_change_rad": 0.9399286462600105,
+        "foot_max_displacement_m": [
+          0.02818483340789151,
+          0.03779468951029878
+        ],
+        "foot_path_length_m": [
+          0.033285213020131724,
+          0.06559520130374194
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 11.411206100367739,
+        "final_mean_foot_yaw_difference_deg": 20.008535458145847,
+        "final_mean_fore_aft_offset_m": 0.012117651821607494,
+        "final_mean_root_linear_speed_m_s": 1.261368332481301e-05,
+        "final_mean_root_angular_speed_rad_s": 0.00012436011708318967,
+        "final_min_mean_foot_normal_force_N": 82.38377000620493
+      }
+    },
+    {
+      "file": "turn_stop_yaw_m1.00_turn_1.00s.txt",
+      "sha256": "d3a4703699200000b21c9d4245540254b663b7a69f7613f96665666e0e65f213",
+      "rate": -1.0,
+      "turn_duration_s": 1.0,
+      "clip_duration_s": 2.98,
+      "frames": 150,
+      "score": 5.912363606794421,
+      "quality": {
+        "actual_heading_change_rad": 0.9276881611608301,
+        "foot_max_displacement_m": [
+          0.039055690651284065,
+          0.0436701949263246
+        ],
+        "foot_path_length_m": [
+          0.04581415052565805,
+          0.0657625379232593
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 11.45129122426253,
+        "final_mean_foot_yaw_difference_deg": 21.037158586793005,
+        "final_mean_fore_aft_offset_m": 0.008167810349105565,
+        "final_mean_root_linear_speed_m_s": 1.1415895669293498e-05,
+        "final_mean_root_angular_speed_rad_s": 0.00016761641054283238,
+        "final_min_mean_foot_normal_force_N": 82.85700798117995
+      }
+    },
+    {
+      "file": "turn_stop_yaw_m1.50_turn_0.87s.txt",
+      "sha256": "d9c827aecab953a447555fd5087bec1e5ccf9391ef7ae71de9aa17bf744afeb1",
+      "rate": -1.5,
+      "turn_duration_s": 0.8666666666666667,
+      "clip_duration_s": 2.84,
+      "frames": 143,
+      "score": 4.4275901470398455,
+      "quality": {
+        "actual_heading_change_rad": 1.159345289285707,
+        "foot_max_displacement_m": [
+          0.12255396435126008,
+          0.05062317283032779
+        ],
+        "foot_path_length_m": [
+          0.1414376279691944,
+          0.057651615262841134
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 8.711599416824253,
+        "final_mean_foot_yaw_difference_deg": 12.13502111221448,
+        "final_mean_fore_aft_offset_m": 0.027297161633189192,
+        "final_mean_root_linear_speed_m_s": 3.37214347192073e-05,
+        "final_mean_root_angular_speed_rad_s": 0.00019636376804321214,
+        "final_min_mean_foot_normal_force_N": 80.67882126814044
+      }
+    },
+    {
+      "file": "turn_stop_yaw_m1.75_turn_0.83s.txt",
+      "sha256": "2a5582e0d1e683f9a833f9dce4a465ef69ea838aa4572f45ac62adff0f04c94f",
+      "rate": -1.75,
+      "turn_duration_s": 0.8285714285714286,
+      "clip_duration_s": 2.8000000000000003,
+      "frames": 141,
+      "score": 4.602204934774067,
+      "quality": {
+        "actual_heading_change_rad": 1.3263333373678656,
+        "foot_max_displacement_m": [
+          0.08748936654689043,
+          0.12615976970862758
+        ],
+        "foot_path_length_m": [
+          0.09782339655801103,
+          0.14229708480028946
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 9.14770951873444,
+        "final_mean_foot_yaw_difference_deg": 13.245680491457122,
+        "final_mean_fore_aft_offset_m": 0.024239063866585475,
+        "final_mean_root_linear_speed_m_s": 2.280582619663591e-05,
+        "final_mean_root_angular_speed_rad_s": 0.00020269173907965646,
+        "final_min_mean_foot_normal_force_N": 80.90146802156697
+      }
+    },
+    {
+      "file": "turn_stop_yaw_m2.00_turn_3.00s.txt",
+      "sha256": "793a57695155b1deec279b9daae0b946deb8d143cc611b1246bd5b18d84537cc",
+      "rate": -2.0,
+      "turn_duration_s": 3.0,
+      "clip_duration_s": 4.98,
+      "frames": 250,
+      "score": 5.120751124542054,
+      "quality": {
+        "actual_heading_change_rad": 6.004039645593708,
+        "foot_max_displacement_m": [
+          0.21818522281927963,
+          0.2028452023512323
+        ],
+        "foot_path_length_m": [
+          0.5992198658663322,
+          0.6584833772763391
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 10.102791268946556,
+        "final_mean_foot_yaw_difference_deg": 16.47197218510334,
+        "final_mean_fore_aft_offset_m": 0.01687361909999072,
+        "final_mean_root_linear_speed_m_s": 1.6800201594500514e-05,
+        "final_mean_root_angular_speed_rad_s": 0.0001265709575167532,
+        "final_min_mean_foot_normal_force_N": 81.68620899067126
+      }
+    },
+    {
+      "file": "turn_stop_yaw_m2.25_turn_3.00s.txt",
+      "sha256": "e45332ededec75c64de32e52f52fc637d6edfcc944facffd5cd04f3162ea98e5",
+      "rate": -2.25,
+      "turn_duration_s": 3.0,
+      "clip_duration_s": 4.98,
+      "frames": 250,
+      "score": 4.631049892444668,
+      "quality": {
+        "actual_heading_change_rad": 6.694909653281396,
+        "foot_max_displacement_m": [
+          0.21450798775643454,
+          0.20928450718060695
+        ],
+        "foot_path_length_m": [
+          0.6396328681493318,
+          0.7530501189914255
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 9.109434614256397,
+        "final_mean_foot_yaw_difference_deg": 15.006397253230768,
+        "final_mean_fore_aft_offset_m": 0.014704702226316375,
+        "final_mean_root_linear_speed_m_s": 2.1434336844258875e-05,
+        "final_mean_root_angular_speed_rad_s": 9.996673930481868e-05,
+        "final_min_mean_foot_normal_force_N": 81.8780397534807
+      }
+    },
+    {
+      "file": "turn_stop_yaw_m2.50_turn_3.00s.txt",
+      "sha256": "9fd1b2ed04040537f0d6584bd48193d449820d137a888a5f3b0f5c99f92a0b8d",
+      "rate": -2.5,
+      "turn_duration_s": 3.0,
+      "clip_duration_s": 4.98,
+      "frames": 250,
+      "score": 5.001285282466295,
+      "quality": {
+        "actual_heading_change_rad": 7.388487489097604,
+        "foot_max_displacement_m": [
+          0.20768602011438525,
+          0.20247987513919746
+        ],
+        "foot_path_length_m": [
+          0.7177411970545239,
+          0.7992849757014409
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 9.774804668900321,
+        "final_mean_foot_yaw_difference_deg": 17.109053556372444,
+        "final_mean_fore_aft_offset_m": 0.010710258304314478,
+        "final_mean_root_linear_speed_m_s": 9.90689591788791e-06,
+        "final_mean_root_angular_speed_rad_s": 7.373118547139476e-05,
+        "final_min_mean_foot_normal_force_N": 82.33134608208732
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p0.40_turn_2.83s.txt",
+      "sha256": "6419b6a434a0ae37b086bc2ccb37f782e3666107ca137a93dd6a598f8402b40f",
+      "rate": 0.4,
+      "turn_duration_s": 2.825,
+      "clip_duration_s": 4.8,
+      "frames": 241,
+      "score": 3.2772056464787243,
+      "quality": {
+        "actual_heading_change_rad": 0.8630666530284943,
+        "foot_max_displacement_m": [
+          0.030210505297394316,
+          0.046899910755547065
+        ],
+        "foot_path_length_m": [
+          0.056115075154843055,
+          0.05665735184427451
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 6.401958757408523,
+        "final_mean_foot_yaw_difference_deg": 9.855730354240903,
+        "final_mean_fore_aft_offset_m": 0.015151636738684538,
+        "final_mean_root_linear_speed_m_s": 1.9009450461527123e-05,
+        "final_mean_root_angular_speed_rad_s": 7.838323013364096e-05,
+        "final_min_mean_foot_normal_force_N": 81.95403391766298
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p0.60_turn_1.70s.txt",
+      "sha256": "f77a617440460d3a8adebeedf3aec4ee1898396105aecf9119130f7626027e53",
+      "rate": 0.6,
+      "turn_duration_s": 1.7,
+      "clip_duration_s": 3.68,
+      "frames": 185,
+      "score": 3.1096532752005386,
+      "quality": {
+        "actual_heading_change_rad": 0.9079797986877471,
+        "foot_max_displacement_m": [
+          0.03184399536771588,
+          0.03995534013955299
+        ],
+        "foot_path_length_m": [
+          0.049948205511794415,
+          0.04794007454337842
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 6.032584893853891,
+        "final_mean_foot_yaw_difference_deg": 10.284599766765256,
+        "final_mean_fore_aft_offset_m": 0.008939004188920921,
+        "final_mean_root_linear_speed_m_s": 2.0832269805307575e-05,
+        "final_mean_root_angular_speed_rad_s": 6.495006687303931e-05,
+        "final_min_mean_foot_normal_force_N": 82.60429160582531
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p0.80_turn_1.34s.txt",
+      "sha256": "031a5921d0ffeda32ca658508ddc71f9f0c08ff9944dda0a26d03a8cd195866b",
+      "rate": 0.8,
+      "turn_duration_s": 1.3375,
+      "clip_duration_s": 3.3000000000000003,
+      "frames": 166,
+      "score": 5.833032630810324,
+      "quality": {
+        "actual_heading_change_rad": 0.9399285159391523,
+        "foot_max_displacement_m": [
+          0.037794751607571425,
+          0.028184774527022782
+        ],
+        "foot_path_length_m": [
+          0.06559523491227931,
+          0.03328512091836246
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 11.411237920122844,
+        "final_mean_foot_yaw_difference_deg": 20.008580730443903,
+        "final_mean_fore_aft_offset_m": 0.01211774327786026,
+        "final_mean_root_linear_speed_m_s": 1.2609242145601685e-05,
+        "final_mean_root_angular_speed_rad_s": 0.00012440298760398648,
+        "final_min_mean_foot_normal_force_N": 82.38376417597944
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p1.00_turn_1.00s.txt",
+      "sha256": "6174ddb4c19d41a70465e9e899f5eb07bbd17cdeca7355ca7c214aa412ac7e94",
+      "rate": 1.0,
+      "turn_duration_s": 1.0,
+      "clip_duration_s": 2.98,
+      "frames": 150,
+      "score": 5.912364425657692,
+      "quality": {
+        "actual_heading_change_rad": 0.9276880415215822,
+        "foot_max_displacement_m": [
+          0.04367015910618015,
+          0.03905564911655856
+        ],
+        "foot_path_length_m": [
+          0.06576247627717807,
+          0.04581408863413565
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 11.45129167897083,
+        "final_mean_foot_yaw_difference_deg": 21.037159905538875,
+        "final_mean_fore_aft_offset_m": 0.008167824837090384,
+        "final_mean_root_linear_speed_m_s": 1.1414513563324133e-05,
+        "final_mean_root_angular_speed_rad_s": 0.00016762130340142485,
+        "final_min_mean_foot_normal_force_N": 82.8570063344769
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p1.50_turn_0.87s.txt",
+      "sha256": "f02399cc81394503118dc0fccdbe246027dcf28a3bf69f9b70a2c27a155cdcdb",
+      "rate": 1.5,
+      "turn_duration_s": 0.8666666666666667,
+      "clip_duration_s": 2.84,
+      "frames": 143,
+      "score": 4.427585237077116,
+      "quality": {
+        "actual_heading_change_rad": 1.1593453064070411,
+        "foot_max_displacement_m": [
+          0.05062318750803236,
+          0.12255395769591328
+        ],
+        "foot_path_length_m": [
+          0.0576516313686135,
+          0.14143760280292766
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 8.71158853707214,
+        "final_mean_foot_yaw_difference_deg": 12.135004748207376,
+        "final_mean_fore_aft_offset_m": 0.02729715634432276,
+        "final_mean_root_linear_speed_m_s": 3.372276194064573e-05,
+        "final_mean_root_angular_speed_rad_s": 0.00019634614499096,
+        "final_min_mean_foot_normal_force_N": 80.67882226370142
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p1.75_turn_0.83s.txt",
+      "sha256": "fc487792b5f057291242930aa053ca53ed35b45131a359b24ad7b5a56f686ecf",
+      "rate": 1.75,
+      "turn_duration_s": 0.8285714285714286,
+      "clip_duration_s": 2.8000000000000003,
+      "frames": 141,
+      "score": 4.602212070198351,
+      "quality": {
+        "actual_heading_change_rad": 1.3263332663290184,
+        "foot_max_displacement_m": [
+          0.12615976869189047,
+          0.08748931075916819
+        ],
+        "foot_path_length_m": [
+          0.14229706876973594,
+          0.09782331889831998
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 9.14772226239499,
+        "final_mean_foot_yaw_difference_deg": 13.24571692591399,
+        "final_mean_fore_aft_offset_m": 0.024239011281464422,
+        "final_mean_root_linear_speed_m_s": 2.2801414189378495e-05,
+        "final_mean_root_angular_speed_rad_s": 0.0002027012734996009,
+        "final_min_mean_foot_normal_force_N": 80.90147672875479
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p2.00_turn_3.00s.txt",
+      "sha256": "b67e66f5c797d748854b13992ce2093d106f37edab7cecd65baafaabcffc21b8",
+      "rate": 2.0,
+      "turn_duration_s": 3.0,
+      "clip_duration_s": 4.98,
+      "frames": 250,
+      "score": 5.120757391346023,
+      "quality": {
+        "actual_heading_change_rad": 6.004039754990295,
+        "foot_max_displacement_m": [
+          0.2028451834021251,
+          0.21818526977927863
+        ],
+        "foot_path_length_m": [
+          0.6584836587743147,
+          0.5992198350583512
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 10.10280205573453,
+        "final_mean_foot_yaw_difference_deg": 16.47199496550812,
+        "final_mean_fore_aft_offset_m": 0.016873626661939242,
+        "final_mean_root_linear_speed_m_s": 1.6800296631567045e-05,
+        "final_mean_root_angular_speed_rad_s": 0.00012658732575716479,
+        "final_min_mean_foot_normal_force_N": 81.68620956196439
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p2.25_turn_3.00s.txt",
+      "sha256": "8f8d2cd253cce2a8b463dbda1a0cd4f91a304caef84210334222c8b8ff2ba586",
+      "rate": 2.25,
+      "turn_duration_s": 3.0,
+      "clip_duration_s": 4.98,
+      "frames": 250,
+      "score": 4.631048180470499,
+      "quality": {
+        "actual_heading_change_rad": 6.69490971604423,
+        "foot_max_displacement_m": [
+          0.20928453179026021,
+          0.2145079674836548
+        ],
+        "foot_path_length_m": [
+          0.7530501555459661,
+          0.639632843600654
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 9.109429968563013,
+        "final_mean_foot_yaw_difference_deg": 15.006388965500845,
+        "final_mean_fore_aft_offset_m": 0.014704718570064121,
+        "final_mean_root_linear_speed_m_s": 2.1427847391716973e-05,
+        "final_mean_root_angular_speed_rad_s": 9.997613081286846e-05,
+        "final_min_mean_foot_normal_force_N": 81.87803967112266
+      }
+    },
+    {
+      "file": "turn_stop_yaw_p2.50_turn_3.00s.txt",
+      "sha256": "5cc75a721f021031846138cd2d4436a27cf51bc1f877efb36cd9532f80eb06a6",
+      "rate": 2.5,
+      "turn_duration_s": 3.0,
+      "clip_duration_s": 4.98,
+      "frames": 250,
+      "score": 5.001304433538348,
+      "quality": {
+        "actual_heading_change_rad": 7.388486789884209,
+        "foot_max_displacement_m": [
+          0.20247994249531415,
+          0.20768594387952727
+        ],
+        "foot_path_length_m": [
+          0.7992841860258185,
+          0.717741330001698
+        ],
+        "fell": false,
+        "final_max_foot_to_body_yaw_deg": 9.774836857871922,
+        "final_mean_foot_yaw_difference_deg": 17.10915415040241,
+        "final_mean_fore_aft_offset_m": 0.010710109022719398,
+        "final_mean_root_linear_speed_m_s": 9.907263689144174e-06,
+        "final_mean_root_angular_speed_rad_s": 7.372820056726735e-05,
+        "final_min_mean_foot_normal_force_N": 82.33136959952951
+      }
+    }
+  ],
+  "filter_definition": "Maximum absolute change of wrapped left-right ankle yaw difference from the first zero-command frame through the end of the clip."
+}

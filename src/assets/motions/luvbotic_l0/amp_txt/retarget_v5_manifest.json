@@ -1,0 +1,203 @@
+{
+  "source_directory": "/home/luvbot/LeggedLab_AMP-mjlab_archive/v5_migration_20261026_191120/original/src/assets/motions/luvbotic_l0/amp_txt",
+  "source_model": "/home/luvbot/LeggedLab_AMP-mjlab_archive/v5_migration_20261026_191120/original/src/assets/robots/luvbotic_l0/xmls/l0.xml",
+  "output_directory": "/home/luvbot/LeggedLab_AMP-mjlab/src/assets/motions/luvbotic_l0/amp_txt",
+  "files": [
+    {
+      "file": "run1_subject2_3070_3551.txt",
+      "frames": 480,
+      "source_sha256": "0c0b130e9fd7fd89baa5f73254b650012e24f44fe25883908e4e3d73d20b7d8b",
+      "projected_joint_samples": 1,
+      "projection_max_rad": 0.005773099511941604,
+      "projected_samples_by_joint": {
+        "left_hip_pitch_joint": 0,
+        "left_hip_roll_joint": 0,
+        "left_hip_yaw_joint": 0,
+        "left_knee_joint": 0,
+        "left_ankle_pitch_joint": 0,
+        "left_ankle_roll_joint": 0,
+        "right_hip_pitch_joint": 0,
+        "right_hip_roll_joint": 0,
+        "right_hip_yaw_joint": 0,
+        "right_knee_joint": 0,
+        "right_ankle_pitch_joint": 1,
+        "right_ankle_roll_joint": 0
+      },
+      "mean_root_z_shift_m": 0.11481120757823596,
+      "min_sole_height_m": -7.719519468096792e-17,
+      "max_root_linear_speed_m_s": 1.3500195532399586
+    },
+    {
+      "file": "run1_subject2_3070_3551_mirrored.txt",
+      "frames": 480,
+      "source_sha256": "8b8bcaa8b2fae2326e57ae1940edd317e440b5febf809fdbb85491f481425f63",
+      "projected_joint_samples": 1,
+      "projection_max_rad": 0.005773099511941604,
+      "projected_samples_by_joint": {
+        "left_hip_pitch_joint": 0,
+        "left_hip_roll_joint": 0,
+        "left_hip_yaw_joint": 0,
+        "left_knee_joint": 0,
+        "left_ankle_pitch_joint": 1,
+        "left_ankle_roll_joint": 0,
+        "right_hip_pitch_joint": 0,
+        "right_hip_roll_joint": 0,
+        "right_hip_yaw_joint": 0,
+        "right_knee_joint": 0,
+        "right_ankle_pitch_joint": 0,
+        "right_ankle_roll_joint": 0
+      },
+      "mean_root_z_shift_m": 0.1148000469098776,
+      "min_sole_height_m": -8.586881206085195e-17,
+      "max_root_linear_speed_m_s": 1.3500013587719732
+    },
+    {
+      "file": "run1_subject2_6020_6345.txt",
+      "frames": 324,
+      "source_sha256": "994e6b37b48f1f789ac7510da6a1774d0d6452152c68db73bf40681e76f3c614",
+      "projected_joint_samples": 0,
+      "projection_max_rad": 0.0,
+      "projected_samples_by_joint": {
+        "left_hip_pitch_joint": 0,
+        "left_hip_roll_joint": 0,
+        "left_hip_yaw_joint": 0,
+        "left_knee_joint": 0,
+        "left_ankle_pitch_joint": 0,
+        "left_ankle_roll_joint": 0,
+        "right_hip_pitch_joint": 0,
+        "right_hip_roll_joint": 0,
+        "right_hip_yaw_joint": 0,
+        "right_knee_joint": 0,
+        "right_ankle_pitch_joint": 0,
+        "right_ankle_roll_joint": 0
+      },
+      "mean_root_z_shift_m": 0.11882524238814197,
+      "min_sole_height_m": -1.0625181290357943e-16,
+      "max_root_linear_speed_m_s": 0.9357817959206348
+    },
+    {
+      "file": "run1_subject2_6020_6345_mirrored.txt",
+      "frames": 324,
+      "source_sha256": "3e93f87042359c50c60ecdb7999c503d156e1b0ed4ead3d0492864da0bcf7a1f",
+      "projected_joint_samples": 0,
+      "projection_max_rad": 0.0,
+      "projected_samples_by_joint": {
+        "left_hip_pitch_joint": 0,
+        "left_hip_roll_joint": 0,
+        "left_hip_yaw_joint": 0,
+        "left_knee_joint": 0,
+        "left_ankle_pitch_joint": 0,
+        "left_ankle_roll_joint": 0,
+        "right_hip_pitch_joint": 0,
+        "right_hip_roll_joint": 0,
+        "right_hip_yaw_joint": 0,
+        "right_knee_joint": 0,
+        "right_ankle_pitch_joint": 0,
+        "right_ankle_roll_joint": 0
+      },
+      "mean_root_z_shift_m": 0.11880433075996161,
+      "min_sole_height_m": -7.914675859144182e-17,
+      "max_root_linear_speed_m_s": 0.9358233987955307
+    },
+    {
+      "file": "walk1_subject5_6165_7721.txt",
+      "frames": 1555,
+      "source_sha256": "1fca16e5f161b8b45f16dfe7cc6403c4307185ec61cd8cd326a3115205a1bdd0",
+      "projected_joint_samples": 3,
+      "projection_max_rad": 0.033329117507410855,
+      "projected_samples_by_joint": {
+        "left_hip_pitch_joint": 0,
+        "left_hip_roll_joint": 0,
+        "left_hip_yaw_joint": 0,
+        "left_knee_joint": 0,
+        "left_ankle_pitch_joint": 0,
+        "left_ankle_roll_joint": 0,
+        "right_hip_pitch_joint": 0,
+        "right_hip_roll_joint": 0,
+        "right_hip_yaw_joint": 3,
+        "right_knee_joint": 0,
+        "right_ankle_pitch_joint": 0,
+        "right_ankle_roll_joint": 0
+      },
+      "mean_root_z_shift_m": 0.1174788555931975,
+      "min_sole_height_m": -8.630249292984615e-17,
+      "max_root_linear_speed_m_s": 0.8150071925312832
+    },
+    {
+      "file": "walk1_subject5_6165_7721_mirrored.txt",
+      "frames": 1555,
+      "source_sha256": "c76bf3553ef354ad871f0eb7f35d84de395465d613db137cf82fadda85fbd2c6",
+      "projected_joint_samples": 3,
+      "projection_max_rad": 0.033329117507410855,
+      "projected_samples_by_joint": {
+        "left_hip_pitch_joint": 0,
+        "left_hip_roll_joint": 0,
+        "left_hip_yaw_joint": 3,
+        "left_knee_joint": 0,
+        "left_ankle_pitch_joint": 0,
+        "left_ankle_roll_joint": 0,
+        "right_hip_pitch_joint": 0,
+        "right_hip_roll_joint": 0,
+        "right_hip_yaw_joint": 0,
+        "right_knee_joint": 0,
+        "right_ankle_pitch_joint": 0,
+        "right_ankle_roll_joint": 0
+      },
+      "mean_root_z_shift_m": 0.11746044939896225,
+      "min_sole_height_m": -8.738669510233166e-17,
+      "max_root_linear_speed_m_s": 0.8147893272810552
+    },
+    {
+      "file": "walk3_subject2_4860_5400.txt",
+      "frames": 539,
+      "source_sha256": "b171c89d4271dbb8105e5a051b44babe8f53af3098e96fa5ea3a410131945865",
+      "projected_joint_samples": 61,
+      "projection_max_rad": 0.2077775220409569,
+      "projected_samples_by_joint": {
+        "left_hip_pitch_joint": 0,
+        "left_hip_roll_joint": 0,
+        "left_hip_yaw_joint": 0,
+        "left_knee_joint": 0,
+        "left_ankle_pitch_joint": 26,
+        "left_ankle_roll_joint": 0,
+        "right_hip_pitch_joint": 0,
+        "right_hip_roll_joint": 0,
+        "right_hip_yaw_joint": 0,
+        "right_knee_joint": 0,
+        "right_ankle_pitch_joint": 35,
+        "right_ankle_roll_joint": 0
+      },
+      "mean_root_z_shift_m": 0.12188874910895563,
+      "min_sole_height_m": -1.0018028073766061e-16,
+      "max_root_linear_speed_m_s": 1.0300519652379747
+    },
+    {
+      "file": "walk3_subject2_4860_5400_mirrored.txt",
+      "frames": 539,
+      "source_sha256": "ed15301be8beb50a41040219b10bb0a26fcf3a16f06e193ed1bb8db018af4051",
+      "projected_joint_samples": 61,
+      "projection_max_rad": 0.2077775220409569,
+      "projected_samples_by_joint": {
+        "left_hip_pitch_joint": 0,
+        "left_hip_roll_joint": 0,
+        "left_hip_yaw_joint": 0,
+        "left_knee_joint": 0,
+        "left_ankle_pitch_joint": 35,
+        "left_ankle_roll_joint": 0,
+        "right_hip_pitch_joint": 0,
+        "right_hip_roll_joint": 0,
+        "right_hip_yaw_joint": 0,
+        "right_knee_joint": 0,
+        "right_ankle_pitch_joint": 26,
+        "right_ankle_roll_joint": 0
+      },
+      "mean_root_z_shift_m": 0.12187032861279351,
+      "min_sole_height_m": -8.543513119185775e-17,
+      "max_root_linear_speed_m_s": 1.0302125768036996
+    }
+  ],
+  "frame_count": 5796,
+  "limitations": [
+    "Kinematic retargeting; not a guarantee of dynamic feasibility."
+  ]
+}

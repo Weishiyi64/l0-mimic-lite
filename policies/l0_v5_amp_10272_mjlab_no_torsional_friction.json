@@ -1,0 +1,28 @@
+{
+  "robot_policy_name": "l0_v5_amp_10272_mjlab_no_torsional_friction",
+  "onnx_file": "l0_v5_amp_10272_mjlab_no_torsional_friction.onnx",
+  "onnx_sha256": "c6a53898a7d181308e486ed6405738adbddd69fa0ff532bbfc65df162b080718",
+  "deployed_at_singapore": "2026-10-27T14:20:45.127258+08:00",
+  "description": "Exact ONNX used to build the deployed RKNN; copied from the immutable deployment package, without re-export or mirroring.",
+  "input": {
+    "name": "obs",
+    "shape": [
+      1,
+      360
+    ],
+    "dtype": "float32"
+  },
+  "output": {
+    "name": "actions",
+    "shape": [
+      1,
+      21
+    ],
+    "dtype": "float32"
+  },
+  "policy_class": "ActorCritic",
+  "structural_equivariant": false,
+  "double_inference": false,
+  "sim2sim_command": "./sim2sim.sh --policy=policies/l0_v5_amp_10272_mjlab_no_torsional_friction.onnx",
+  "training_run": "logs/rsl_rl/l0_flat_amp/2026-10-27_12-50-43_v5_original_motions_symmetric_condim3_friction02_12"
+}

@@ -1,0 +1,28 @@
+{
+  "robot_policy_name": "l0_v5_amp_10271_mjlab",
+  "onnx_file": "l0_v5_amp_10271_mjlab.onnx",
+  "onnx_sha256": "be279e40203b892fd336292130bf7114afd84486b31f18a78666a190be34cd41",
+  "deployed_at_singapore": "2026-10-27T14:11:56.220272+08:00",
+  "description": "Exact ONNX used to build the deployed RKNN; copied from the immutable deployment package, without re-export or mirroring.",
+  "input": {
+    "name": "obs",
+    "shape": [
+      1,
+      360
+    ],
+    "dtype": "float32"
+  },
+  "output": {
+    "name": "actions",
+    "shape": [
+      1,
+      21
+    ],
+    "dtype": "float32"
+  },
+  "policy_class": "L0EquivariantActorCritic",
+  "structural_equivariant": true,
+  "double_inference": false,
+  "sim2sim_command": "./sim2sim.sh --policy=policies/l0_v5_amp_10271_mjlab.onnx",
+  "training_run": "logs/rsl_rl/l0_flat_amp/2026-10-27_12-38-45_v5_c2_friction02_12_condim34"
+}

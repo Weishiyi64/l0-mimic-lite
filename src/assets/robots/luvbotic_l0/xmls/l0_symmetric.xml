@@ -1,0 +1,371 @@
+<mujoco model="l0_v5_description">
+  <option iterations="50" timestep="0.001" solver="PGS" gravity="0 0 -9.81" />
+  <compiler angle="radian" meshdir="../meshes/symmetric" />
+  <default>
+    <joint limited="true" damping="0.01" frictionloss="0.01" />
+    <geom condim="4" contype="1" conaffinity="15" friction="0.9 0.9 0.9" solref="0.001 2" />
+    <motor ctrllimited="true" />
+    <equality solref="0.001 2" />
+    <default class="robot">
+      <default class="motor">
+        <joint />
+        <motor />
+      </default>
+      <default class="visual">
+        <geom material="visualgeom" contype="0" conaffinity="0" group="2" />
+      </default>
+      <default class="collision">
+        <geom material="collision_material" condim="4" contype="1" conaffinity="1" priority="1" group="1" solref="0.001 2" friction="1 0.2 0.01" />
+        <equality solimp="0.99 0.999 1e-05" solref="0.005 1" />
+        <default class="foot_capsule">
+          <geom type="capsule" size="0.008" />
+        </default>
+      </default>
+    </default>
+  </default>
+  <compiler angle="radian" />
+  <asset>
+    <material name="default_material" rgba="0.7 0.7 0.7 1" />
+    <material name="collision_material" rgba="1.0 0.28 0.1 0" />
+    <texture name="texplane" type="2d" builtin="checker" rgb1=".0 .0 .0" rgb2=".8 .8 .8" width="100" height="100" />
+    <material name="matplane" reflectance="0." texture="texplane" texrepeat="1 1" texuniform="true" />
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072" />
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3" markrgb="0.8 0.8 0.8" width="300" height="300" />
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2" />
+    <mesh name="central_0" file="central_0.obj" />
+    <mesh name="paired_1_left" file="paired_1_left.stl" />
+    <mesh name="paired_1_right" file="paired_1_right.stl" />
+    <mesh name="paired_2_left" file="paired_2_left.stl" />
+    <mesh name="paired_2_right" file="paired_2_right.stl" />
+    <mesh name="paired_3_left" file="paired_3_left.stl" />
+    <mesh name="paired_3_right" file="paired_3_right.stl" />
+    <mesh name="paired_4_left" file="paired_4_left.stl" />
+    <mesh name="paired_4_right" file="paired_4_right.stl" />
+    <mesh name="paired_5_left" file="paired_5_left.stl" />
+    <mesh name="paired_5_right" file="paired_5_right.stl" />
+    <mesh name="paired_6_left" file="paired_6_left.stl" />
+    <mesh name="paired_6_right" file="paired_6_right.stl" />
+    <mesh name="paired_7_left" file="paired_7_left.stl" />
+    <mesh name="paired_7_right" file="paired_7_right.stl" />
+    <mesh name="paired_8_left" file="paired_8_left.stl" />
+    <mesh name="paired_8_right" file="paired_8_right.stl" />
+    <mesh name="paired_9_left" file="paired_9_left.stl" />
+    <mesh name="paired_9_right" file="paired_9_right.stl" />
+    <mesh name="central_10" file="central_10.stl" />
+    <mesh name="central_11" file="central_11.stl" />
+    <mesh name="central_12" file="central_12.obj" />
+    <mesh name="v5_collision_base_00_left" file="collision_v5/v5_collision_base_00_left.stl" />
+    <mesh name="v5_collision_base_00_right" file="collision_v5/v5_collision_base_00_right.stl" />
+    <mesh name="v5_collision_base_01_left" file="collision_v5/v5_collision_base_01_left.stl" />
+    <mesh name="v5_collision_base_01_right" file="collision_v5/v5_collision_base_01_right.stl" />
+    <mesh name="v5_collision_base_02_left" file="collision_v5/v5_collision_base_02_left.stl" />
+    <mesh name="v5_collision_base_02_right" file="collision_v5/v5_collision_base_02_right.stl" />
+    <mesh name="v5_collision_base_03_left" file="collision_v5/v5_collision_base_03_left.stl" />
+    <mesh name="v5_collision_base_03_right" file="collision_v5/v5_collision_base_03_right.stl" />
+    <mesh name="v5_collision_base_04_left" file="collision_v5/v5_collision_base_04_left.stl" />
+    <mesh name="v5_collision_base_04_right" file="collision_v5/v5_collision_base_04_right.stl" />
+    <mesh name="v5_collision_base_05_left" file="collision_v5/v5_collision_base_05_left.stl" />
+    <mesh name="v5_collision_base_05_right" file="collision_v5/v5_collision_base_05_right.stl" />
+    <mesh name="v5_collision_base_06_left" file="collision_v5/v5_collision_base_06_left.stl" />
+    <mesh name="v5_collision_base_06_right" file="collision_v5/v5_collision_base_06_right.stl" />
+    <mesh name="v5_collision_base_07_left" file="collision_v5/v5_collision_base_07_left.stl" />
+    <mesh name="v5_collision_base_07_right" file="collision_v5/v5_collision_base_07_right.stl" />
+    <mesh name="v5_collision_base_08_left" file="collision_v5/v5_collision_base_08_left.stl" />
+    <mesh name="v5_collision_base_08_right" file="collision_v5/v5_collision_base_08_right.stl" />
+    <mesh name="v5_collision_base_09_left" file="collision_v5/v5_collision_base_09_left.stl" />
+    <mesh name="v5_collision_base_09_right" file="collision_v5/v5_collision_base_09_right.stl" />
+    <mesh name="v5_collision_base_10_left" file="collision_v5/v5_collision_base_10_left.stl" />
+    <mesh name="v5_collision_base_10_right" file="collision_v5/v5_collision_base_10_right.stl" />
+    <mesh name="v5_collision_base_11_left" file="collision_v5/v5_collision_base_11_left.stl" />
+    <mesh name="v5_collision_base_11_right" file="collision_v5/v5_collision_base_11_right.stl" />
+    <mesh name="v5_collision_base_12_left" file="collision_v5/v5_collision_base_12_left.stl" />
+    <mesh name="v5_collision_base_12_right" file="collision_v5/v5_collision_base_12_right.stl" />
+    <mesh name="v5_collision_base_13_left" file="collision_v5/v5_collision_base_13_left.stl" />
+    <mesh name="v5_collision_base_13_right" file="collision_v5/v5_collision_base_13_right.stl" />
+    <mesh name="v5_collision_base_14_left" file="collision_v5/v5_collision_base_14_left.stl" />
+    <mesh name="v5_collision_base_14_right" file="collision_v5/v5_collision_base_14_right.stl" />
+    <mesh name="v5_collision_base_15_left" file="collision_v5/v5_collision_base_15_left.stl" />
+    <mesh name="v5_collision_base_15_right" file="collision_v5/v5_collision_base_15_right.stl" />
+    <mesh name="v5_collision_base_16_left" file="collision_v5/v5_collision_base_16_left.stl" />
+    <mesh name="v5_collision_base_16_right" file="collision_v5/v5_collision_base_16_right.stl" />
+    <mesh name="v5_collision_base_17_left" file="collision_v5/v5_collision_base_17_left.stl" />
+    <mesh name="v5_collision_base_17_right" file="collision_v5/v5_collision_base_17_right.stl" />
+    <mesh name="v5_collision_base_18_left" file="collision_v5/v5_collision_base_18_left.stl" />
+    <mesh name="v5_collision_base_18_right" file="collision_v5/v5_collision_base_18_right.stl" />
+    <mesh name="v5_collision_base_19_left" file="collision_v5/v5_collision_base_19_left.stl" />
+    <mesh name="v5_collision_base_19_right" file="collision_v5/v5_collision_base_19_right.stl" />
+    <mesh name="v5_collision_base_20_left" file="collision_v5/v5_collision_base_20_left.stl" />
+    <mesh name="v5_collision_base_20_right" file="collision_v5/v5_collision_base_20_right.stl" />
+    <mesh name="v5_collision_base_21_left" file="collision_v5/v5_collision_base_21_left.stl" />
+    <mesh name="v5_collision_base_21_right" file="collision_v5/v5_collision_base_21_right.stl" />
+    <mesh name="v5_collision_base_22_left" file="collision_v5/v5_collision_base_22_left.stl" />
+    <mesh name="v5_collision_base_22_right" file="collision_v5/v5_collision_base_22_right.stl" />
+    <mesh name="v5_collision_base_23_left" file="collision_v5/v5_collision_base_23_left.stl" />
+    <mesh name="v5_collision_base_23_right" file="collision_v5/v5_collision_base_23_right.stl" />
+    <mesh name="v5_collision_base_24_left" file="collision_v5/v5_collision_base_24_left.stl" />
+    <mesh name="v5_collision_base_24_right" file="collision_v5/v5_collision_base_24_right.stl" />
+    <mesh name="v5_collision_base_25_left" file="collision_v5/v5_collision_base_25_left.stl" />
+    <mesh name="v5_collision_base_25_right" file="collision_v5/v5_collision_base_25_right.stl" />
+    <mesh name="v5_collision_base_26_left" file="collision_v5/v5_collision_base_26_left.stl" />
+    <mesh name="v5_collision_base_26_right" file="collision_v5/v5_collision_base_26_right.stl" />
+    <mesh name="v5_collision_base_27_left" file="collision_v5/v5_collision_base_27_left.stl" />
+    <mesh name="v5_collision_base_27_right" file="collision_v5/v5_collision_base_27_right.stl" />
+    <mesh name="v5_collision_base_28_left" file="collision_v5/v5_collision_base_28_left.stl" />
+    <mesh name="v5_collision_base_28_right" file="collision_v5/v5_collision_base_28_right.stl" />
+    <mesh name="v5_collision_base_29_left" file="collision_v5/v5_collision_base_29_left.stl" />
+    <mesh name="v5_collision_base_29_right" file="collision_v5/v5_collision_base_29_right.stl" />
+    <mesh name="v5_collision_base_30_left" file="collision_v5/v5_collision_base_30_left.stl" />
+    <mesh name="v5_collision_base_30_right" file="collision_v5/v5_collision_base_30_right.stl" />
+    <mesh name="v5_collision_base_31_left" file="collision_v5/v5_collision_base_31_left.stl" />
+    <mesh name="v5_collision_base_31_right" file="collision_v5/v5_collision_base_31_right.stl" />
+    <mesh name="v5_collision_base_32_left" file="collision_v5/v5_collision_base_32_left.stl" />
+    <mesh name="v5_collision_base_32_right" file="collision_v5/v5_collision_base_32_right.stl" />
+    <mesh name="v5_collision_base_33_left" file="collision_v5/v5_collision_base_33_left.stl" />
+    <mesh name="v5_collision_base_33_right" file="collision_v5/v5_collision_base_33_right.stl" />
+    <mesh name="v5_collision_hip_roll_left" file="collision_v5/v5_collision_hip_roll_left.stl" />
+    <mesh name="v5_collision_hip_roll_right" file="collision_v5/v5_collision_hip_roll_right.stl" />
+  </asset>
+  <sensor>
+    <gyro name="imu_ang_vel" site="imu_in_base" />
+    <velocimeter name="imu_lin_vel" site="imu_in_base" />
+    <accelerometer name="imu_lin_acc" site="imu_in_base" />
+    <subtreeangmom name="root_angmom" body="base_link" />
+  </sensor>
+  <statistic center="1.0 0.7 1.0" extent="0.8" />
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0" />
+    <rgba haze="0.15 0.25 0.35 1" />
+    <global azimuth="-130" elevation="-20" />
+  </visual>
+  <worldbody>
+    <body name="base_link" pos="0 0 0.45750000000000002" quat="1 0 0 0">
+      <freejoint name="floating_base" />
+      <body name="lidar_link" pos="0.060655729999999998 0 -0.0030984599999999999" quat="0.9999999812671112 0 0.00019356078416645362 0">
+        <site name="lidar_origin" type="sphere" pos="0 0 0" size="0.008" rgba="1 1 0 1" group="0" />
+        <site name="lidar_axis_x" type="capsule" fromto="0 0 0 0.08 0 0" size="0.002" rgba="1 0 0 1" group="0" />
+        <site name="lidar_axis_y" type="capsule" fromto="0 0 0 0 0.08 0" size="0.002" rgba="0 1 0 1" group="0" />
+        <site name="lidar_axis_z" type="capsule" fromto="0 0 0 0 0 0.08" size="0.002" rgba="0 0.4 1 1" group="0" />
+        <site name="lidar_axis_y_mirror" type="capsule" fromto="0 -0 0 0 -0.080000000000000002 0" size="0.002" rgba="0 1 0 1" group="0" />
+      </body>
+      <inertial pos="0.0071183499999999999 0 -0.044057369999999998" mass="6.6747021" fullinertia="0.01695631575660005 0.010354265294490912 0.012375738948909054 0 0.00010116991619325106 0" />
+      <geom name="base_link_collision_0" type="mesh" mesh="v5_collision_base_00_left" class="collision" />
+      <geom name="base_link_collision_1" type="mesh" mesh="v5_collision_base_00_right" class="collision" />
+      <geom name="base_link_collision_2" type="mesh" mesh="v5_collision_base_01_left" class="collision" />
+      <geom name="base_link_collision_3" type="mesh" mesh="v5_collision_base_01_right" class="collision" />
+      <geom name="base_link_collision_4" type="mesh" mesh="v5_collision_base_02_left" class="collision" />
+      <geom name="base_link_collision_5" type="mesh" mesh="v5_collision_base_02_right" class="collision" />
+      <geom name="base_link_collision_6" type="mesh" mesh="v5_collision_base_03_left" class="collision" />
+      <geom name="base_link_collision_7" type="mesh" mesh="v5_collision_base_03_right" class="collision" />
+      <geom name="base_link_collision_8" type="mesh" mesh="v5_collision_base_04_left" class="collision" />
+      <geom name="base_link_collision_9" type="mesh" mesh="v5_collision_base_04_right" class="collision" />
+      <geom name="base_link_collision_10" type="mesh" mesh="v5_collision_base_05_left" class="collision" />
+      <geom name="base_link_collision_11" type="mesh" mesh="v5_collision_base_05_right" class="collision" />
+      <geom name="base_link_collision_12" type="mesh" mesh="v5_collision_base_06_left" class="collision" />
+      <geom name="base_link_collision_13" type="mesh" mesh="v5_collision_base_06_right" class="collision" />
+      <geom name="base_link_collision_14" type="mesh" mesh="v5_collision_base_07_left" class="collision" />
+      <geom name="base_link_collision_15" type="mesh" mesh="v5_collision_base_07_right" class="collision" />
+      <geom name="base_link_collision_16" type="mesh" mesh="v5_collision_base_08_left" class="collision" />
+      <geom name="base_link_collision_17" type="mesh" mesh="v5_collision_base_08_right" class="collision" />
+      <geom name="base_link_collision_18" type="mesh" mesh="v5_collision_base_09_left" class="collision" />
+      <geom name="base_link_collision_19" type="mesh" mesh="v5_collision_base_09_right" class="collision" />
+      <geom name="base_link_collision_20" type="mesh" mesh="v5_collision_base_10_left" class="collision" />
+      <geom name="base_link_collision_21" type="mesh" mesh="v5_collision_base_10_right" class="collision" />
+      <geom name="base_link_collision_22" type="mesh" mesh="v5_collision_base_11_left" class="collision" />
+      <geom name="base_link_collision_23" type="mesh" mesh="v5_collision_base_11_right" class="collision" />
+      <geom name="base_link_collision_24" type="mesh" mesh="v5_collision_base_12_left" class="collision" />
+      <geom name="base_link_collision_25" type="mesh" mesh="v5_collision_base_12_right" class="collision" />
+      <geom name="base_link_collision_26" type="mesh" mesh="v5_collision_base_13_left" class="collision" />
+      <geom name="base_link_collision_27" type="mesh" mesh="v5_collision_base_13_right" class="collision" />
+      <geom name="base_link_collision_28" type="mesh" mesh="v5_collision_base_14_left" class="collision" />
+      <geom name="base_link_collision_29" type="mesh" mesh="v5_collision_base_14_right" class="collision" />
+      <geom name="base_link_collision_30" type="mesh" mesh="v5_collision_base_15_left" class="collision" />
+      <geom name="base_link_collision_31" type="mesh" mesh="v5_collision_base_15_right" class="collision" />
+      <geom name="base_link_collision_32" type="mesh" mesh="v5_collision_base_16_left" class="collision" />
+      <geom name="base_link_collision_33" type="mesh" mesh="v5_collision_base_16_right" class="collision" />
+      <geom name="base_link_collision_34" type="mesh" mesh="v5_collision_base_17_left" class="collision" />
+      <geom name="base_link_collision_35" type="mesh" mesh="v5_collision_base_17_right" class="collision" />
+      <geom name="base_link_collision_36" type="mesh" mesh="v5_collision_base_18_left" class="collision" />
+      <geom name="base_link_collision_37" type="mesh" mesh="v5_collision_base_18_right" class="collision" />
+      <geom name="base_link_collision_38" type="mesh" mesh="v5_collision_base_19_left" class="collision" />
+      <geom name="base_link_collision_39" type="mesh" mesh="v5_collision_base_19_right" class="collision" />
+      <geom name="base_link_collision_40" type="mesh" mesh="v5_collision_base_20_left" class="collision" />
+      <geom name="base_link_collision_41" type="mesh" mesh="v5_collision_base_20_right" class="collision" />
+      <geom name="base_link_collision_42" type="mesh" mesh="v5_collision_base_21_left" class="collision" />
+      <geom name="base_link_collision_43" type="mesh" mesh="v5_collision_base_21_right" class="collision" />
+      <geom name="base_link_collision_44" type="mesh" mesh="v5_collision_base_22_left" class="collision" />
+      <geom name="base_link_collision_45" type="mesh" mesh="v5_collision_base_22_right" class="collision" />
+      <geom name="base_link_collision_46" type="mesh" mesh="v5_collision_base_23_left" class="collision" />
+      <geom name="base_link_collision_47" type="mesh" mesh="v5_collision_base_23_right" class="collision" />
+      <geom name="base_link_collision_48" type="mesh" mesh="v5_collision_base_24_left" class="collision" />
+      <geom name="base_link_collision_49" type="mesh" mesh="v5_collision_base_24_right" class="collision" />
+      <geom name="base_link_collision_50" type="mesh" mesh="v5_collision_base_25_left" class="collision" />
+      <geom name="base_link_collision_51" type="mesh" mesh="v5_collision_base_25_right" class="collision" />
+      <geom name="base_link_collision_52" type="mesh" mesh="v5_collision_base_26_left" class="collision" />
+      <geom name="base_link_collision_53" type="mesh" mesh="v5_collision_base_26_right" class="collision" />
+      <geom name="base_link_collision_54" type="mesh" mesh="v5_collision_base_27_left" class="collision" />
+      <geom name="base_link_collision_55" type="mesh" mesh="v5_collision_base_27_right" class="collision" />
+      <geom name="base_link_collision_56" type="mesh" mesh="v5_collision_base_28_left" class="collision" />
+      <geom name="base_link_collision_57" type="mesh" mesh="v5_collision_base_28_right" class="collision" />
+      <geom name="base_link_collision_58" type="mesh" mesh="v5_collision_base_29_left" class="collision" />
+      <geom name="base_link_collision_59" type="mesh" mesh="v5_collision_base_29_right" class="collision" />
+      <geom name="base_link_collision_60" type="mesh" mesh="v5_collision_base_30_left" class="collision" />
+      <geom name="base_link_collision_61" type="mesh" mesh="v5_collision_base_30_right" class="collision" />
+      <geom name="base_link_collision_62" type="mesh" mesh="v5_collision_base_31_left" class="collision" />
+      <geom name="base_link_collision_63" type="mesh" mesh="v5_collision_base_31_right" class="collision" />
+      <geom name="base_link_collision_64" type="mesh" mesh="v5_collision_base_32_left" class="collision" />
+      <geom name="base_link_collision_65" type="mesh" mesh="v5_collision_base_32_right" class="collision" />
+      <geom name="base_link_collision_66" type="mesh" mesh="v5_collision_base_33_left" class="collision" />
+      <geom name="base_link_collision_67" type="mesh" mesh="v5_collision_base_33_right" class="collision" />
+      <geom name="base_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="central_0" class="visual" />
+      <body name="neck_yaw_link" pos="0 0 0.059745239999999998" quat="1 0 0 0">
+        <inertial pos="-0.00023777 0 0.033103639999999997" mass="0.3965062" fullinertia="0.0002440090194290381 0.00022658306697486162 0.00026563791359610029 0 1.299907182447498e-07 0" />
+        <geom name="neck_yaw_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="central_10" class="visual" />
+        <body name="neck_pitch_link" pos="0 0 0.0385" quat="1 0 0 0">
+          <inertial pos="0.00306317 0 0.041692760000000002" mass="0.34102177" fullinertia="0.00016788404304712059 0.00017413748968012822 0.00012273846727275142 0 -4.0035562196430505e-07 0" />
+          <geom name="neck_pitch_link_collision" pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="central_11" class="collision" />
+          <geom name="neck_pitch_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="central_11" class="visual" />
+          <body name="neck_roll_link" pos="0 0 0.048000000000000001" quat="1 0 0 0">
+            <inertial pos="0.0093933100000000002 0 0.026113109999999998" mass="1.66241581" fullinertia="0.0050057832881156145 0.0043653424889046654 0.0083130742229797321 0 -1.5190011775676888e-05 0" />
+            <geom name="neck_roll_link_collision" pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="central_12" class="collision" />
+            <geom name="neck_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="central_12" class="visual" />
+          </body>
+        </body>
+      </body>
+      <body name="left_shoulder_pitch_link" pos="0 0.09255638 0.01715802" quat="0.99256207 -0.12173961 0 0">
+        <inertial pos="0.0050732 0.02472992 -0.00017821" mass="0.17315633" diaginertia="0.00006187 0.00009793 0.00010708" quat="-0.38004168 -0.38658037 0.59380786 0.59457225" />
+        <geom name="left_shoulder_pitch_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_7_left" class="visual" />
+        <body name="left_shoulder_roll_link" pos="0 0.0559 0" quat="1 0 0 0">
+          <inertial pos="-0.00033186 0.03507742 0.00002435" mass="0.43102907" diaginertia="0.0000776 0.0001002 0.00015614" quat="0.36813289 0.60428528 -0.36751916 -0.6035289" />
+          <geom name="left_shoulder_roll_link_collision_0" pos="0 0.005 0" quat="1 0 0 0" type="sphere" size="0.025" class="collision" />
+          <geom name="left_shoulder_roll_link_collision_1" pos="0 0.07 0" quat="1 0 0 0" type="sphere" size="0.04" class="collision" />
+          <geom name="left_shoulder_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_8_left" class="visual" />
+          <body name="left_elbow_roll_link" pos="0 0.07 0" quat="1 0 0 0">
+            <inertial pos="0.00748343 0.02158996 -0.00000015" mass="0.07754898" diaginertia="0.0000128 0.00005337 0.00005836" quat="0.26499576 0.53907409 0.6493027 0.46645726" />
+            <geom name="left_elbow_roll_link_collision" pos="0 0.075 0" quat="1 0 0 0" type="sphere" size="0.022" class="collision" />
+            <geom name="left_elbow_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_9_left" class="visual" />
+          </body>
+        </body>
+      </body>
+      <body name="right_shoulder_pitch_link" pos="0 -0.092556379999999994 0.01715802" quat="0.99256206999999996 0.12173961 0 -0">
+        <inertial pos="0.0050731999999999999 -0.024729919999999999 -0.00017820999999999999" mass="0.17315633" diaginertia="0.00006187 0.00009793 0.00010708" quat="-0.38004167999999999 0.38658037000000001 0.59380785999999997 -0.59457225000000002" />
+        <geom name="right_shoulder_pitch_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_7_right" class="visual" />
+        <body name="right_shoulder_roll_link" pos="0 -0.055899999999999998 0" quat="1 -0 0 -0">
+          <inertial pos="-0.00033186000000000001 -0.035077419999999998 2.4349999999999999e-05" mass="0.43102907" diaginertia="0.0000776 0.0001002 0.00015614" quat="0.36813288999999999 -0.60428528000000004 -0.36751916000000001 0.60352890000000003" />
+          <geom name="right_shoulder_roll_link_collision_0" pos="0 -0.0050000000000000001 0" quat="1 -0 0 -0" type="sphere" size="0.025" class="collision" />
+          <geom name="right_shoulder_roll_link_collision_1" pos="0 -0.070000000000000007 0" quat="1 -0 0 -0" type="sphere" size="0.04" class="collision" />
+          <geom name="right_shoulder_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_8_right" class="visual" />
+          <body name="right_elbow_roll_link" pos="0 -0.070000000000000007 0" quat="1 -0 0 -0">
+            <inertial pos="0.0074834300000000001 -0.021589959999999998 -1.4999999999999999e-07" mass="0.07754898" diaginertia="0.0000128 0.00005337 0.00005836" quat="0.26499576000000002 -0.53907408999999995 0.64930270000000001 -0.46645725999999998" />
+            <geom name="right_elbow_roll_link_collision" pos="0 -0.074999999999999997 0" quat="1 -0 0 -0" type="sphere" size="0.022" class="collision" />
+            <geom name="right_elbow_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_9_right" class="visual" />
+          </body>
+        </body>
+      </body>
+      <body name="left_hip_pitch_link" pos="0 0.05536167 -0.12720505" quat="0.99256207 -0.12173961 0 0">
+        <joint name="left_hip_pitch_joint" type="hinge" ref="0" class="motor" range="-2.618 1.047" axis="0 1 0" armature="0.012" />
+        <inertial pos="0.00026439 0.03592118 -0.00675193" mass="0.58693686" diaginertia="0.00029153 0.00050052 0.00058506" quat="0.57497926 0.42572219 -0.55717687 -0.42156067" />
+        <geom name="left_hip_pitch_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_1_left" class="visual" />
+        <body name="left_hip_roll_link" pos="0.001 0.0527 -0.0095" quat="0.99254615 0.12186934 0 0">
+          <joint name="left_hip_roll_joint" type="hinge" ref="0" class="motor" range="-0.349 1.745" axis="1 0 0" armature="0.02176" />
+          <inertial pos="0.00366376 0.00010053 -0.01416705" mass="0.19907503" diaginertia="0.00008175 0.00009733 0.00012187" quat="0.61524378 -0.34647261 -0.34938881 0.61592149" />
+          <geom name="left_hip_roll_link_collision" type="mesh" mesh="v5_collision_hip_roll_left" class="collision" />
+          <geom name="left_hip_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_2_left" class="visual" />
+          <body name="left_hip_yaw_link" pos="-0.00000002 0 -0.03250019" quat="1 0 0 0">
+            <joint name="left_hip_yaw_joint" type="hinge" ref="0" class="motor" range="-1.047 1.047" axis="0 0 1" armature="0.00345" />
+            <inertial pos="-0.00519278 -0.00166086 -0.06763032" mass="1.12148463" diaginertia="0.00057204 0.00064764 0.00082325" quat="0.70135957 0.70187827 -0.08766608 0.0881834" />
+            <geom name="left_hip_yaw_link_collision" pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="paired_3_left" class="collision" />
+            <geom name="left_hip_yaw_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_3_left" class="visual" />
+            <body name="left_knee_link" pos="-0.01149997 0.00039901 -0.09799981" quat="1 0 0 0">
+              <joint name="left_knee_joint" type="hinge" ref="0" class="motor" range="0 2.356194490192345" axis="0 1 0" armature="0.012" />
+              <inertial pos="0.00105258 0.00778819 -0.06866877" mass="0.70400559" diaginertia="0.00028788 0.00136146 0.00153736" quat="0.53255895 0.47816717 0.46705777 -0.51922458" />
+              <geom name="left_knee_link_collision" pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="paired_4_left" class="collision" />
+              <geom name="left_knee_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_4_left" class="visual" />
+              <body name="left_ankle_pitch_link" pos="0 0 -0.113" quat="1 0 0 0">
+                <joint name="left_ankle_pitch_joint" type="hinge" ref="0" class="motor" range="-0.6981317 0.87266463" axis="0 1 0" armature="0.02176" />
+                <inertial pos="0.00639758 0.00493906 -0.01780742" mass="0.19383007" diaginertia="0.00006443 0.00009117 0.00011058" quat="0.84913017 0.41052486 0.17425622 -0.28298773" />
+                <geom name="left_ankle_pitch_link_collision" pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="paired_5_left" class="collision" />
+                <geom name="left_ankle_pitch_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_5_left" class="visual" />
+                <body name="left_ankle_roll_link" pos="0.03499999 -0.00039896 -0.02945088" quat="1 0 0 0">
+                  <joint name="left_ankle_roll_joint" type="hinge" ref="0" class="motor" range="-0.436 0.436" axis="1 0 0" armature="0.0078" />
+                  <inertial pos="0.00760708 0.00014146 -0.00800986" mass="0.49211597" diaginertia="0.00024352 0.00055644 0.00069403" quat="0.99990855 -0.00044073 0.0128697 -0.00413025" />
+                  <geom name="left_ankle_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_6_left" class="visual" />
+                  <geom name="left_foot1_collision" class="collision" fromto="0.04 0.03 -0.026 0.06 0.03 -0.026" type="capsule" size="0.008" />
+
+                  <geom name="left_foot2_collision" class="collision" fromto="0.04 -0.03 -0.026 0.06 -0.03 -0.026" type="capsule" size="0.008" />
+
+                  <geom name="left_foot3_collision" class="collision" fromto="-0.075 0.03 -0.026 -0.055 0.03 -0.026" type="capsule" size="0.008" />
+
+                  <geom name="left_foot4_collision" class="collision" fromto="-0.075 -0.03 -0.026 -0.055 -0.03 -0.026" type="capsule" size="0.008" />
+
+                  <site name="left_foot" pos="0 0 -0.03389276" rgba="1 0 0 1" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="right_hip_pitch_link" pos="0 -0.055361670000000002 -0.12720504999999999" quat="0.99256206999999996 0.12173961 0 -0">
+        <joint name="right_hip_pitch_joint" type="hinge" ref="0" class="motor" range="-2.618 1.047" axis="0 1 0" armature="0.012" />
+        <inertial pos="0.00026438999999999998 -0.035921179999999997 -0.0067519299999999997" mass="0.58693686" diaginertia="0.00029153 0.00050052 0.00058506" quat="0.57497925999999999 -0.42572219 -0.55717687000000005 0.42156067000000003" />
+        <geom name="right_hip_pitch_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_1_right" class="visual" />
+        <body name="right_hip_roll_link" pos="0.001 -0.052699999999999997 -0.0094999999999999998" quat="0.99254615000000002 -0.12186934000000001 0 -0">
+          <joint name="right_hip_roll_joint" type="hinge" ref="0" class="motor" range="-1.745 0.349" axis="1 0 0" armature="0.02176" />
+          <inertial pos="0.0036637599999999998 -0.00010053 -0.01416705" mass="0.19907503" diaginertia="0.00008175 0.00009733 0.00012187" quat="0.61524378000000002 0.34647261000000001 -0.34938880999999999 -0.61592148999999996" />
+          <geom name="right_hip_roll_link_collision" type="mesh" mesh="v5_collision_hip_roll_right" class="collision" />
+          <geom name="right_hip_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_2_right" class="visual" />
+          <body name="right_hip_yaw_link" pos="-2e-08 -0 -0.032500189999999998" quat="1 -0 0 -0">
+            <joint name="right_hip_yaw_joint" type="hinge" ref="0" class="motor" range="-1.047 1.047" axis="0 0 1" armature="0.00345" />
+            <inertial pos="-0.0051927800000000001 0.0016608599999999999 -0.067630319999999994" mass="1.12148463" diaginertia="0.00057204 0.00064764 0.00082325" quat="0.70135957000000004 -0.70187827000000003 -0.087666079999999993 -0.088183399999999995" />
+            <geom name="right_hip_yaw_link_collision" pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="paired_3_right" class="collision" />
+            <geom name="right_hip_yaw_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_3_right" class="visual" />
+            <body name="right_knee_link" pos="-0.01149997 -0.00039900999999999999 -0.097999810000000007" quat="1 -0 0 -0">
+              <joint name="right_knee_joint" type="hinge" ref="0" class="motor" range="0 2.356194490192345" axis="0 1 0" armature="0.012" />
+              <inertial pos="0.00105258 -0.0077881900000000004 -0.068668770000000004" mass="0.70400559" diaginertia="0.00028788 0.00136146 0.00153736" quat="0.53255894999999998 -0.47816716999999997 0.46705776999999998 0.51922458000000005" />
+              <geom name="right_knee_link_collision" pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="paired_4_right" class="collision" />
+              <geom name="right_knee_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_4_right" class="visual" />
+              <body name="right_ankle_pitch_link" pos="0 -0 -0.113" quat="1 -0 0 -0">
+                <joint name="right_ankle_pitch_joint" type="hinge" ref="0" class="motor" range="-0.6981317 0.87266463" axis="0 1 0" armature="0.02176" />
+                <inertial pos="0.0063975799999999999 -0.0049390600000000003 -0.017807420000000001" mass="0.19383007" diaginertia="0.00006443 0.00009117 0.00011058" quat="0.84913017000000002 -0.41052485999999999 0.17425621999999999 0.28298772999999999" />
+                <geom name="right_ankle_pitch_link_collision" pos="0 0 0" quat="1 0 0 0" type="mesh" mesh="paired_5_right" class="collision" />
+                <geom name="right_ankle_pitch_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_5_right" class="visual" />
+                <body name="right_ankle_roll_link" pos="0.034999990000000002 0.00039896000000000002 -0.029450879999999999" quat="1 -0 0 -0">
+                  <joint name="right_ankle_roll_joint" type="hinge" ref="0" class="motor" range="-0.436 0.436" axis="1 0 0" armature="0.0078" />
+                  <inertial pos="0.0076070799999999996 -0.00014145999999999999 -0.0080098600000000006" mass="0.49211597" diaginertia="0.00024352 0.00055644 0.00069403" quat="0.99990855000000001 0.00044073000000000002 0.0128697 0.0041302500000000002" />
+                  <geom name="right_ankle_roll_link_visual" pos="0 0 0" quat="1 0 0 0" material="default_material" type="mesh" mesh="paired_6_right" class="visual" />
+                  <geom name="right_foot1_collision" class="collision" fromto="0.04 -0.03 -0.026 0.06 -0.03 -0.026" type="capsule" size="0.008" />
+
+                  <geom name="right_foot2_collision" class="collision" fromto="0.04 0.03 -0.026 0.06 0.03 -0.026" type="capsule" size="0.008" />
+
+                  <geom name="right_foot3_collision" class="collision" fromto="-0.075 -0.03 -0.026 -0.055 -0.03 -0.026" type="capsule" size="0.008" />
+
+                  <geom name="right_foot4_collision" class="collision" fromto="-0.075 0.03 -0.026 -0.055 0.03 -0.026" type="capsule" size="0.008" />
+
+                  <site name="right_foot" pos="0 0 -0.03389276" rgba="1 0 0 1" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <site name="world_site" pos="0 0 0" quat="1 0 0 0" />
+      <camera name="front_camera" mode="track" fovy="90" quat="0 0 0.70710678 0.70710678" pos="0 2 0.5" />
+      <camera name="side_camera" mode="track" fovy="90" quat="-0.5 -0.5 0.5 0.5" pos="-2 0 0.5" />
+      <site name="imu_in_base" size="0.01" pos="0 0 0" />
+    </body>
+  </worldbody>
+  <contact>
+    <exclude body1="neck_pitch_link" body2="neck_roll_link" />
+    <exclude body1="left_shoulder_roll_link" body2="left_elbow_roll_link" />
+    <exclude body1="right_shoulder_roll_link" body2="right_elbow_roll_link" />
+    <exclude body1="left_hip_roll_link" body2="left_hip_yaw_link" />
+    <exclude body1="left_hip_yaw_link" body2="left_knee_link" />
+    <exclude body1="left_knee_link" body2="left_ankle_pitch_link" />
+    <exclude body1="left_ankle_pitch_link" body2="left_ankle_roll_link" />
+    <exclude body1="right_hip_roll_link" body2="right_hip_yaw_link" />
+    <exclude body1="right_hip_yaw_link" body2="right_knee_link" />
+    <exclude body1="right_knee_link" body2="right_ankle_pitch_link" />
+    <exclude body1="right_ankle_pitch_link" body2="right_ankle_roll_link" />
+    <exclude body1="left_knee_link" body2="left_ankle_roll_link" />
+    <exclude body1="right_knee_link" body2="right_ankle_roll_link" />
+  </contact>
+</mujoco>

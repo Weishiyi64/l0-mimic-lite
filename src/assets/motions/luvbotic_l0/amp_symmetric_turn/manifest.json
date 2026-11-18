@@ -1,0 +1,26 @@
+[
+  {
+    "source": "/home/luvbot/LeggedLab_AMP-mjlab/src/assets/motions/luvbotic_l0/amp_txt/run1_subject2_3070_3551.txt",
+    "source_sha256": "813b0f5a179a8a3a86663076d0c9a98d6af993e33c57ba2172bc509fb2ca2764",
+    "frames": 480,
+    "max_anchor_change": 0.00026140176628236013
+  },
+  {
+    "source": "/home/luvbot/LeggedLab_AMP-mjlab/src/assets/motions/luvbotic_l0/amp_txt/run1_subject2_6020_6345.txt",
+    "source_sha256": "626b84d8b1bf649d4794f432b0416dc3ef84999f3b6a4336c9a635e275a26dec",
+    "frames": 324,
+    "max_anchor_change": 0.00026137370793143555
+  },
+  {
+    "source": "/home/luvbot/LeggedLab_AMP-mjlab/src/assets/motions/luvbotic_l0/amp_txt/walk3_subject2_4860_5400.txt",
+    "source_sha256": "0840480ae738d76cb899e0f71728cbe8d85722728debf25dd54abff620e24ff8",
+    "frames": 539,
+    "max_anchor_change": 0.00026138624800520725
+  },
+  {
+    "source": "/home/luvbot/LeggedLab_AMP_isaaclab/src/assets/motions/luvbotic_l0/amp_turn_stop_policy6200_v2/turn_stop_yaw_m2.25_turn_3.00s.txt",
+    "source_sha256": "e45332ededec75c64de32e52f52fc637d6edfcc944facffd5cd04f3162ea98e5",
+    "frames": 250,
+    "max_anchor_change": 0.0
+  }
+]
